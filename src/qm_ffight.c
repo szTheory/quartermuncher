@@ -21,6 +21,39 @@ const qm_ffight_spec qm_ffight_specs[QM_FFIGHT_COUNT] = {
     {"ff_19.12c", 0x20000, UINT32_C(0x1ef137f9), "974b5e72aa28b87ebfa7438efbdfeda769dedf5e"}
 };
 
+const uint8_t qm_ffight_bundle_header[QM_FFIGHT_BUNDLE_HEADER_SIZE] = {
+    'Q', 'M', 'F', 'F', 1, 0, 0, 0
+};
+
+size_t qm_ffight_bundle_size(void)
+{
+    size_t size = QM_FFIGHT_BUNDLE_HEADER_SIZE;
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
+        size += qm_ffight_specs[i].size;
+    return size;
+}
+
+qm_ffight_result qm_machine_load_ffight_bundle(qm_machine *machine,
+                                               const void *data, size_t size)
+{
+    if (!machine || !data)
+        return QM_FFIGHT_ARGUMENT;
+    if (size != qm_ffight_bundle_size())
+        return QM_FFIGHT_SIZE;
+    if (memcmp(data, qm_ffight_bundle_header, QM_FFIGHT_BUNDLE_HEADER_SIZE) != 0)
+        return QM_FFIGHT_ARGUMENT;
+
+    qm_ffight_member members[QM_FFIGHT_COUNT];
+    const uint8_t *bytes = data;
+    size_t offset = QM_FFIGHT_BUNDLE_HEADER_SIZE;
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i) {
+        const qm_ffight_spec *spec = &qm_ffight_specs[i];
+        members[i] = (qm_ffight_member){spec->name, bytes + offset, spec->size};
+        offset += spec->size;
+    }
+    return qm_machine_load_ffight(machine, members, QM_FFIGHT_COUNT);
+}
+
 static uint32_t rotate_left(uint32_t value, unsigned count)
 {
     return (value << count) | (value >> (32u - count));

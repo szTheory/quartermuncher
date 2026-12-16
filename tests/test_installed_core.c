@@ -3,6 +3,7 @@
 
 #include <assert.h>
 #include <dlfcn.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,11 +16,28 @@ static bool nonzero_pcm;
 static uint32_t high;
 static uint32_t low;
 static uint32_t marker_destination;
+static char error_log[256];
+static unsigned errors;
+
+static void on_log(enum retro_log_level level, const char *format, ...)
+{
+    if (level == RETRO_LOG_ERROR) {
+        ++errors;
+        va_list args;
+        va_start(args, format);
+        vsnprintf(error_log, sizeof(error_log), format, args);
+        va_end(args);
+    }
+}
 
 static bool frontend(unsigned command, void *data)
 {
     if (command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT)
         return *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_XRGB8888;
+    if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
+        ((struct retro_log_callback *)data)->log = on_log;
+        return true;
+    }
     return command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS;
 }
 
@@ -126,7 +144,7 @@ int main(int argc, char **argv)
     struct retro_system_info info;
     api.get_system_info(&info);
     assert(strcmp(info.library_name, "QuarterMuncher") == 0);
-    assert(!info.need_fullpath && strcmp(info.valid_extensions, "qmd") == 0);
+    assert(!info.need_fullpath && strcmp(info.valid_extensions, "qmd|qmff") == 0);
     struct retro_system_av_info av;
     api.get_system_av_info(&av);
     assert(av.geometry.base_width == 384 && av.geometry.base_height == 224);
@@ -159,6 +177,22 @@ int main(int argc, char **argv)
     assert(nonzero_pcm);
     step(&api, 1u << RETRO_DEVICE_ID_JOYPAD_RIGHT);
     assert(high == 0x0000ffu && low == 0xff0000u);
+
+    /* Try full-length wrong-set bytes and a truncated retail bundle after input.
+     * The current authored sprite and frame/PCM callbacks must continue. */
+    size_t retail_size = 0x350008;
+    uint8_t *wrong_set = calloc(1, retail_size);
+    assert(wrong_set);
+    memcpy(wrong_set, "QMFF\1", 5);
+    struct retro_game_info invalid = {.path = "/private/example.qmff", .data = wrong_set,
+                                      .size = retail_size};
+    assert(!api.load_game(&invalid));
+    assert(strcmp(error_log, "QuarterMuncher refused content\n") == 0);
+    invalid.size--;
+    error_log[0] = '\0';
+    assert(!api.load_game(&invalid));
+    assert(strcmp(error_log, "QuarterMuncher refused content\n") == 0);
+    free(wrong_set);
     step(&api, 0);
     assert(low == 0x00ff00u && marker_destination == 0xff0000u);
     api.reset();
@@ -185,13 +219,20 @@ int main(int argc, char **argv)
     assert(api.load_game(&game));
     free(bytes);
     unsigned before_fault = videos;
+    unsigned errors_before_fault = errors;
     api.run();
     assert(videos == before_fault + 1 && polls == videos && audio_calls == before_fault);
     assert(high == 0 && low == 0 && marker_destination == 0);
+    assert(errors == errors_before_fault + 1);
+    assert(strstr(error_log, "QuarterMuncher guest stopped at cycle ") == error_log);
+    assert(strstr(error_log, "opcode 00ff)") != NULL && strchr(error_log, '/') == NULL);
+    api.run();
+    assert(videos == before_fault + 2 && polls == videos && audio_calls == before_fault);
+    assert(errors == errors_before_fault + 1);
     api.unload_game();
     api.deinit();
     assert(dlclose(module) == 0);
 
-    puts("Installed libretro probe observed coin, start, sprite motion, timed audio, reset and reload");
+    puts("Installed libretro probe observed coin, start, sprite motion, timed audio, reset, reload and retail refusal");
     return EXIT_SUCCESS;
 }

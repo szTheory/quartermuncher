@@ -21,7 +21,7 @@ archive=quartermuncher-linux-x86_64-preview.tar.gz
 set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
 "$compiler" "$@" -O2 -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
     -Iinclude -Ivendor/libretro src/qm_machine.c src/qm_media.c src/qm_video.c \
-    src/qm_sound.c src/qm_libretro.c -o "$stage/quartermuncher_libretro.so"
+    src/qm_sound.c src/qm_ffight.c src/qm_libretro.c -o "$stage/quartermuncher_libretro.so"
 "$compiler" "$@" -O2 -Iinclude -Itests tools/write-preview-fixture.c -o "$work/write-fixture"
 "$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"
 "$compiler" "$@" -O2 -Ivendor/libretro tests/test_installed_core.c -ldl -o "$work/test-installed"
@@ -66,7 +66,7 @@ tar -xzf "$work/$archive" -C "$installed"
 )
 core="$installed/quartermuncher_libretro.so"
 fixture="$installed/quartermuncher-diagnostic.qmd"
-grep -Fx 'supported_extensions = "qmd"' "$installed/quartermuncher_libretro.info"
+grep -Fx 'supported_extensions = "qmd|qmff"' "$installed/quartermuncher_libretro.info"
 grep -Fx 'display_name = "QuarterMuncher"' "$installed/quartermuncher_libretro.info"
 "$work/test-installed" "$core" "$fixture"
 

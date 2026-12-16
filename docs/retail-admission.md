@@ -84,5 +84,42 @@ both sample ROMs. The assembled audio bytes establish placement only.
 [Pinned board mapping](https://github.com/mamedev/mame/blob/774a180df2b6ef9c53e48337792256817c50f768/src/mame/capcom/cps1_v.cpp#L1796)
 
 Run `tools/check.sh` for source-only controls. They use project-authored
-test bytes and detect failures in identity, digests and mapping. The installed
-libretro preview continues to load the authored QMD fixture.
+test bytes and detect failures in identity, digests and mapping.
+
+## Installed RetroArch smoke
+
+For the installed preview, insert `--prepare "$private_dir/ffight.qmff"` before
+the twelve filenames in the first command. Use a new destination in private
+storage. The command checks member identities and writes a local bundle.
+The core checks the length, format and all member identities again at load.
+Keep the prepared file with your private media.
+
+Use the matching core and info from the extracted Linux x86-64 preview.
+Launch with a temporary RetroArch configuration, with controls released.
+Keep the verbose log private, since RetroArch can log host paths.
+
+```sh
+(
+    set -eu
+    config_dir=$(mktemp -d)
+    trap 'rm -rf "$config_dir"' EXIT
+    cat > "$config_dir/retroarch.cfg" <<EOF
+libretro_directory = "$PWD"
+libretro_info_path = "$PWD"
+savefile_directory = "$config_dir"
+savestate_directory = "$config_dir"
+system_directory = "$config_dir"
+config_save_on_exit = "false"
+history_list_enable = "false"
+audio_enable = "false"
+EOF
+    timeout 60s retroarch --config "$config_dir/retroarch.cfg" --verbose \
+        -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff" --max-frames=64
+)
+```
+
+Record the core's admission line and any palette RAM self-test return,
+first guest fault or 10 million cycle limit. The limit reports the current
+guest PC and state. The retail startup diagnostic provides blank video
+and no PCM. Run the included authored QMD with the same core to exercise
+the rendered frame and sound paths. [RetroArch CLI](https://docs.libretro.com/guides/cli-intro/)

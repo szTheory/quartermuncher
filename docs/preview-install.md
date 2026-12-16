@@ -18,11 +18,16 @@ Use RetroPad Select for coin, Start to begin, and Right to move the
 sprite. The authored program makes a short cue on Start. The published
 package contains its tested frontend and compiler versions in `BUILD.txt`.
 
-This preview covers a compact project-authored CPS-1 diagnostic. Commercial
-game sets, save states, other operating systems, ES-DE integration and
-physical Steam Deck play are unqualified. The Linux qualification ran
-RetroArch and used a separate callback harness on the same extracted
-module to check input, pixels, audio, reset and reload.
+This preview covers a compact project-authored CPS-1 diagnostic and a
+bounded startup diagnostic for Final Fight (World, set 1) with locally
+prepared owner media. Retail attract and play, save states, other operating
+systems, ES-DE integration and physical Steam Deck play are unqualified.
+The Linux package gate runs RetroArch and uses a separate callback harness
+on the same extracted module to check input, pixels, audio, reset, reload
+and refusal.
+
+See the source repository's [retail smoke instructions](https://github.com/szTheory/quartermuncher/blob/main/docs/retail-admission.md#installed-retroarch-smoke)
+for media preparation and the exact-set startup procedure.
 
 See [RetroArch's core installation guide](https://docs.libretro.com/guides/download-cores/)
 for manual directory setup.

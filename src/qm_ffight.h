@@ -4,7 +4,7 @@
 
 #include "qm_internal.h"
 
-enum { QM_FFIGHT_COUNT = 12 };
+enum { QM_FFIGHT_COUNT = 12, QM_FFIGHT_BUNDLE_HEADER_SIZE = 8 };
 
 typedef struct {
     const char *name;
@@ -31,6 +31,11 @@ typedef enum {
 } qm_ffight_result;
 
 extern const qm_ffight_spec qm_ffight_specs[QM_FFIGHT_COUNT];
+extern const uint8_t qm_ffight_bundle_header[QM_FFIGHT_BUNDLE_HEADER_SIZE];
+
+size_t qm_ffight_bundle_size(void);
+qm_ffight_result qm_machine_load_ffight_bundle(qm_machine *machine,
+                                               const void *data, size_t size);
 
 qm_ffight_result qm_ffight_validate(
     const qm_ffight_spec specs[QM_FFIGHT_COUNT],

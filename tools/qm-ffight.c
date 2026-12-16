@@ -533,11 +533,61 @@ static bool load_and_check(const qm_ffight_member *members, witness_mode mode,
     return ok;
 }
 
+static bool write_bundle(const char *output, const qm_ffight_member *members)
+{
+    const uint8_t *ordered[QM_FFIGHT_COUNT];
+    if (qm_ffight_validate(qm_ffight_specs, members, QM_FFIGHT_COUNT, ordered) != QM_FFIGHT_OK) {
+        fputs("Could not verify the exact set for preparation.\n", stderr);
+        return false;
+    }
+
+    const char suffix[] = ".tmp.XXXXXXXX";
+    size_t length = strlen(output);
+    char *temp = length <= SIZE_MAX - sizeof(suffix) ? malloc(length + sizeof(suffix)) : NULL;
+    if (!temp) {
+        fputs("Could not allocate the preparation path.\n", stderr);
+        return false;
+    }
+    memcpy(temp, output, length);
+    memcpy(temp + length, suffix, sizeof(suffix));
+    int fd = mkstemp(temp);
+    FILE *stream = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    bool ok = stream != NULL;
+    if (stream) {
+        ok = fwrite(qm_ffight_bundle_header, 1, QM_FFIGHT_BUNDLE_HEADER_SIZE, stream)
+             == QM_FFIGHT_BUNDLE_HEADER_SIZE;
+        for (size_t i = 0; ok && i < QM_FFIGHT_COUNT; ++i)
+            ok = fwrite(ordered[i], 1, qm_ffight_specs[i].size, stream) == qm_ffight_specs[i].size;
+        if (fclose(stream) != 0)
+            ok = false;
+    } else if (fd >= 0) {
+        close(fd);
+    }
+
+    if (ok)
+        ok = link(temp, output) == 0;
+    if (fd >= 0)
+        unlink(temp);
+    free(temp);
+    if (!ok)
+        fputs("Could not create the prepared file. Use a new destination.\n", stderr);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     witness_mode mode = ADMISSION;
+    const char *output = NULL;
     uint16_t pattern[PALETTE_PATTERN_WORDS] = {0};
-    if (argc > 1 && strcmp(argv[1], "--startup") == 0)
+    if (argc > 1 && strcmp(argv[1], "--prepare") == 0) {
+        if (argc < 3 || !argv[2][0]) {
+            fputs("Expected a new output path for the prepared file.\n", stderr);
+            return EXIT_FAILURE;
+        }
+        output = argv[2];
+        argc -= 2;
+        argv += 2;
+    } else if (argc > 1 && strcmp(argv[1], "--startup") == 0)
         mode = STARTUP;
     else if (argc > 1 && strcmp(argv[1], "--checkpoint") == 0)
         mode = CHECKPOINT;
@@ -585,7 +635,7 @@ int main(int argc, char **argv)
         members[i] = (qm_ffight_member){spec->name, buffers[i], spec->size};
     }
     if (ok)
-        ok = load_and_check(members, mode, pattern);
+        ok = output ? write_bundle(output, members) : load_and_check(members, mode, pattern);
     for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
         free(buffers[i]);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
