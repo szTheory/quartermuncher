@@ -12,10 +12,15 @@ typedef struct {
     uint32_t palette[1024];
     uint16_t cps_a[32];
     uint16_t cps_b[32];
+    uint64_t register_writes;
+    uint32_t last_register_address;
     uint32_t pixels[QM_VIDEO_WIDTH * QM_VIDEO_HEIGHT];
 } qm_video;
 
 bool qm_video_write(qm_video *video, uint32_t address, uint16_t word);
+bool qm_video_write_ram_byte(qm_video *video, uint32_t address, uint8_t value);
+/* Internal, read-only device state for maintainer diagnostics. */
+const qm_video *qm_machine_video(const qm_machine *machine);
 void qm_video_latch(qm_video *video);
 void qm_video_render(qm_video *video, const uint8_t *graphics, size_t graphics_size);
 

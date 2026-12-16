@@ -89,5 +89,6 @@ qm_load_result qm_media_decode(qm_cartridge *cart, const uint8_t *data, size_t l
     }
     cart->program_size = QM_PROGRAM_BYTES;
     cart->interactive = interactive;
+    cart->cps_startup = false;
     return QM_LOAD_OK;
 }

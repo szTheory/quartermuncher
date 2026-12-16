@@ -22,6 +22,8 @@ typedef struct {
     uint32_t program_size;
     /* Authored cabinet, renderer and sound witness behavior. */
     bool interactive;
+    /* Retail main-CPU access to the CPS startup devices. */
+    bool cps_startup;
 } qm_cartridge;
 
 void qm_map_program_pair(uint8_t *destination, const uint8_t *even,

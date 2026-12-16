@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "qm_ffight.h"
+#include "qm_video.h"
 
 #include <assert.h>
 #include <stdlib.h>
@@ -108,8 +109,52 @@ static void test_refusals(qm_ffight_spec *specs, qm_ffight_member *members)
     specs[0].sha1 = fixture_digests[0].sha1;
 }
 
+static void test_startup_devices(void)
+{
+    static const uint8_t program[] = {
+        0x00, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08,
+        0x13, 0xfc, 0x00, 0xa5, 0x00, 0xff, 0xff, 0xfe, /* Seed both RAM lanes. */
+        0x13, 0xfc, 0x00, 0x5a, 0x00, 0xff, 0xff, 0xff,
+        0x42, 0x38, 0xff, 0xff,                         /* Clear the odd lane only. */
+        0x13, 0xfc, 0x00, 0x64, 0x00, 0x90, 0x01, 0x01,
+        0x42, 0x39, 0x00, 0x90, 0x01, 0x01,             /* Clear a graphics RAM byte. */
+        0x4e, 0x70, 0x4e, 0x71,                         /* RESET, NOP. */
+        0x13, 0xfc, 0x00, 0x04, 0x00, 0x80, 0x00, 0x32, /* Cabinet output mirror. */
+        0x33, 0xfc, 0x53, 0x21, 0x00, 0x80, 0x01, 0x04, /* Authored CPS register value. */
+        0x13, 0xfc, 0x00, 0xab, 0x00, 0x80, 0x00, 0x40  /* Unmapped byte write. */
+    };
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, program, sizeof(program));
+    cart->program_size = sizeof(program);
+    cart->cps_startup = true;
+    qm_machine_install_cart(machine, cart);
+    const qm_video *video = qm_machine_video(machine);
+    assert(qm_machine_reset(machine));
+
+    uint16_t ram;
+    assert(qm_machine_run_until(machine, 40).state == QM_RUN_RUNNING);
+    assert(qm_machine_read_word(machine, 0xfffffe, &ram) && ram == 0xa55a);
+    assert(qm_machine_run_until(machine, 76).state == QM_RUN_RUNNING);
+    assert(qm_machine_read_word(machine, 0xfffffe, &ram) && ram == 0xa500);
+    assert(video->ram[0x101] == 0x64);
+    assert(qm_machine_run_until(machine, 271).state == QM_RUN_RUNNING);
+    assert(video->ram[0x101] == 0 && video->register_writes == 0);
+    assert(qm_machine_run_until(machine, 272).state == QM_RUN_RUNNING);
+    assert(video->register_writes == 1 && video->last_register_address == 0x800104);
+    assert(video->cps_a[2] == 0x5321);
+    qm_run_result run = qm_machine_run_until(machine, 300);
+    assert(run.state == QM_RUN_FAULT && run.fault.kind == QM_FAULT_BUS);
+    assert(run.fault.cycle == 292 && run.fault.address == 0x800040);
+    assert(qm_machine_reset(machine));
+    assert(video->register_writes == 0 && video->cps_a[2] == 0);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
+    test_startup_devices();
     qm_ffight_spec specs[QM_FFIGHT_COUNT];
     qm_ffight_member members[QM_FFIGHT_COUNT];
     uint8_t *buffers[QM_FFIGHT_COUNT];

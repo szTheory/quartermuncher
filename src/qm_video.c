@@ -64,13 +64,22 @@ bool qm_video_write(qm_video *video, uint32_t address, uint16_t value)
         video->cps_a[index] = value;
         if (index == PALETTE_BASE)
             copy_palette(video);
-        return true;
-    }
-    if (address >= CPS_B_BASE && address < CPS_B_BASE + 0x40) {
+    } else if (address >= CPS_B_BASE && address < CPS_B_BASE + 0x40) {
         video->cps_b[(address - CPS_B_BASE) / 2] = value;
-        return true;
+    } else {
+        return false;
     }
-    return false;
+    ++video->register_writes;
+    video->last_register_address = address;
+    return true;
+}
+
+bool qm_video_write_ram_byte(qm_video *video, uint32_t address, uint8_t value)
+{
+    if (address < GFX_RAM_BASE || address >= GFX_RAM_BASE + QM_GFX_RAM_BYTES)
+        return false;
+    video->ram[address - GFX_RAM_BASE] = value;
+    return true;
 }
 
 void qm_video_latch(qm_video *video)

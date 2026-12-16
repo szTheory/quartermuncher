@@ -24,7 +24,14 @@ with all cabinet inputs released and runs for at most 10 million 68000
 cycles. A guest fault returns failure and reports its kind, elapsed cycle,
 PC, address and opcode without local paths. Budget exhaustion reports
 whether the guest was running or waiting. The current retail diagnostic
-exercises the main CPU and does not qualify video or audio.
+exercises the main CPU and its startup device writes.
+
+Use `--checkpoint` in the same position to compare the first eight
+CPS-A and CPS-B register writes against the pinned MAME reference. The
+tool checks the write order and values and requires success before the
+first vertical blank. A successful retail run confirms early hardware
+initialization. Attract, gameplay, audio, and frontend behavior require
+separate observations.
 
 The tool accepts regular files and checks exact names, sizes, CRC32 and
 SHA-1. Its manifest comes from the pinned MAME `ffight` definition.

@@ -235,6 +235,7 @@ void qm_ffight_assemble(qm_cartridge *cart,
     memcpy(cart->samples + 0x20000, ordered[11], 0x20000);
     cart->program_size = QM_FFIGHT_PROGRAM_BYTES;
     cart->interactive = false;
+    cart->cps_startup = true;
 }
 
 qm_ffight_result qm_machine_load_ffight(qm_machine *machine,

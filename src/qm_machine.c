@@ -30,7 +30,11 @@ enum {
 
 typedef enum {
     STEP_NONE,
+    STEP_ADVANCE,
     STEP_STOP,
+    STEP_CLEAR_BYTE_SHORT,
+    STEP_CLEAR_BYTE_LONG,
+    STEP_MOVE_IMMEDIATE_BYTE,
     STEP_MOVE_IMMEDIATE_WORD,
     STEP_MOVE_WORD_D0,
     STEP_AND_WORD_D0,
@@ -148,6 +152,11 @@ const qm_cartridge *qm_machine_cartridge(const qm_machine *machine)
     return machine->cart;
 }
 
+const qm_video *qm_machine_video(const qm_machine *machine)
+{
+    return &machine->video;
+}
+
 qm_load_result qm_machine_load(qm_machine *machine, const void *data, size_t length)
 {
     if (!machine || !data)
@@ -187,10 +196,10 @@ bool qm_machine_reset(qm_machine *machine)
     machine->step = STEP_NONE;
     machine->step_cycles_left = 0;
     memset(machine->ram, 0, sizeof(machine->ram));
-    if (machine->cart->interactive) {
+    if (machine->cart->interactive || machine->cart->cps_startup)
         memset(&machine->video, 0, sizeof(machine->video));
+    if (machine->cart->interactive)
         memset(&machine->sound, 0, sizeof(machine->sound));
-    }
 
     const uint8_t *vectors = read_bus(machine, 0, 8);
     if (!vectors)
@@ -318,12 +327,33 @@ static void immediate_word_store(qm_machine *machine)
         write_be16(dest, value);
     } else if (machine->cart->interactive && address == 0x800180) {
         qm_sound_command(&machine->sound, (uint8_t)value);
-    } else if (!machine->cart->interactive || !qm_video_write(&machine->video, address, value)) {
+    } else if ((!machine->cart->interactive && !machine->cart->cps_startup) ||
+               !qm_video_write(&machine->video, address, value)) {
         stop(machine, QM_FAULT_BUS, address);
         return;
     }
     word_flags(machine, value);
     machine->pc += 8;
+}
+
+static void absolute_byte_store(qm_machine *machine, uint32_t address,
+                                uint8_t value, uint32_t instruction_size)
+{
+    address &= ADDRESS_MASK;
+    uint8_t *dest = work_ram(machine, address, 1);
+    if (dest) {
+        *dest = value;
+    } else if (machine->cart->cps_startup && address >= 0x800030 && address <= 0x800037 &&
+               machine->step == STEP_MOVE_IMMEDIATE_BYTE) {
+        /* Coin outputs are cabinet bookkeeping and have no guest readback. */
+    } else if ((!machine->cart->interactive && !machine->cart->cps_startup) ||
+               !qm_video_write_ram_byte(&machine->video, address, value)) {
+        stop(machine, QM_FAULT_BUS, address);
+        return;
+    }
+    /* Update N from the byte's sign while preserving the extend flag. */
+    word_flags(machine, (uint16_t)((uint16_t)value << 8));
+    machine->pc += instruction_size;
 }
 
 static bool branch_taken(const qm_machine *machine)
@@ -360,6 +390,9 @@ static void word_branch(qm_machine *machine)
 static void finish_step(qm_machine *machine)
 {
     switch (machine->step) {
+    case STEP_ADVANCE:
+        machine->pc += 2;
+        break;
     case STEP_STOP: {
         const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
         if (operand && supported_status(machine, read_be16(operand))) {
@@ -367,6 +400,28 @@ static void finish_step(qm_machine *machine)
             machine->pc += 4;
             machine->stopped = true;
         }
+        break;
+    }
+    case STEP_CLEAR_BYTE_SHORT: {
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
+        if (operand) {
+            uint32_t address = read_be16(operand);
+            if (address >= 0x8000u)
+                address |= 0xff0000u;
+            absolute_byte_store(machine, address, 0, 4);
+        }
+        break;
+    }
+    case STEP_CLEAR_BYTE_LONG: {
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, 4);
+        if (operand)
+            absolute_byte_store(machine, read_be32(operand), 0, 6);
+        break;
+    }
+    case STEP_MOVE_IMMEDIATE_BYTE: {
+        const uint8_t *operands = read_bus(machine, machine->pc + 2, 6);
+        if (operands)
+            absolute_byte_store(machine, read_be32(operands + 2), operands[1], 8);
         break;
     }
     case STEP_MOVE_IMMEDIATE_WORD:
@@ -416,12 +471,37 @@ static void decode(qm_machine *machine)
         return;
     machine->opcode = read_be16(code);
     switch (machine->opcode) {
+    case 0x4e70:
+        if ((machine->sr & SR_SUPERVISOR) == 0) {
+            stop(machine, QM_FAULT_CPU_STATE, machine->pc);
+            break;
+        }
+        /* The standard CPS-1 profile has no modeled device on RESET output. */
+        machine->step = STEP_ADVANCE;
+        machine->step_cycles_left = 132;
+        break;
+    case 0x4e71:
+        machine->step = STEP_ADVANCE;
+        machine->step_cycles_left = 4;
+        break;
     case 0x4e72:
         machine->step = STEP_STOP;
         machine->step_cycles_left = 4;
         break;
     case 0x33fc:
         machine->step = STEP_MOVE_IMMEDIATE_WORD;
+        machine->step_cycles_left = 20;
+        break;
+    case 0x4238:
+        machine->step = STEP_CLEAR_BYTE_SHORT;
+        machine->step_cycles_left = 16;
+        break;
+    case 0x4239:
+        machine->step = STEP_CLEAR_BYTE_LONG;
+        machine->step_cycles_left = 20;
+        break;
+    case 0x13fc:
+        machine->step = STEP_MOVE_IMMEDIATE_BYTE;
         machine->step_cycles_left = 20;
         break;
     case 0x3039:

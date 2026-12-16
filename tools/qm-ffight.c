@@ -4,6 +4,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "qm_ffight.h"
+#include "qm_video.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -110,28 +111,37 @@ static bool layout_matches(const qm_cartridge *cart, const qm_ffight_member *m)
            cart->samples[0x3ffff] == m[11].data[0x1ffff];
 }
 
+typedef enum {
+    ADMISSION,
+    STARTUP,
+    CHECKPOINT
+} witness_mode;
+
+static void report_stop(qm_fault fault)
+{
+    static const char *const faults[] = {
+        [QM_FAULT_ALIGNMENT] = "alignment",
+        [QM_FAULT_BUS] = "bus",
+        [QM_FAULT_VECTOR] = "vector",
+        [QM_FAULT_FRAME] = "frame",
+        [QM_FAULT_OPCODE] = "opcode",
+        [QM_FAULT_CPU_STATE] = "cpu-state",
+        [QM_FAULT_SOUND] = "sound"
+    };
+    fprintf(stderr, "Guest stop: kind=%s cycle=%" PRIu64 " pc=%06" PRIx32
+            " address=%06" PRIx32 " opcode=%04x.\n",
+            faults[fault.kind], fault.cycle, fault.pc, fault.address, (unsigned)fault.opcode);
+}
+
 static bool run_startup(qm_machine *machine)
 {
     const uint64_t deadline = 10000000;
-    bool reset = qm_machine_reset(machine);
-    qm_run_result run = qm_machine_run_until(machine, reset ? deadline : 0);
+    qm_run_result run = qm_machine_run_until(machine, deadline);
     if (run.state == QM_RUN_FAULT) {
-        static const char *const faults[] = {
-            [QM_FAULT_ALIGNMENT] = "alignment",
-            [QM_FAULT_BUS] = "bus",
-            [QM_FAULT_VECTOR] = "vector",
-            [QM_FAULT_FRAME] = "frame",
-            [QM_FAULT_OPCODE] = "opcode",
-            [QM_FAULT_CPU_STATE] = "cpu-state",
-            [QM_FAULT_SOUND] = "sound"
-        };
-        fprintf(stderr, "Guest stop: kind=%s cycle=%" PRIu64 " pc=%06" PRIx32
-                " address=%06" PRIx32 " opcode=%04x.\n",
-                faults[run.fault.kind], run.fault.cycle, run.fault.pc,
-                run.fault.address, (unsigned)run.fault.opcode);
+        report_stop(run.fault);
         return false;
     }
-    if (!reset || run.cycles != deadline) {
+    if (run.cycles != deadline) {
         fputs("Startup witness failed to reach its cycle budget.\n", stderr);
         return false;
     }
@@ -140,7 +150,53 @@ static bool run_startup(qm_machine *machine)
     return true;
 }
 
-static bool load_and_check(const qm_ffight_member *members, bool startup)
+static uint16_t register_value(const qm_video *video, uint32_t address)
+{
+    return address < 0x800140u ? video->cps_a[(address - 0x800100u) / 2u]
+                               : video->cps_b[(address - 0x800140u) / 2u];
+}
+
+static bool run_checkpoint(qm_machine *machine)
+{
+    static const struct {
+        uint32_t address;
+        uint16_t value;
+    } reference[] = {
+        {0x800122, 0x000e}, {0x80016e, 0x12ce}, {0x800100, 0x9000}, {0x800102, 0x9080},
+        {0x800104, 0x90c0}, {0x800106, 0x9100}, {0x80010c, 0xffc0}, {0x80010e, 0x0000}
+    };
+    const size_t required = sizeof(reference) / sizeof(reference[0]);
+    const qm_video *video = qm_machine_video(machine);
+    size_t matched = 0;
+    /* The first vblank starts after 240 scanlines of 640 main CPU cycles. */
+    for (uint64_t deadline = 1; deadline <= 153600; ++deadline) {
+        qm_run_result run = qm_machine_run_until(machine, deadline);
+        if (run.state == QM_RUN_FAULT) {
+            report_stop(run.fault);
+            return false;
+        }
+        if (video->register_writes == matched)
+            continue;
+        uint32_t address = video->last_register_address;
+        uint16_t value = register_value(video, address);
+        if (video->register_writes != matched + 1 ||
+            address != reference[matched].address || value != reference[matched].value) {
+            fprintf(stderr, "CPS write %zu differs at cycle=%" PRIu64
+                    " address=%06" PRIx32 " value=%04x.\n",
+                    matched + 1, run.cycles, address, (unsigned)value);
+            return false;
+        }
+        if (++matched == required) {
+            printf("Matched the ffight startup CPS register checkpoint: cycles=%" PRIu64
+                   " writes=%zu.\n", run.cycles, matched);
+            return true;
+        }
+    }
+    fputs("CPS register checkpoint was not reached before the first vblank.\n", stderr);
+    return false;
+}
+
+static bool load_and_check(const qm_ffight_member *members, witness_mode mode)
 {
     qm_machine *machine = qm_machine_create();
     if (!machine) {
@@ -159,8 +215,13 @@ static bool load_and_check(const qm_ffight_member *members, bool startup)
         ok = false;
     } else {
         puts("Verified ffight runtime members and loaded region mapping.");
-        if (startup)
-            ok = run_startup(machine);
+        if (mode != ADMISSION) {
+            ok = qm_machine_reset(machine);
+            if (!ok)
+                report_stop(qm_machine_run_until(machine, 0).fault);
+            else
+                ok = mode == STARTUP ? run_startup(machine) : run_checkpoint(machine);
+        }
     }
     qm_machine_destroy(machine);
     return ok;
@@ -168,8 +229,12 @@ static bool load_and_check(const qm_ffight_member *members, bool startup)
 
 int main(int argc, char **argv)
 {
-    bool startup = argc > 1 && strcmp(argv[1], "--startup") == 0;
-    if (startup) {
+    witness_mode mode = ADMISSION;
+    if (argc > 1 && strcmp(argv[1], "--startup") == 0)
+        mode = STARTUP;
+    else if (argc > 1 && strcmp(argv[1], "--checkpoint") == 0)
+        mode = CHECKPOINT;
+    if (mode != ADMISSION) {
         --argc;
         ++argv;
     }
@@ -195,7 +260,7 @@ int main(int argc, char **argv)
         members[i] = (qm_ffight_member){spec->name, buffers[i], spec->size};
     }
     if (ok)
-        ok = load_and_check(members, startup);
+        ok = load_and_check(members, mode);
     for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
         free(buffers[i]);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
