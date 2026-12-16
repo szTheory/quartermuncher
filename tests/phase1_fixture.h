@@ -2,6 +2,7 @@
 #ifndef QM_PHASE1_FIXTURE_H
 #define QM_PHASE1_FIXTURE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>

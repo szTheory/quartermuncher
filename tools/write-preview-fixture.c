@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "phase2_fixture.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 
 int main(int argc, char **argv)
