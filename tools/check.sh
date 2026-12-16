@@ -4,9 +4,25 @@ cd "$(git rev-parse --show-toplevel)"
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 
+source_root=$PWD
 work=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
-"${CC:-cc}" -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror \
-    -Iinclude src/qm_machine.c src/qm_media.c tests/test_phase1.c -o "$work/test-phase1"
-"$work/test-phase1"
+cd "$work"
+
+compiler=${CC:-cc}
+set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
+if [ "${QM_CHECK_SANITIZE:-0}" = 1 ]; then
+    set -- "$@" -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+fi
+set -- "$@" -I"$source_root/include"
+"$compiler" "$@" -c "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c"
+"$compiler" "$@" -I"$source_root/src" qm_machine.o qm_media.o "$source_root/tests/test_phase1.c" -o test-phase1
+"$compiler" "$@" qm_machine.o qm_media.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
+./test-phase1
+./test-consumer
+
+if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
+    "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
+        "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c"
+fi
