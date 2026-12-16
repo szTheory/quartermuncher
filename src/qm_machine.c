@@ -40,6 +40,7 @@ typedef enum {
     STEP_MOVE_IMMEDIATE_WORD,
     STEP_MOVE_WORD_D0,
     STEP_AND_WORD_D0,
+    STEP_COMPARE_IMMEDIATE_WORD,
     STEP_TEST_WORD,
     STEP_BRANCH,
     STEP_LEA_PC,
@@ -74,6 +75,7 @@ struct qm_machine {
     unsigned step_cycles_left;
     step_kind step;
     qm_fault fault;
+    qm_cps_b_read cps_b_read;
     bool loaded;
     bool reset;
     bool stopped;
@@ -159,6 +161,7 @@ void qm_machine_install_cart(qm_machine *machine, qm_cartridge *cart)
     machine->reset = false;
     machine->cycles = 0;
     machine->fault = (qm_fault){0};
+    machine->cps_b_read = (qm_cps_b_read){0};
 }
 
 const qm_cartridge *qm_machine_cartridge(const qm_machine *machine)
@@ -203,6 +206,7 @@ bool qm_machine_reset(qm_machine *machine)
     machine->buttons = 0;
     machine->sr = 0x2700;
     machine->fault = (qm_fault){0};
+    machine->cps_b_read = (qm_cps_b_read){0};
     machine->pending_irq = false;
     machine->stopped = false;
     machine->next_vblank = FIRST_VBLANK;
@@ -242,10 +246,15 @@ bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t 
 
 qm_cpu_state qm_machine_cpu_state(const qm_machine *machine)
 {
-    qm_cpu_state state = {.pc = machine->pc};
+    qm_cpu_state state = {.pc = machine->pc, .sr = machine->sr};
     memcpy(state.address, machine->address, sizeof(state.address));
     memcpy(state.data, machine->data, sizeof(state.data));
     return state;
+}
+
+qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine)
+{
+    return machine->cps_b_read;
 }
 
 static bool supported_status(qm_machine *machine, uint16_t sr)
@@ -307,6 +316,14 @@ static void word_flags(qm_machine *machine, uint16_t value)
 static bool read_data_word(qm_machine *machine, uint32_t address, uint16_t *value)
 {
     address &= ADDRESS_MASK;
+    if (machine->cart->cps_b_04 && address == 0x800160u) {
+        /* CPS-B-04 exposes a fixed identification word. */
+        *value = 0x0004;
+        machine->cps_b_read = (qm_cps_b_read){
+            machine->cps_b_read.count + 1, machine->pc, address, *value
+        };
+        return true;
+    }
     if (machine->cart->interactive && address == 0x800000) {
         *value = (uint16_t)~(machine->buttons & 0x7f7fu);
         return true;
@@ -494,12 +511,10 @@ static void move_multiple_long(qm_machine *machine)
     machine->pc += length;
 }
 
-static void compare_address_long(qm_machine *machine)
+static void compare_flags(qm_machine *machine, uint32_t destination, uint32_t source,
+                          uint32_t sign_bit)
 {
-    uint32_t destination = machine->address[(machine->opcode >> 9) & 7u];
-    uint32_t source = machine->address[machine->opcode & 7u];
     uint32_t difference = destination - source;
-    const uint32_t sign_bit = UINT32_C(0x80000000);
     machine->sr &= (uint16_t)~SR_NZVC;
     if ((difference & sign_bit) != 0u)
         machine->sr |= SR_NEGATIVE;
@@ -509,7 +524,6 @@ static void compare_address_long(qm_machine *machine)
         machine->sr |= SR_OVERFLOW;
     if (destination < source)
         machine->sr |= SR_CARRY;
-    machine->pc += 2;
 }
 
 static void decrement_and_branch(qm_machine *machine)
@@ -591,6 +605,15 @@ static void finish_step(qm_machine *machine)
         }
         break;
     }
+    case STEP_COMPARE_IMMEDIATE_WORD: {
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
+        if (operand) {
+            unsigned reg = machine->opcode & 7u;
+            compare_flags(machine, (uint16_t)machine->data[reg], read_be16(operand), 0x8000u);
+            machine->pc += 4;
+        }
+        break;
+    }
     case STEP_BRANCH:
         word_branch(machine);
         break;
@@ -637,7 +660,9 @@ static void finish_step(qm_machine *machine)
         move_multiple_long(machine);
         break;
     case STEP_COMPARE_ADDRESS_LONG:
-        compare_address_long(machine);
+        compare_flags(machine, machine->address[(machine->opcode >> 9) & 7u],
+                      machine->address[machine->opcode & 7u], UINT32_C(0x80000000));
+        machine->pc += 2;
         break;
     case STEP_DBRA:
         decrement_and_branch(machine);
@@ -707,6 +732,9 @@ static bool decode_register_instruction(qm_machine *machine)
         machine->step_cycles_left = (uint16_t)machine->data[opcode & 7u] == 0u ? 14 : 10;
     } else if ((opcode & 0xfff8u) == 0x4ed0u) {
         machine->step = STEP_JUMP_INDIRECT;
+        machine->step_cycles_left = 8;
+    } else if ((opcode & 0xfff8u) == 0x0c40u) {
+        machine->step = STEP_COMPARE_IMMEDIATE_WORD;
         machine->step_cycles_left = 8;
     } else {
         return false;

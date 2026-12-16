@@ -117,7 +117,8 @@ typedef enum {
     CHECKPOINT,
     OBJECT_CLEAR,
     PALETTE_CLEAR,
-    PALETTE_POPULATE
+    PALETTE_POPULATE,
+    CPS_B_SELF_TEST
 } witness_mode;
 
 static void report_stop(qm_fault fault)
@@ -136,9 +137,11 @@ static void report_stop(qm_fault fault)
             faults[fault.kind], fault.cycle, fault.pc, fault.address, (unsigned)fault.opcode);
 }
 
+enum { STARTUP_CYCLE_LIMIT = 10000000 };
+
 static bool run_startup(qm_machine *machine)
 {
-    const uint64_t deadline = 10000000;
+    const uint64_t deadline = STARTUP_CYCLE_LIMIT;
     qm_run_result run = qm_machine_run_until(machine, deadline);
     if (run.state == QM_RUN_FAULT) {
         report_stop(run.fault);
@@ -295,14 +298,14 @@ static bool run_palette_clear(qm_machine *machine, uint64_t *cycles)
     return false;
 }
 
-static bool run_palette_population(qm_machine *machine, uint64_t clear_cycles,
+static bool run_palette_population(qm_machine *machine, uint64_t *cycles,
                                    const uint16_t pattern[PALETTE_PATTERN_WORDS])
 {
     const qm_video *video = qm_machine_video(machine);
     uint64_t observed = video->ram_writes;
     uint64_t register_writes = video->register_writes;
     size_t matched = 0;
-    for (uint64_t deadline = clear_cycles + 1; deadline < STARTUP_FIRST_VBLANK; ++deadline) {
+    for (uint64_t deadline = *cycles + 1; deadline < STARTUP_FIRST_VBLANK; ++deadline) {
         qm_run_result run = qm_machine_run_until(machine, deadline);
         if (run.state == QM_RUN_FAULT) {
             report_stop(run.fault);
@@ -341,9 +344,68 @@ static bool run_palette_population(qm_machine *machine, uint64_t clear_cycles,
         }
         printf("Matched the ffight palette population: cycles=%" PRIu64
                " words=%zu pc=%06" PRIx32 ".\n", run.cycles, matched, cpu.pc);
+        *cycles = run.cycles;
         return true;
     }
     fputs("Palette population was not reached before the first vblank.\n", stderr);
+    return false;
+}
+
+static bool run_cps_b_self_test(qm_machine *machine, uint64_t cycles)
+{
+    static const struct {
+        uint32_t pc;
+        uint32_t d0;
+        uint16_t sr;
+    } reference[] = {
+        {0x05e846, 0xf8810004, 0x2700}, /* Completed the word read. */
+        {0x05e84e, 0xf8810004, 0x2704}, /* Compared the masked result. */
+        {0x05e852, 0xf8810004, 0x2704}  /* Took the equality branch. */
+    };
+    const uint32_t read_pc = 0x05e840;
+    const qm_video *video = qm_machine_video(machine);
+    uint64_t register_writes = 0, ram_writes = 0;
+    bool at_read = false;
+    size_t matched = 0;
+    for (uint64_t deadline = cycles + 1; deadline <= STARTUP_CYCLE_LIMIT; ++deadline) {
+        qm_run_result run = qm_machine_run_until(machine, deadline);
+        if (run.state == QM_RUN_FAULT) {
+            report_stop(run.fault);
+            return false;
+        }
+        qm_cpu_state cpu = qm_machine_cpu_state(machine);
+        if (!at_read && cpu.pc == read_pc) {
+            at_read = true;
+            register_writes = video->register_writes;
+            ram_writes = video->ram_writes;
+        }
+        if (cpu.pc == 0x05e850) {
+            fputs("CPS-B self-test branch fell through.\n", stderr);
+            return false;
+        }
+        if (cpu.pc != reference[matched].pc)
+            continue;
+        qm_cps_b_read read = qm_machine_cps_b_read(machine);
+        if (!at_read || !qm_ffight_cps_b_read_matches(read, read_pc) ||
+            cpu.data[0] != reference[matched].d0 || cpu.sr != reference[matched].sr ||
+            video->register_writes != register_writes || video->ram_writes != ram_writes) {
+            fprintf(stderr, "CPS-B self-test differs at cycle=%" PRIu64
+                    " pc=%06" PRIx32 " reads=%" PRIu64 " address=%06" PRIx32
+                    " value=%04x D0=%08" PRIx32 " SR=%04x.\n",
+                    run.cycles, cpu.pc, read.count, read.address, (unsigned)read.value,
+                    cpu.data[0], (unsigned)cpu.sr);
+            return false;
+        }
+        if (++matched == sizeof(reference) / sizeof(reference[0])) {
+            printf("Matched the ffight CPS-B self-test: cycles=%" PRIu64
+                   " address=%06" PRIx32 " word=%04x pc=%06" PRIx32
+                   " D0=%08" PRIx32 " SR=%04x.\n",
+                   run.cycles, read.address, (unsigned)read.value, cpu.pc,
+                   cpu.data[0], (unsigned)cpu.sr);
+            return true;
+        }
+    }
+    fputs("CPS-B self-test was not reached within the startup cycle budget.\n", stderr);
     return false;
 }
 
@@ -393,8 +455,10 @@ static bool load_and_check(const qm_ffight_member *members, witness_mode mode,
                     ok = run_object_clear(machine, &cycles);
                 if (ok && mode >= PALETTE_CLEAR)
                     ok = run_palette_clear(machine, &cycles);
-                if (ok && mode == PALETTE_POPULATE)
-                    ok = run_palette_population(machine, cycles, pattern);
+                if (ok && mode >= PALETTE_POPULATE)
+                    ok = run_palette_population(machine, &cycles, pattern);
+                if (ok && mode == CPS_B_SELF_TEST)
+                    ok = run_cps_b_self_test(machine, cycles);
             }
         }
     }
@@ -416,11 +480,13 @@ int main(int argc, char **argv)
         mode = PALETTE_CLEAR;
     else if (argc > 1 && strcmp(argv[1], "--palette-populate") == 0)
         mode = PALETTE_POPULATE;
+    else if (argc > 1 && strcmp(argv[1], "--cps-b-self-test") == 0)
+        mode = CPS_B_SELF_TEST;
     if (mode != ADMISSION) {
         --argc;
         ++argv;
     }
-    if (mode == PALETTE_POPULATE) {
+    if (mode >= PALETTE_POPULATE) {
         if (argc < 2 || !parse_palette_pattern(argv[1], pattern)) {
             fputs("Expected sixteen palette words as 64 hexadecimal digits.\n", stderr);
             return EXIT_FAILURE;

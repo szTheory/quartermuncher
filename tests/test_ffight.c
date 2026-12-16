@@ -303,12 +303,72 @@ static void test_multiple_register_transfer(void)
     qm_machine_destroy(machine);
 }
 
+static void test_cps_b_self_test(void)
+{
+    static const uint8_t program[] = {
+        0x00, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08,
+        0x33, 0xfc, 0x55, 0x55, 0x00, 0x80, 0x01, 0x60, /* Seed backing register. */
+        0x70, 0xff,                                     /* MOVEQ #-1,D0. */
+        0x30, 0x3c, 0x00, 0x04,                         /* Seed low D0 for bypass. */
+        0x30, 0x39, 0x00, 0x80, 0x01, 0x60,             /* MOVE.W $800160,D0. */
+        0x02, 0x40, 0xff, 0xfe,                         /* ANDI.W #$fffe,D0. */
+        0x0c, 0x40, 0x00, 0x04,                         /* CMPI.W #4,D0. */
+        0x67, 0x02,                                     /* BEQ to the success PC. */
+        0xff, 0xff,                                     /* Failed comparison. */
+        0x4e, 0x71                                      /* First success instruction. */
+    };
+    static const uint8_t bypass[] = {0x30, 0x3c, 0x00, 0x04, 0x4e, 0x71};
+    const uint32_t read_pc = 22;
+    const uint32_t success_pc = 40;
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, program, sizeof(program));
+    cart->program_size = sizeof(program);
+    cart->cps_startup = true;
+    cart->cps_b_04 = true;
+    qm_machine_install_cart(machine, cart);
+    const qm_video *video = qm_machine_video(machine);
+    assert(qm_machine_reset(machine));
+    assert(qm_machine_run_until(machine, 48).state == QM_RUN_RUNNING);
+    qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    bool correct_move = cpu.pc == 28 && cpu.data[0] == 0xffff0004u && cpu.sr == 0x2700;
+
+    assert(qm_machine_run_until(machine, 74).state == QM_RUN_RUNNING);
+    cpu = qm_machine_cpu_state(machine);
+    assert(cpu.pc == success_pc && cpu.data[0] == 0xffff0004u && cpu.sr == 0x2704);
+    qm_cps_b_read read = qm_machine_cps_b_read(machine);
+    assert(qm_ffight_cps_b_read_matches(read, read_pc));
+    assert(correct_move);
+    assert(video->register_writes == 1 && video->cps_b[0x10] == 0x5555);
+
+    /* This wrong raw word would still pass the authored guest's masked comparison. */
+    read.value = 0x0005;
+    assert(!qm_ffight_cps_b_read_matches(read, read_pc));
+
+    memcpy(cart->program + read_pc, bypass, sizeof(bypass));
+    assert(qm_machine_reset(machine));
+    assert(qm_machine_run_until(machine, 70).state == QM_RUN_RUNNING);
+    qm_cpu_state bypassed = qm_machine_cpu_state(machine);
+    assert(bypassed.pc == cpu.pc && bypassed.data[0] == cpu.data[0] && bypassed.sr == cpu.sr);
+    assert(!qm_ffight_cps_b_read_matches(qm_machine_cps_b_read(machine), read_pc));
+
+    memcpy(cart->program + read_pc, program + read_pc, sizeof(bypass));
+    cart->cps_b_04 = false;
+    assert(qm_machine_reset(machine));
+    qm_run_result run = qm_machine_run_until(machine, 48);
+    assert(run.state == QM_RUN_FAULT && run.fault.kind == QM_FAULT_BUS);
+    assert(run.fault.pc == read_pc && run.fault.address == 0x800160);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     test_startup_devices();
     test_graphics_loop();
     test_word_store_and_unsigned_branch();
     test_multiple_register_transfer();
+    test_cps_b_self_test();
     qm_ffight_spec specs[QM_FFIGHT_COUNT];
     qm_ffight_member members[QM_FFIGHT_COUNT];
     uint8_t *buffers[QM_FFIGHT_COUNT];

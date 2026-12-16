@@ -54,6 +54,14 @@ full-word writes in order, the committed RAM contents, and the guest loop
 exit at PC 05eb7c before the following register write. Use the same cold
 reset and 60-second host timeout.
 
+Use `--cps-b-self-test "$pattern"` in the same position to verify all four
+checkpoints and the CPS-B-04 startup decision. The verifier checks one
+word read at 800160 returning 0004, the resulting D0 and status register,
+and the taken equality branch to PC 05e852. The new check ends within
+10 million main CPU cycles at 10 MHz. Use a fresh process and the same
+60-second host timeout. This check establishes guest progress through the
+board self-test.
+
 The tool accepts regular files and checks exact names, sizes, CRC32 and
 SHA-1. Its manifest comes from the pinned MAME `ffight` definition.
 Diagnostics identify the problem without echoing local paths. Use original

@@ -24,6 +24,7 @@ typedef struct {
     bool interactive;
     /* Retail main-CPU access to the CPS startup devices. */
     bool cps_startup;
+    bool cps_b_04;
 } qm_cartridge;
 
 /* Internal, by-value snapshot for startup diagnostics. */
@@ -31,9 +32,20 @@ typedef struct {
     uint32_t pc;
     uint32_t address[8];
     uint32_t data[8];
+    uint16_t sr;
 } qm_cpu_state;
 
 qm_cpu_state qm_machine_cpu_state(const qm_machine *machine);
+
+/* Guest word accesses to the board identification register since cold reset. */
+typedef struct {
+    uint64_t count;
+    uint32_t pc;
+    uint32_t address;
+    uint16_t value;
+} qm_cps_b_read;
+
+qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine);
 
 void qm_map_program_pair(uint8_t *destination, const uint8_t *even,
                          const uint8_t *odd, size_t member_size);

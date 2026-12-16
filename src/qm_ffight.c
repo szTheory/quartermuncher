@@ -236,6 +236,13 @@ void qm_ffight_assemble(qm_cartridge *cart,
     cart->program_size = QM_FFIGHT_PROGRAM_BYTES;
     cart->interactive = false;
     cart->cps_startup = true;
+    cart->cps_b_04 = true;
+}
+
+bool qm_ffight_cps_b_read_matches(qm_cps_b_read read, uint32_t pc)
+{
+    return read.count == 1 && read.pc == pc &&
+           read.address == 0x800160u && read.value == 0x0004u;
 }
 
 qm_ffight_result qm_machine_load_ffight(qm_machine *machine,

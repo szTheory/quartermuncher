@@ -40,6 +40,8 @@ qm_ffight_result qm_ffight_validate(
 void qm_ffight_assemble(qm_cartridge *cart,
                         const uint8_t *ordered[QM_FFIGHT_COUNT]);
 
+bool qm_ffight_cps_b_read_matches(qm_cps_b_read read, uint32_t pc);
+
 qm_ffight_result qm_machine_load_ffight(qm_machine *machine,
                                         const qm_ffight_member *members,
                                         size_t count);
