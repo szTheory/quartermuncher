@@ -55,7 +55,10 @@ qm_machine *qm_machine_create(void);
 void qm_machine_destroy(qm_machine *machine);
 qm_load_result qm_machine_load(qm_machine *machine, const void *data, size_t length);
 bool qm_machine_reset(qm_machine *machine);
-/* Run through an absolute deadline in elapsed 68000 cycles since reset. */
+/* Run toward an absolute deadline in elapsed 68000 cycles since reset.
+ * A call advances at most 10000000 cycles. The returned cycle count indicates
+ * whether the deadline was reached. The state describes the guest, not why
+ * this call returned. Deadlines already reached do not advance the guest. */
 qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline);
 bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t *word);
 
