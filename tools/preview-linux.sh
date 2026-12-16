@@ -1,0 +1,93 @@
+#!/bin/sh
+set -eu
+if [ "$#" -ne 1 ] || [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
+    printf '%s\n' 'Usage on Linux x86-64: tools/preview-linux.sh OUTPUT_DIRECTORY' >&2
+    exit 2
+fi
+
+mkdir -p -- "$1"
+output=$(CDPATH='' cd -- "$1" && pwd -P)
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+work=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-preview.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+stage="$work/stage"
+installed="$work/installed preview"
+mkdir -p "$stage" "$installed" "$work/config"
+compiler=${CC:-cc}
+archive=quartermuncher-linux-x86_64-preview.tar.gz
+
+set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
+"$compiler" "$@" -O2 -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
+    -Iinclude -Ivendor/libretro src/qm_machine.c src/qm_media.c src/qm_video.c \
+    src/qm_sound.c src/qm_libretro.c -o "$stage/quartermuncher_libretro.so"
+"$compiler" "$@" -O2 -Iinclude -Itests tools/write-preview-fixture.c -o "$work/write-fixture"
+"$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"
+"$compiler" "$@" -O2 -Ivendor/libretro tests/test_installed_core.c -ldl -o "$work/test-installed"
+cp packaging/quartermuncher_libretro.info "$stage/"
+cp docs/preview-install.md "$stage/INSTALL.md"
+cp LICENSE THIRD-PARTY-NOTICES.md vendor/libretro/libretro.h "$stage/"
+{
+    printf 'Source revision %s\n' "$(git rev-parse HEAD)"
+    printf 'Environment %s\n' "$(uname -sm)"
+    printf 'Compiler '
+    "$compiler" --version | sed -n '1p'
+    retroarch --version | sed -n '1,3p'
+    printf '%s\n' 'Scope: authored diagnostic on Linux x86-64 RetroArch'
+    printf '%s\n' 'ES-DE dispatch and physical Deck play: deferred'
+} > "$stage/BUILD.txt"
+
+set -- BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h \
+    quartermuncher-diagnostic.qmd quartermuncher_libretro.info quartermuncher_libretro.so
+(
+    cd "$stage"
+    sha256sum "$@" > PAYLOAD.SHA256
+    tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+        -czf "$work/$archive" "$@" PAYLOAD.SHA256
+)
+(
+    cd "$work"
+    sha256sum "$archive" > "$archive.sha256"
+    sha256sum -c "$archive.sha256"
+    printf '%s\n' "$@" PAYLOAD.SHA256 | LC_ALL=C sort > expected-members
+    tar -tzf "$archive" | LC_ALL=C sort > actual-members
+    cmp expected-members actual-members
+)
+tar -xzf "$work/$archive" -C "$installed"
+(
+    cd "$installed"
+    sha256sum -c PAYLOAD.SHA256
+)
+core="$installed/quartermuncher_libretro.so"
+fixture="$installed/quartermuncher-diagnostic.qmd"
+grep -Fx 'supported_extensions = "qmd"' "$installed/quartermuncher_libretro.info"
+grep -Fx 'display_name = "QuarterMuncher"' "$installed/quartermuncher_libretro.info"
+"$work/test-installed" "$core" "$fixture"
+
+{
+    printf 'libretro_directory = "%s"\n' "$installed"
+    printf 'libretro_info_path = "%s"\n' "$installed"
+    printf 'savefile_directory = "%s"\n' "$work/config"
+    printf 'savestate_directory = "%s"\n' "$work/config"
+    printf 'system_directory = "%s"\n' "$work/config"
+    printf '%s\n' 'config_save_on_exit = "false"' 'history_list_enable = "false"' \
+        'audio_enable = "false"' 'video_driver = "gl"' 'video_vsync = "false"'
+} > "$work/config/retroarch.cfg"
+for trial in 1 2; do
+    if ! timeout 30s xvfb-run -a retroarch --config "$work/config/retroarch.cfg" \
+        -L "$core" "$fixture" --max-frames=4 --verbose > "$work/retroarch.log" 2>&1; then
+        tail -80 "$work/retroarch.log" >&2
+        exit 1
+    fi
+    if ! grep -F 'QuarterMuncher completed guest frame at cycle 167680' "$work/retroarch.log" ||
+        grep -F 'QuarterMuncher guest stopped' "$work/retroarch.log"; then
+        tail -80 "$work/retroarch.log" >&2
+        exit 1
+    fi
+    printf 'RetroArch installed launch %s exited cleanly\n' "$trial"
+done
+
+cat "$installed/BUILD.txt"
+cat "$work/$archive.sha256"
+cp "$work/$archive" "$work/$archive.sha256" "$output/"

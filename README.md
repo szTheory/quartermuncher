@@ -9,3 +9,7 @@ The [board reset diagnostic](docs/phase-1-diagnostic.md) runs with
 
 Project-authored source, the diagnostic generator and its generated fixtures
 are available under the [Apache License 2.0](LICENSE).
+
+For the Linux x86-64 libretro prerelease, see the
+[preview install guide](docs/preview-install.md). Its scope is the
+[authored interactive diagnostic](docs/interactive-diagnostic.md).

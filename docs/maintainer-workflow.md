@@ -13,3 +13,10 @@ ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
+
+The manual GitHub Actions run qualifies the Linux x86-64 preview on Ubuntu.
+It runs the canonical gate, then builds and extracts the explicit release
+bundle, checks the installed module and runs RetroArch against that exact
+module. Publish the retained archive and detached checksum from the
+successful run. On an x86-64 Linux system with RetroArch, Xvfb and xauth
+installed, use `QM_CHECK_PREVIEW_DIR=dist tools/check.sh` for the same gate.
