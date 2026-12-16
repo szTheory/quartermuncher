@@ -3,7 +3,7 @@
 Use the maintainer check with authorized local loose ROM files for Final
 Fight (World, set 1). The tool verifies the exact runtime files, loads them
 into QuarterMuncher's machine, and checks representative assembled bytes.
-It reports admission and assembly. It does not start guest execution.
+By default it reports admission and assembly without starting guest execution.
 
 Pass only the twelve runtime files, in any order. Keep the inputs outside
 the checkout or under its ignored `.local/` directory. The tool reads the
@@ -17,6 +17,14 @@ tools/verify-ffight.sh \
     "$rom_dir/ff-7m.9a" "$rom_dir/ff-1m.3a" "$rom_dir/ff-3m.5a" \
     "$rom_dir/ff_09.12b" "$rom_dir/ff_18.11c" "$rom_dir/ff_19.12c"
 ```
+
+To diagnose cold startup, insert `--startup` before the first filename.
+After the same admission and assembly checks, the tool resets the machine
+with all cabinet inputs released and runs for at most 10 million 68000
+cycles. A guest fault returns failure and reports its kind, elapsed cycle,
+PC, address and opcode without local paths. Budget exhaustion reports
+whether the guest was running or waiting. The current retail diagnostic
+exercises the main CPU and does not qualify video or audio.
 
 The tool accepts regular files and checks exact names, sizes, CRC32 and
 SHA-1. Its manifest comes from the pinned MAME `ffight` definition.

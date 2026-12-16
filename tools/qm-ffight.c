@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,7 +110,37 @@ static bool layout_matches(const qm_cartridge *cart, const qm_ffight_member *m)
            cart->samples[0x3ffff] == m[11].data[0x1ffff];
 }
 
-static bool load_and_check(const qm_ffight_member *members)
+static bool run_startup(qm_machine *machine)
+{
+    const uint64_t deadline = 10000000;
+    bool reset = qm_machine_reset(machine);
+    qm_run_result run = qm_machine_run_until(machine, reset ? deadline : 0);
+    if (run.state == QM_RUN_FAULT) {
+        static const char *const faults[] = {
+            [QM_FAULT_ALIGNMENT] = "alignment",
+            [QM_FAULT_BUS] = "bus",
+            [QM_FAULT_VECTOR] = "vector",
+            [QM_FAULT_FRAME] = "frame",
+            [QM_FAULT_OPCODE] = "opcode",
+            [QM_FAULT_CPU_STATE] = "cpu-state",
+            [QM_FAULT_SOUND] = "sound"
+        };
+        fprintf(stderr, "Guest stop: kind=%s cycle=%" PRIu64 " pc=%06" PRIx32
+                " address=%06" PRIx32 " opcode=%04x.\n",
+                faults[run.fault.kind], run.fault.cycle, run.fault.pc,
+                run.fault.address, (unsigned)run.fault.opcode);
+        return false;
+    }
+    if (!reset || run.cycles != deadline) {
+        fputs("Startup witness failed to reach its cycle budget.\n", stderr);
+        return false;
+    }
+    printf("Startup witness reached its cycle budget: cycles=%" PRIu64
+           " state=%s.\n", run.cycles, run.state == QM_RUN_WAITING ? "waiting" : "running");
+    return true;
+}
+
+static bool load_and_check(const qm_ffight_member *members, bool startup)
 {
     qm_machine *machine = qm_machine_create();
     if (!machine) {
@@ -126,6 +157,10 @@ static bool load_and_check(const qm_ffight_member *members)
     } else if (!layout_matches(qm_machine_cartridge(machine), members)) {
         fputs("Loaded regions failed the independent mapping checks.\n", stderr);
         ok = false;
+    } else {
+        puts("Verified ffight runtime members and loaded region mapping.");
+        if (startup)
+            ok = run_startup(machine);
     }
     qm_machine_destroy(machine);
     return ok;
@@ -133,6 +168,11 @@ static bool load_and_check(const qm_ffight_member *members)
 
 int main(int argc, char **argv)
 {
+    bool startup = argc > 1 && strcmp(argv[1], "--startup") == 0;
+    if (startup) {
+        --argc;
+        ++argv;
+    }
     const char *paths[QM_FFIGHT_COUNT] = {0};
     if (!collect_paths(paths, argc, argv))
         return EXIT_FAILURE;
@@ -155,10 +195,8 @@ int main(int argc, char **argv)
         members[i] = (qm_ffight_member){spec->name, buffers[i], spec->size};
     }
     if (ok)
-        ok = load_and_check(members);
+        ok = load_and_check(members, startup);
     for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
         free(buffers[i]);
-    if (ok)
-        puts("Verified ffight runtime members and loaded region mapping.");
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
