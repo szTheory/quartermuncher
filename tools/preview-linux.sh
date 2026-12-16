@@ -28,8 +28,13 @@ set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
 cp packaging/quartermuncher_libretro.info "$stage/"
 cp docs/preview-install.md "$stage/INSTALL.md"
 cp LICENSE THIRD-PARTY-NOTICES.md vendor/libretro/libretro.h "$stage/"
+source_state=clean
+if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+    source_state='modified; revision identifies the base checkout only'
+fi
 {
     printf 'Source revision %s\n' "$(git rev-parse HEAD)"
+    printf 'Source tree %s\n' "$source_state"
     printf 'Environment %s\n' "$(uname -sm)"
     printf 'Compiler '
     "$compiler" --version | sed -n '1p'

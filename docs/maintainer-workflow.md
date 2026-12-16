@@ -20,3 +20,5 @@ bundle, checks the installed module and runs RetroArch against that exact
 module. Publish the retained archive and detached checksum from the
 successful run. On an x86-64 Linux system with RetroArch, Xvfb and xauth
 installed, use `QM_CHECK_PREVIEW_DIR=dist tools/check.sh` for the same gate.
+A checkout with uncommitted changes can run the local package checks.
+Its build receipt records that the revision identifies the base checkout.
