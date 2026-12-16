@@ -161,6 +161,7 @@ static void z80_write(qm_sound *sound, const uint8_t *samples, unsigned addr)
         oki_data(sound, samples, sound->a);
         break;
     default:
+        sound->fault_address = (uint16_t)addr;
         sound->fault = true;
         break;
     }
@@ -172,6 +173,8 @@ static void z80_step(qm_sound *sound, const uint8_t *rom, const uint8_t *samples
         return;
 
     if (sound->z80_cycles_left == 0) {
+        sound->fault_address = sound->z80_pc;
+        sound->opcode = 0;
         if (sound->z80_pc >= QM_SOUND_ROM_BYTES) {
             sound->fault = true;
             return;
@@ -224,8 +227,10 @@ static void z80_step(qm_sound *sound, const uint8_t *rom, const uint8_t *samples
             z80_write(sound, samples, addr);
         else if (addr == 0xf008)
             sound->a = sound->command;
-        else
+        else {
+            sound->fault_address = (uint16_t)addr;
             sound->fault = true;
+        }
         break;
     }
     case 0x3e:

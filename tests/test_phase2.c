@@ -108,6 +108,7 @@ static void sound_cpu_stop(void)
     qm_run_result fault = qm_machine_run_until(machine, 0);
     assert(fault.state == QM_RUN_FAULT && fault.fault.kind == QM_FAULT_SOUND);
     assert(fault.cycles == 3 && fault.fault.cycle == 3);
+    assert(fault.fault.address == 0 && fault.fault.opcode == 0xff);
     qm_machine_destroy(machine);
 }
 

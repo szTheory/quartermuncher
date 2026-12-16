@@ -19,6 +19,7 @@ typedef struct {
     int oki_signal;
     int16_t pcm[QM_FRAME_PCM_CAPACITY];
     uint16_t z80_pc;
+    uint16_t fault_address;
     uint8_t opcode;
     uint8_t a;
     uint8_t b;

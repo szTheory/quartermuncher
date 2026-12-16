@@ -467,8 +467,10 @@ static void advance_to(qm_machine *machine, uint64_t cycle)
         uint64_t advanced = qm_sound_advance(&machine->sound, machine->cart->z80,
                                              machine->cart->samples, delta);
         machine->cycles += advanced;
-        if (machine->sound.fault)
-            stop(machine, QM_FAULT_SOUND, machine->sound.z80_pc);
+        if (machine->sound.fault) {
+            stop(machine, QM_FAULT_SOUND, machine->sound.fault_address);
+            machine->fault.opcode = machine->sound.opcode;
+        }
     } else {
         machine->cycles = cycle;
     }
