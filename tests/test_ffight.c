@@ -194,10 +194,57 @@ static void test_graphics_loop(void)
     qm_machine_destroy(machine);
 }
 
+static void test_word_store_and_unsigned_branch(void)
+{
+    static const uint8_t program[] = {
+        0x00, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08,
+        0x45, 0xf9, 0x00, 0x90, 0x01, 0x00, /* LEA $900100, A2. */
+        0x47, 0xf9, 0x00, 0x90, 0x01, 0x04, /* LEA $900104, A3. */
+        0x3a, 0x3c, 0x81, 0x23,             /* MOVE.W #$8123, D5. */
+        0x34, 0xc5,                         /* MOVE.W D5, (A2)+. */
+        0xb5, 0xcb,                         /* CMPA.L A3, A2. */
+        0x63, 0xfa,                         /* BLS $18. */
+        0x4e, 0x72, 0x27, 0x00              /* STOP. */
+    };
+    static const uint8_t writes[] = {0x81, 0x23, 0x81, 0x23, 0x81, 0x23};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, program, sizeof(program));
+    cart->program_size = sizeof(program);
+    cart->cps_startup = true;
+    qm_machine_install_cart(machine, cart);
+    const qm_video *video = qm_machine_video(machine);
+    assert(qm_machine_reset(machine));
+
+    assert(qm_machine_run_until(machine, 39).state == QM_RUN_RUNNING);
+    assert(video->ram_writes == 0);
+    assert(qm_machine_run_until(machine, 40).state == QM_RUN_RUNNING);
+    assert(video->ram_writes == 1 && video->last_ram_offset == 0x100);
+    assert(memcmp(video->ram + 0x100, writes, 2) == 0);
+
+    /* The first branch takes carry, the second takes zero, and the third falls through. */
+    assert(qm_machine_run_until(machine, 56).state == QM_RUN_RUNNING);
+    assert(qm_machine_cpu_state(machine).pc == 0x18);
+    assert(qm_machine_run_until(machine, 80).state == QM_RUN_RUNNING);
+    assert(qm_machine_cpu_state(machine).pc == 0x18);
+    assert(video->ram_writes == 2);
+    assert(qm_machine_run_until(machine, 102).state == QM_RUN_RUNNING);
+    qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    assert(cpu.pc == 0x1e && cpu.address[2] == 0x900106 && cpu.address[3] == 0x900104);
+    assert(cpu.data[5] == 0x8123);
+    assert(video->ram_writes == 3 && video->last_ram_offset == 0x104);
+    assert(memcmp(video->ram + 0x100, writes, sizeof(writes)) == 0);
+    assert(video->ram[0xff] == 0 && video->ram[0x106] == 0);
+    assert(qm_machine_run_until(machine, 106).state == QM_RUN_WAITING);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     test_startup_devices();
     test_graphics_loop();
+    test_word_store_and_unsigned_branch();
     qm_ffight_spec specs[QM_FFIGHT_COUNT];
     qm_ffight_member members[QM_FFIGHT_COUNT];
     uint8_t *buffers[QM_FFIGHT_COUNT];

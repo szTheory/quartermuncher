@@ -59,6 +59,7 @@ bool qm_video_write(qm_video *video, uint32_t address, uint16_t value)
         video->ram[offset + 1] = (uint8_t)value;
         ++video->ram_writes;
         video->last_ram_offset = offset;
+        video->last_ram_write_size = 2;
         return true;
     }
     if (address >= CPS_A_BASE && address < CPS_B_BASE) {
@@ -84,6 +85,7 @@ bool qm_video_write_ram_byte(qm_video *video, uint32_t address, uint8_t value)
     video->ram[offset] = value;
     ++video->ram_writes;
     video->last_ram_offset = offset;
+    video->last_ram_write_size = 1;
     return true;
 }
 

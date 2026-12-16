@@ -114,7 +114,9 @@ static bool layout_matches(const qm_cartridge *cart, const qm_ffight_member *m)
 typedef enum {
     ADMISSION,
     STARTUP,
-    CHECKPOINT, OBJECT_CLEAR
+    CHECKPOINT,
+    OBJECT_CLEAR,
+    PALETTE_CLEAR
 } witness_mode;
 
 static void report_stop(qm_fault fault)
@@ -199,13 +201,13 @@ static bool run_checkpoint(qm_machine *machine, uint64_t *cycles)
     return false;
 }
 
-static bool run_object_clear(qm_machine *machine, uint64_t checkpoint_cycles)
+static bool run_object_clear(qm_machine *machine, uint64_t *cycles)
 {
     static const uint16_t expected_counter = 0xffff;
     const qm_video *video = qm_machine_video(machine);
     uint64_t observed = video->ram_writes;
     size_t cleared = 0;
-    for (uint64_t deadline = checkpoint_cycles + 1; deadline <= STARTUP_FIRST_VBLANK; ++deadline) {
+    for (uint64_t deadline = *cycles + 1; deadline <= STARTUP_FIRST_VBLANK; ++deadline) {
         qm_run_result run = qm_machine_run_until(machine, deadline);
         if (run.state == QM_RUN_FAULT) {
             report_stop(run.fault);
@@ -233,12 +235,55 @@ static bool run_object_clear(qm_machine *machine, uint64_t checkpoint_cycles)
                         run.cycles, cpu.address[0], cpu.data[4]);
                 return false;
             }
+            *cycles = run.cycles;
             printf("Matched the ffight object RAM clear: cycles=%" PRIu64
                    " words=%zu.\n", run.cycles, cleared / 2);
             return true;
         }
     }
     fputs("Object RAM clear was not reached before the first vblank.\n", stderr);
+    return false;
+}
+
+static bool run_palette_clear(qm_machine *machine, uint64_t object_clear_cycles)
+{
+    enum { PALETTE_OFFSET = 0x14000, PALETTE_WORDS = 3072 };
+    static const uint8_t cleared[PALETTE_WORDS * 2] = {0};
+    const qm_video *video = qm_machine_video(machine);
+    uint64_t observed = video->ram_writes;
+    size_t matched = 0;
+    for (uint64_t deadline = object_clear_cycles + 1; deadline < STARTUP_FIRST_VBLANK; ++deadline) {
+        qm_run_result run = qm_machine_run_until(machine, deadline);
+        if (run.state == QM_RUN_FAULT) {
+            report_stop(run.fault);
+            return false;
+        }
+        if (video->ram_writes != observed) {
+            size_t offset = PALETTE_OFFSET + 2 * matched;
+            if (matched == PALETTE_WORDS || video->ram_writes != observed + 1 ||
+                video->last_ram_offset != offset || video->last_ram_write_size != 2 ||
+                video->ram[offset] != 0 || video->ram[offset + 1] != 0) {
+                fprintf(stderr, "Palette RAM write %zu differs at cycle=%" PRIu64
+                        " offset=%zx.\n", matched + 1, run.cycles, video->last_ram_offset);
+                return false;
+            }
+            observed = video->ram_writes;
+            ++matched;
+        }
+        qm_cpu_state cpu = qm_machine_cpu_state(machine);
+        if (cpu.pc != 0x05e820)
+            continue;
+        if (matched != PALETTE_WORDS || cpu.address[0] != 0x00915800 ||
+            memcmp(video->ram + PALETTE_OFFSET, cleared, sizeof(cleared)) != 0) {
+            fprintf(stderr, "Palette clear return state differs at cycle=%" PRIu64
+                    " A0=%08" PRIx32 " words=%zu.\n", run.cycles, cpu.address[0], matched);
+            return false;
+        }
+        printf("Matched the ffight palette RAM clear: cycles=%" PRIu64
+               " words=%zu.\n", run.cycles, matched);
+        return true;
+    }
+    fputs("Palette RAM clear was not reached before the first vblank.\n", stderr);
     return false;
 }
 
@@ -270,8 +315,10 @@ static bool load_and_check(const qm_ffight_member *members, witness_mode mode)
             else {
                 uint64_t cycles;
                 ok = run_checkpoint(machine, &cycles);
-                if (ok && mode == OBJECT_CLEAR)
-                    ok = run_object_clear(machine, cycles);
+                if (ok && (mode == OBJECT_CLEAR || mode == PALETTE_CLEAR))
+                    ok = run_object_clear(machine, &cycles);
+                if (ok && mode == PALETTE_CLEAR)
+                    ok = run_palette_clear(machine, cycles);
             }
         }
     }
@@ -288,6 +335,8 @@ int main(int argc, char **argv)
         mode = CHECKPOINT;
     else if (argc > 1 && strcmp(argv[1], "--object-clear") == 0)
         mode = OBJECT_CLEAR;
+    else if (argc > 1 && strcmp(argv[1], "--palette-clear") == 0)
+        mode = PALETTE_CLEAR;
     if (mode != ADMISSION) {
         --argc;
         ++argv;

@@ -40,6 +40,12 @@ from the clear loop. The same first-vblank limit applies. To reproduce
 the bounded reference comparison, use cold resets with released inputs
 and a separate 60-second host timeout for each process.
 
+Use `--palette-clear` to verify both earlier checkpoints and the following
+palette RAM clear. The verifier checks 3072 ordered zero-word writes,
+reads the cleared range back, and checks the CPU's return from the clear
+loop before the first vertical blank. The same cold-reset conditions and
+host timeout apply.
+
 The tool accepts regular files and checks exact names, sizes, CRC32 and
 SHA-1. Its manifest comes from the pinned MAME `ffight` definition.
 Diagnostics identify the problem without echoing local paths. Use original

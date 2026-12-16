@@ -25,6 +25,8 @@ enum {
     SR_IRQ_MASK = 0x0700,
     SR_NEGATIVE = 0x0008,
     SR_ZERO = 0x0004,
+    SR_OVERFLOW = 0x0002,
+    SR_CARRY = 0x0001,
     SR_NZVC = 0x000f
 };
 
@@ -44,7 +46,9 @@ typedef enum {
     STEP_LEA_ABSOLUTE,
     STEP_MOVE_QUICK,
     STEP_MOVE_WORD_REGISTER,
+    STEP_MOVE_WORD_POSTINCREMENT,
     STEP_MOVE_LONG_POSTINCREMENT,
+    STEP_COMPARE_ADDRESS_LONG,
     STEP_DBRA,
     STEP_JUMP_INDIRECT,
     STEP_RTE,
@@ -381,8 +385,10 @@ static void absolute_byte_store(qm_machine *machine, uint32_t address,
 static bool branch_taken(const qm_machine *machine)
 {
     bool zero = (machine->sr & SR_ZERO) != 0;
+    bool carry = (machine->sr & SR_CARRY) != 0;
     unsigned condition = (machine->opcode >> 8) & 15u;
-    return condition == 0 || (condition == 6 && !zero) || (condition == 7 && zero);
+    return condition == 0 || (condition == 3 && (carry || zero)) ||
+           (condition == 6 && !zero) || (condition == 7 && zero);
 }
 
 static void word_branch(qm_machine *machine)
@@ -445,6 +451,24 @@ static void move_long_postincrement(qm_machine *machine)
         word_flags(machine, flags_value);
         machine->pc += 2;
     }
+}
+
+static void compare_address_long(qm_machine *machine)
+{
+    uint32_t destination = machine->address[(machine->opcode >> 9) & 7u];
+    uint32_t source = machine->address[machine->opcode & 7u];
+    uint32_t difference = destination - source;
+    const uint32_t sign_bit = UINT32_C(0x80000000);
+    machine->sr &= (uint16_t)~SR_NZVC;
+    if ((difference & sign_bit) != 0u)
+        machine->sr |= SR_NEGATIVE;
+    if (difference == 0u)
+        machine->sr |= SR_ZERO;
+    if (((destination ^ source) & (destination ^ difference) & sign_bit) != 0u)
+        machine->sr |= SR_OVERFLOW;
+    if (destination < source)
+        machine->sr |= SR_CARRY;
+    machine->pc += 2;
 }
 
 static void decrement_and_branch(qm_machine *machine)
@@ -553,8 +577,21 @@ static void finish_step(qm_machine *machine)
         }
         break;
     }
+    case STEP_MOVE_WORD_POSTINCREMENT: {
+        unsigned destination = (machine->opcode >> 9) & 7u;
+        uint16_t value = (uint16_t)machine->data[machine->opcode & 7u];
+        if (store_data_word(machine, machine->address[destination], value)) {
+            machine->address[destination] += 2;
+            word_flags(machine, value);
+            machine->pc += 2;
+        }
+        break;
+    }
     case STEP_MOVE_LONG_POSTINCREMENT:
         move_long_postincrement(machine);
+        break;
+    case STEP_COMPARE_ADDRESS_LONG:
+        compare_address_long(machine);
         break;
     case STEP_DBRA:
         decrement_and_branch(machine);
@@ -597,9 +634,15 @@ static bool decode_register_instruction(qm_machine *machine)
     if ((opcode & 0xf100u) == 0x7000u) {
         machine->step = STEP_MOVE_QUICK;
         machine->step_cycles_left = 4;
+    } else if ((opcode & 0xf1f8u) == 0x30c0u) {
+        machine->step = STEP_MOVE_WORD_POSTINCREMENT;
+        machine->step_cycles_left = 8;
     } else if ((opcode & 0xf1f8u) == 0x20c0u) {
         machine->step = STEP_MOVE_LONG_POSTINCREMENT;
         machine->step_cycles_left = 12;
+    } else if ((opcode & 0xf1f8u) == 0xb1c8u) {
+        machine->step = STEP_COMPARE_ADDRESS_LONG;
+        machine->step_cycles_left = 6;
     } else if ((opcode & 0xfff8u) == 0x51c8u) {
         machine->step = STEP_DBRA;
         machine->step_cycles_left = (uint16_t)machine->data[opcode & 7u] == 0u ? 14 : 10;
@@ -672,6 +715,7 @@ static void decode(qm_machine *machine)
     default:
         switch (machine->opcode >> 8) {
         case 0x60:
+        case 0x63:
         case 0x66:
         case 0x67:
             machine->step = STEP_BRANCH;
