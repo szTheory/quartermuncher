@@ -152,9 +152,52 @@ static void test_startup_devices(void)
     qm_machine_destroy(machine);
 }
 
+static void test_graphics_loop(void)
+{
+    static const uint8_t program[] = {
+        0x00, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08,
+        0x45, 0xfa, 0x00, 0x1c,             /* LEA $26(PC-relative), A2. */
+        0x43, 0xf9, 0x00, 0x90, 0x01, 0x00, /* LEA $900100, A1. */
+        0x74, 0x80,                         /* MOVEQ #-128, D2. */
+        0x34, 0x3c, 0x12, 0x34,             /* MOVE.W #$1234, D2. */
+        0x76, 0xff,                         /* MOVEQ #-1, D3. */
+        0x36, 0x3c, 0x00, 0x01,             /* MOVE.W #1, D3. */
+        0x22, 0xc2,                         /* MOVE.L D2, (A1)+. */
+        0x51, 0xcb, 0xff, 0xfc,             /* DBRA D3, $1e. */
+        0x4e, 0xd2,                         /* JMP (A2). */
+        0x4e, 0x72, 0x27, 0x00              /* STOP. */
+    };
+    static const uint8_t writes[] = {0xff, 0xff, 0x12, 0x34, 0xff, 0xff, 0x12, 0x34};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, program, sizeof(program));
+    cart->program_size = sizeof(program);
+    cart->cps_startup = true;
+    qm_machine_install_cart(machine, cart);
+    const qm_video *video = qm_machine_video(machine);
+    assert(qm_machine_reset(machine));
+
+    assert(qm_machine_run_until(machine, 55).state == QM_RUN_RUNNING);
+    assert(video->ram_writes == 0);
+    assert(qm_machine_run_until(machine, 56).state == QM_RUN_RUNNING);
+    assert(video->ram_writes == 2 && video->last_ram_offset == 0x102);
+    assert(memcmp(video->ram + 0x100, writes, 4) == 0);
+    assert(qm_machine_run_until(machine, 100).state == QM_RUN_RUNNING);
+    assert(video->ram_writes == 4 && video->last_ram_offset == 0x106);
+    assert(memcmp(video->ram + 0x100, writes, sizeof(writes)) == 0);
+    qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    assert(cpu.pc == 0x26 && cpu.address[1] == 0x900108 && cpu.data[3] == UINT32_MAX);
+    assert(qm_machine_run_until(machine, 104).state == QM_RUN_WAITING);
+    assert(qm_machine_reset(machine));
+    assert(video->ram_writes == 0 && video->ram[0x100] == 0);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     test_startup_devices();
+    test_graphics_loop();
     qm_ffight_spec specs[QM_FFIGHT_COUNT];
     qm_ffight_member members[QM_FFIGHT_COUNT];
     uint8_t *buffers[QM_FFIGHT_COUNT];

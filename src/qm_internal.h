@@ -26,6 +26,15 @@ typedef struct {
     bool cps_startup;
 } qm_cartridge;
 
+/* Internal, by-value snapshot for startup diagnostics. */
+typedef struct {
+    uint32_t pc;
+    uint32_t address[8];
+    uint32_t data[8];
+} qm_cpu_state;
+
+qm_cpu_state qm_machine_cpu_state(const qm_machine *machine);
+
 void qm_map_program_pair(uint8_t *destination, const uint8_t *even,
                          const uint8_t *odd, size_t member_size);
 void qm_map_swapped_words(uint8_t *destination, const uint8_t *source, size_t size);

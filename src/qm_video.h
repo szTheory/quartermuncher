@@ -14,6 +14,8 @@ typedef struct {
     uint16_t cps_b[32];
     uint64_t register_writes;
     uint32_t last_register_address;
+    uint64_t ram_writes;
+    size_t last_ram_offset;
     uint32_t pixels[QM_VIDEO_WIDTH * QM_VIDEO_HEIGHT];
 } qm_video;
 

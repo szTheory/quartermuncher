@@ -57,6 +57,8 @@ bool qm_video_write(qm_video *video, uint32_t address, uint16_t value)
         size_t offset = address - GFX_RAM_BASE;
         video->ram[offset] = (uint8_t)(value >> 8);
         video->ram[offset + 1] = (uint8_t)value;
+        ++video->ram_writes;
+        video->last_ram_offset = offset;
         return true;
     }
     if (address >= CPS_A_BASE && address < CPS_B_BASE) {
@@ -78,7 +80,10 @@ bool qm_video_write_ram_byte(qm_video *video, uint32_t address, uint8_t value)
 {
     if (address < GFX_RAM_BASE || address >= GFX_RAM_BASE + QM_GFX_RAM_BYTES)
         return false;
-    video->ram[address - GFX_RAM_BASE] = value;
+    size_t offset = address - GFX_RAM_BASE;
+    video->ram[offset] = value;
+    ++video->ram_writes;
+    video->last_ram_offset = offset;
     return true;
 }
 

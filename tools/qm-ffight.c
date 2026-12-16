@@ -114,7 +114,7 @@ static bool layout_matches(const qm_cartridge *cart, const qm_ffight_member *m)
 typedef enum {
     ADMISSION,
     STARTUP,
-    CHECKPOINT
+    CHECKPOINT, OBJECT_CLEAR
 } witness_mode;
 
 static void report_stop(qm_fault fault)
@@ -156,7 +156,10 @@ static uint16_t register_value(const qm_video *video, uint32_t address)
                                : video->cps_b[(address - 0x800140u) / 2u];
 }
 
-static bool run_checkpoint(qm_machine *machine)
+/* The first vblank starts after 240 scanlines of 640 main CPU cycles. */
+enum { STARTUP_FIRST_VBLANK = 153600 };
+
+static bool run_checkpoint(qm_machine *machine, uint64_t *cycles)
 {
     static const struct {
         uint32_t address;
@@ -168,8 +171,7 @@ static bool run_checkpoint(qm_machine *machine)
     const size_t required = sizeof(reference) / sizeof(reference[0]);
     const qm_video *video = qm_machine_video(machine);
     size_t matched = 0;
-    /* The first vblank starts after 240 scanlines of 640 main CPU cycles. */
-    for (uint64_t deadline = 1; deadline <= 153600; ++deadline) {
+    for (uint64_t deadline = 1; deadline <= STARTUP_FIRST_VBLANK; ++deadline) {
         qm_run_result run = qm_machine_run_until(machine, deadline);
         if (run.state == QM_RUN_FAULT) {
             report_stop(run.fault);
@@ -187,12 +189,56 @@ static bool run_checkpoint(qm_machine *machine)
             return false;
         }
         if (++matched == required) {
+            *cycles = run.cycles;
             printf("Matched the ffight startup CPS register checkpoint: cycles=%" PRIu64
                    " writes=%zu.\n", run.cycles, matched);
             return true;
         }
     }
     fputs("CPS register checkpoint was not reached before the first vblank.\n", stderr);
+    return false;
+}
+
+static bool run_object_clear(qm_machine *machine, uint64_t checkpoint_cycles)
+{
+    static const uint16_t expected_counter = 0xffff;
+    const qm_video *video = qm_machine_video(machine);
+    uint64_t observed = video->ram_writes;
+    size_t cleared = 0;
+    for (uint64_t deadline = checkpoint_cycles + 1; deadline <= STARTUP_FIRST_VBLANK; ++deadline) {
+        qm_run_result run = qm_machine_run_until(machine, deadline);
+        if (run.state == QM_RUN_FAULT) {
+            report_stop(run.fault);
+            return false;
+        }
+        if (video->ram_writes != observed) {
+            /* Each completed MOVE.L presents two consecutive word writes. */
+            if (cleared >= QM_OBJECT_BYTES || video->ram_writes != observed + 2 ||
+                video->last_ram_offset != cleared + 2 ||
+                memcmp(video->ram + cleared, (const uint8_t[4]){0}, 4) != 0) {
+                fprintf(stderr, "Object RAM write differs at cycle=%" PRIu64
+                        " offset=%zx.\n", run.cycles, video->last_ram_offset);
+                return false;
+            }
+            observed = video->ram_writes;
+            cleared += 4;
+        }
+        if (cleared == QM_OBJECT_BYTES) {
+            qm_cpu_state cpu = qm_machine_cpu_state(machine);
+            if (cpu.pc != 0x05e818)
+                continue;
+            if (cpu.address[0] != 0x00900800 || (uint16_t)cpu.data[4] != expected_counter) {
+                fprintf(stderr, "Object clear return state differs at cycle=%" PRIu64
+                        " A0=%08" PRIx32 " D4=%08" PRIx32 ".\n",
+                        run.cycles, cpu.address[0], cpu.data[4]);
+                return false;
+            }
+            printf("Matched the ffight object RAM clear: cycles=%" PRIu64
+                   " words=%zu.\n", run.cycles, cleared / 2);
+            return true;
+        }
+    }
+    fputs("Object RAM clear was not reached before the first vblank.\n", stderr);
     return false;
 }
 
@@ -219,8 +265,14 @@ static bool load_and_check(const qm_ffight_member *members, witness_mode mode)
             ok = qm_machine_reset(machine);
             if (!ok)
                 report_stop(qm_machine_run_until(machine, 0).fault);
-            else
-                ok = mode == STARTUP ? run_startup(machine) : run_checkpoint(machine);
+            else if (mode == STARTUP)
+                ok = run_startup(machine);
+            else {
+                uint64_t cycles;
+                ok = run_checkpoint(machine, &cycles);
+                if (ok && mode == OBJECT_CLEAR)
+                    ok = run_object_clear(machine, cycles);
+            }
         }
     }
     qm_machine_destroy(machine);
@@ -234,6 +286,8 @@ int main(int argc, char **argv)
         mode = STARTUP;
     else if (argc > 1 && strcmp(argv[1], "--checkpoint") == 0)
         mode = CHECKPOINT;
+    else if (argc > 1 && strcmp(argv[1], "--object-clear") == 0)
+        mode = OBJECT_CLEAR;
     if (mode != ADMISSION) {
         --argc;
         ++argv;

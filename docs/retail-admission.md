@@ -33,6 +33,13 @@ first vertical blank. A successful retail run confirms early hardware
 initialization. Attract, gameplay, audio, and frontend behavior require
 separate observations.
 
+Use `--object-clear` to replay the next initialization step. After
+matching the same register writes, the verifier checks 1024 ordered
+zero-word writes to the 2 KiB object table and the CPU state on return
+from the clear loop. The same first-vblank limit applies. To reproduce
+the bounded reference comparison, use cold resets with released inputs
+and a separate 60-second host timeout for each process.
+
 The tool accepts regular files and checks exact names, sizes, CRC32 and
 SHA-1. Its manifest comes from the pinned MAME `ffight` definition.
 Diagnostics identify the problem without echoing local paths. Use original
