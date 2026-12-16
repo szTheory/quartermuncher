@@ -38,6 +38,10 @@ expect_refusal 'Missing member ff_42.11h.' --startup "$work/ff_36.11f"
 expect_refusal 'Missing member ff_42.11h.' --checkpoint "$work/ff_36.11f"
 expect_refusal 'Missing member ff_42.11h.' --object-clear "$work/ff_36.11f"
 expect_refusal 'Missing member ff_42.11h.' --palette-clear "$work/ff_36.11f"
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate bad
+expect_refusal 'Missing member ff_42.11h.' --palette-populate \
+    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
 expect_refusal 'Duplicate member ff_36.11f.' "$work/ff_36.11f" "$work/other/ff_36.11f"
 expect_refusal 'Unexpected runtime member.' "$work/unexpected"
 : > ff_36.11f

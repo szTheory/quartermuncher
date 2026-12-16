@@ -116,7 +116,8 @@ typedef enum {
     STARTUP,
     CHECKPOINT,
     OBJECT_CLEAR,
-    PALETTE_CLEAR
+    PALETTE_CLEAR,
+    PALETTE_POPULATE
 } witness_mode;
 
 static void report_stop(qm_fault fault)
@@ -159,7 +160,12 @@ static uint16_t register_value(const qm_video *video, uint32_t address)
 }
 
 /* The first vblank starts after 240 scanlines of 640 main CPU cycles. */
-enum { STARTUP_FIRST_VBLANK = 153600 };
+enum {
+    STARTUP_FIRST_VBLANK = 153600,
+    PALETTE_OFFSET = 0x14000,
+    PALETTE_WORDS = 3072,
+    PALETTE_PATTERN_WORDS = 16
+};
 
 static bool run_checkpoint(qm_machine *machine, uint64_t *cycles)
 {
@@ -215,11 +221,12 @@ static bool run_object_clear(qm_machine *machine, uint64_t *cycles)
         }
         if (video->ram_writes != observed) {
             /* Each completed MOVE.L presents two consecutive word writes. */
+            qm_video_ram_write last = qm_video_ram_write_at(video, video->ram_writes - 1);
             if (cleared >= QM_OBJECT_BYTES || video->ram_writes != observed + 2 ||
-                video->last_ram_offset != cleared + 2 ||
+                last.offset != cleared + 2 ||
                 memcmp(video->ram + cleared, (const uint8_t[4]){0}, 4) != 0) {
                 fprintf(stderr, "Object RAM write differs at cycle=%" PRIu64
-                        " offset=%zx.\n", run.cycles, video->last_ram_offset);
+                        " offset=%zx.\n", run.cycles, last.offset);
                 return false;
             }
             observed = video->ram_writes;
@@ -245,14 +252,13 @@ static bool run_object_clear(qm_machine *machine, uint64_t *cycles)
     return false;
 }
 
-static bool run_palette_clear(qm_machine *machine, uint64_t object_clear_cycles)
+static bool run_palette_clear(qm_machine *machine, uint64_t *cycles)
 {
-    enum { PALETTE_OFFSET = 0x14000, PALETTE_WORDS = 3072 };
     static const uint8_t cleared[PALETTE_WORDS * 2] = {0};
     const qm_video *video = qm_machine_video(machine);
     uint64_t observed = video->ram_writes;
     size_t matched = 0;
-    for (uint64_t deadline = object_clear_cycles + 1; deadline < STARTUP_FIRST_VBLANK; ++deadline) {
+    for (uint64_t deadline = *cycles + 1; deadline < STARTUP_FIRST_VBLANK; ++deadline) {
         qm_run_result run = qm_machine_run_until(machine, deadline);
         if (run.state == QM_RUN_FAULT) {
             report_stop(run.fault);
@@ -260,11 +266,12 @@ static bool run_palette_clear(qm_machine *machine, uint64_t object_clear_cycles)
         }
         if (video->ram_writes != observed) {
             size_t offset = PALETTE_OFFSET + 2 * matched;
+            qm_video_ram_write last = qm_video_ram_write_at(video, video->ram_writes - 1);
             if (matched == PALETTE_WORDS || video->ram_writes != observed + 1 ||
-                video->last_ram_offset != offset || video->last_ram_write_size != 2 ||
+                last.offset != offset || last.size != 2 ||
                 video->ram[offset] != 0 || video->ram[offset + 1] != 0) {
                 fprintf(stderr, "Palette RAM write %zu differs at cycle=%" PRIu64
-                        " offset=%zx.\n", matched + 1, run.cycles, video->last_ram_offset);
+                        " offset=%zx.\n", matched + 1, run.cycles, last.offset);
                 return false;
             }
             observed = video->ram_writes;
@@ -279,6 +286,7 @@ static bool run_palette_clear(qm_machine *machine, uint64_t object_clear_cycles)
                     " A0=%08" PRIx32 " words=%zu.\n", run.cycles, cpu.address[0], matched);
             return false;
         }
+        *cycles = run.cycles;
         printf("Matched the ffight palette RAM clear: cycles=%" PRIu64
                " words=%zu.\n", run.cycles, matched);
         return true;
@@ -287,7 +295,73 @@ static bool run_palette_clear(qm_machine *machine, uint64_t object_clear_cycles)
     return false;
 }
 
-static bool load_and_check(const qm_ffight_member *members, witness_mode mode)
+static bool run_palette_population(qm_machine *machine, uint64_t clear_cycles,
+                                   const uint16_t pattern[PALETTE_PATTERN_WORDS])
+{
+    const qm_video *video = qm_machine_video(machine);
+    uint64_t observed = video->ram_writes;
+    uint64_t register_writes = video->register_writes;
+    size_t matched = 0;
+    for (uint64_t deadline = clear_cycles + 1; deadline < STARTUP_FIRST_VBLANK; ++deadline) {
+        qm_run_result run = qm_machine_run_until(machine, deadline);
+        if (run.state == QM_RUN_FAULT) {
+            report_stop(run.fault);
+            return false;
+        }
+        if (video->register_writes != register_writes ||
+            video->ram_writes - observed > QM_RECENT_GFX_WRITES) {
+            fputs("Unexpected graphics writes before the palette population boundary.\n", stderr);
+            return false;
+        }
+        for (; observed != video->ram_writes; ++observed, ++matched) {
+            qm_video_ram_write write = qm_video_ram_write_at(video, observed);
+            if (matched == PALETTE_WORDS || write.offset != PALETTE_OFFSET + 2 * matched ||
+                write.size != 2 || write.value != pattern[matched % PALETTE_PATTERN_WORDS]) {
+                fprintf(stderr, "Palette population write %zu differs at cycle=%" PRIu64
+                        " offset=%zx.\n", matched + 1, run.cycles, write.offset);
+                return false;
+            }
+        }
+        qm_cpu_state cpu = qm_machine_cpu_state(machine);
+        if (cpu.pc != 0x05eb7c)
+            continue;
+        if (matched != PALETTE_WORDS || cpu.address[1] != 0x00915800 ||
+            (uint16_t)cpu.data[7] != UINT16_MAX) {
+            fprintf(stderr, "Palette population boundary differs at cycle=%" PRIu64
+                    " words=%zu.\n", run.cycles, matched);
+            return false;
+        }
+        for (size_t index = 0; index < PALETTE_WORDS; ++index) {
+            const uint8_t *bytes = video->ram + PALETTE_OFFSET + 2 * index;
+            uint16_t expected = pattern[index % PALETTE_PATTERN_WORDS];
+            if (bytes[0] != (uint8_t)(expected >> 8) || bytes[1] != (uint8_t)expected) {
+                fprintf(stderr, "Palette population readback differs at word %zu.\n", index + 1);
+                return false;
+            }
+        }
+        printf("Matched the ffight palette population: cycles=%" PRIu64
+               " words=%zu pc=%06" PRIx32 ".\n", run.cycles, matched, cpu.pc);
+        return true;
+    }
+    fputs("Palette population was not reached before the first vblank.\n", stderr);
+    return false;
+}
+
+static bool parse_palette_pattern(const char *text, uint16_t pattern[PALETTE_PATTERN_WORDS])
+{
+    if (strlen(text) != 4u * PALETTE_PATTERN_WORDS ||
+        strspn(text, "0123456789abcdefABCDEF") != 4u * PALETTE_PATTERN_WORDS)
+        return false;
+    for (size_t index = 0; index < PALETTE_PATTERN_WORDS; ++index) {
+        char word[5] = {0};
+        memcpy(word, text + 4 * index, 4);
+        pattern[index] = (uint16_t)strtoul(word, NULL, 16);
+    }
+    return true;
+}
+
+static bool load_and_check(const qm_ffight_member *members, witness_mode mode,
+                           const uint16_t pattern[PALETTE_PATTERN_WORDS])
 {
     qm_machine *machine = qm_machine_create();
     if (!machine) {
@@ -315,10 +389,12 @@ static bool load_and_check(const qm_ffight_member *members, witness_mode mode)
             else {
                 uint64_t cycles;
                 ok = run_checkpoint(machine, &cycles);
-                if (ok && (mode == OBJECT_CLEAR || mode == PALETTE_CLEAR))
+                if (ok && mode >= OBJECT_CLEAR)
                     ok = run_object_clear(machine, &cycles);
-                if (ok && mode == PALETTE_CLEAR)
-                    ok = run_palette_clear(machine, cycles);
+                if (ok && mode >= PALETTE_CLEAR)
+                    ok = run_palette_clear(machine, &cycles);
+                if (ok && mode == PALETTE_POPULATE)
+                    ok = run_palette_population(machine, cycles, pattern);
             }
         }
     }
@@ -329,6 +405,7 @@ static bool load_and_check(const qm_ffight_member *members, witness_mode mode)
 int main(int argc, char **argv)
 {
     witness_mode mode = ADMISSION;
+    uint16_t pattern[PALETTE_PATTERN_WORDS] = {0};
     if (argc > 1 && strcmp(argv[1], "--startup") == 0)
         mode = STARTUP;
     else if (argc > 1 && strcmp(argv[1], "--checkpoint") == 0)
@@ -337,7 +414,17 @@ int main(int argc, char **argv)
         mode = OBJECT_CLEAR;
     else if (argc > 1 && strcmp(argv[1], "--palette-clear") == 0)
         mode = PALETTE_CLEAR;
+    else if (argc > 1 && strcmp(argv[1], "--palette-populate") == 0)
+        mode = PALETTE_POPULATE;
     if (mode != ADMISSION) {
+        --argc;
+        ++argv;
+    }
+    if (mode == PALETTE_POPULATE) {
+        if (argc < 2 || !parse_palette_pattern(argv[1], pattern)) {
+            fputs("Expected sixteen palette words as 64 hexadecimal digits.\n", stderr);
+            return EXIT_FAILURE;
+        }
         --argc;
         ++argv;
     }
@@ -363,7 +450,7 @@ int main(int argc, char **argv)
         members[i] = (qm_ffight_member){spec->name, buffers[i], spec->size};
     }
     if (ok)
-        ok = load_and_check(members, mode);
+        ok = load_and_check(members, mode, pattern);
     for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
         free(buffers[i]);
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

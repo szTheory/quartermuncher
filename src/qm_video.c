@@ -49,6 +49,13 @@ static void copy_palette(qm_video *video)
     }
 }
 
+static void record_ram_write(qm_video *video, size_t offset, uint16_t value, uint8_t size)
+{
+    video->recent_ram_writes[video->ram_writes % QM_RECENT_GFX_WRITES] =
+        (qm_video_ram_write){offset, value, size};
+    ++video->ram_writes;
+}
+
 bool qm_video_write(qm_video *video, uint32_t address, uint16_t value)
 {
     if ((address & 1u) != 0u)
@@ -57,9 +64,7 @@ bool qm_video_write(qm_video *video, uint32_t address, uint16_t value)
         size_t offset = address - GFX_RAM_BASE;
         video->ram[offset] = (uint8_t)(value >> 8);
         video->ram[offset + 1] = (uint8_t)value;
-        ++video->ram_writes;
-        video->last_ram_offset = offset;
-        video->last_ram_write_size = 2;
+        record_ram_write(video, offset, value, 2);
         return true;
     }
     if (address >= CPS_A_BASE && address < CPS_B_BASE) {
@@ -83,9 +88,7 @@ bool qm_video_write_ram_byte(qm_video *video, uint32_t address, uint8_t value)
         return false;
     size_t offset = address - GFX_RAM_BASE;
     video->ram[offset] = value;
-    ++video->ram_writes;
-    video->last_ram_offset = offset;
-    video->last_ram_write_size = 1;
+    record_ram_write(video, offset, value, 1);
     return true;
 }
 

@@ -46,6 +46,14 @@ reads the cleared range back, and checks the CPU's return from the clear
 loop before the first vertical blank. The same cold-reset conditions and
 host timeout apply.
 
+Use `--palette-populate "$pattern"` before the filenames to continue through
+the first complete palette source RAM population. Set `pattern` to the sixteen
+words from the predeclared v0.5 reference as 64 hexadecimal digits in bus
+order, with no spaces. The verifier checks the prior checkpoints, all 3072
+full-word writes in order, the committed RAM contents, and the guest loop
+exit at PC 05eb7c before the following register write. Use the same cold
+reset and 60-second host timeout.
+
 The tool accepts regular files and checks exact names, sizes, CRC32 and
 SHA-1. Its manifest comes from the pinned MAME `ffight` definition.
 Diagnostics identify the problem without echoing local paths. Use original

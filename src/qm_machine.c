@@ -44,10 +44,13 @@ typedef enum {
     STEP_BRANCH,
     STEP_LEA_PC,
     STEP_LEA_ABSOLUTE,
+    STEP_LEA_DISPLACEMENT,
     STEP_MOVE_QUICK,
     STEP_MOVE_WORD_REGISTER,
     STEP_MOVE_WORD_POSTINCREMENT,
     STEP_MOVE_LONG_POSTINCREMENT,
+    STEP_MOVEM_LOAD_PC,
+    STEP_MOVEM_STORE_INDIRECT,
     STEP_COMPARE_ADDRESS_LONG,
     STEP_DBRA,
     STEP_JUMP_INDIRECT,
@@ -428,14 +431,24 @@ static void set_data_low_word(qm_machine *machine, unsigned reg, uint16_t value)
 static void load_effective_address(qm_machine *machine)
 {
     unsigned reg = (machine->opcode >> 9) & 7u;
-    bool relative = machine->step == STEP_LEA_PC;
-    unsigned length = relative ? 2u : 4u;
+    unsigned length = machine->step == STEP_LEA_ABSOLUTE ? 4u : 2u;
     const uint8_t *operand = read_bus(machine, machine->pc + 2, length);
     if (!operand)
         return;
-    machine->address[reg] = relative ? machine->pc + 2 + sign_extend_word(read_be16(operand))
-                                     : read_be32(operand);
+    if (machine->step == STEP_LEA_ABSOLUTE) {
+        machine->address[reg] = read_be32(operand);
+    } else {
+        uint32_t base = machine->step == STEP_LEA_PC ? machine->pc + 2
+                                                    : machine->address[machine->opcode & 7u];
+        machine->address[reg] = base + sign_extend_word(read_be16(operand));
+    }
     machine->pc += 2 + length;
+}
+
+static bool store_data_long(qm_machine *machine, uint32_t address, uint32_t value)
+{
+    return store_data_word(machine, address, (uint16_t)(value >> 16)) &&
+           store_data_word(machine, address + 2, (uint16_t)value);
 }
 
 static void move_long_postincrement(qm_machine *machine)
@@ -443,14 +456,42 @@ static void move_long_postincrement(qm_machine *machine)
     unsigned destination = (machine->opcode >> 9) & 7u;
     uint32_t address = machine->address[destination];
     uint32_t value = machine->data[machine->opcode & 7u];
-    if (store_data_word(machine, address, (uint16_t)(value >> 16)) &&
-        store_data_word(machine, address + 2, (uint16_t)value)) {
+    if (store_data_long(machine, address, value)) {
         machine->address[destination] += 4;
         /* The long move uses both words for Z and the top bit for N. */
         uint16_t flags_value = (uint16_t)((value >> 16) | ((value & 0xffffu) != 0u));
         word_flags(machine, flags_value);
         machine->pc += 2;
     }
+}
+
+static void move_multiple_long(qm_machine *machine)
+{
+    bool load = machine->step == STEP_MOVEM_LOAD_PC;
+    unsigned length = load ? 6u : 4u;
+    const uint8_t *operands = read_bus(machine, machine->pc + 2, length - 2);
+    if (!operands)
+        return;
+    uint16_t mask = read_be16(operands);
+    /* The PC base is the effective address extension, after the mask. */
+    uint32_t address = load ? machine->pc + 4 + sign_extend_word(read_be16(operands + 2))
+                            : machine->address[machine->opcode & 7u];
+    for (unsigned index = 0; index < 16; ++index, mask >>= 1) {
+        if ((mask & 1u) == 0)
+            continue;
+        uint32_t *reg = index < 8 ? &machine->data[index] : &machine->address[index - 8];
+        if (load) {
+            uint16_t high, low;
+            if (!read_data_word(machine, address, &high) ||
+                !read_data_word(machine, address + 2, &low))
+                return;
+            *reg = ((uint32_t)high << 16) | low;
+        } else if (!store_data_long(machine, address, *reg)) {
+            return;
+        }
+        address += 4;
+    }
+    machine->pc += length;
 }
 
 static void compare_address_long(qm_machine *machine)
@@ -555,6 +596,7 @@ static void finish_step(qm_machine *machine)
         break;
     case STEP_LEA_PC:
     case STEP_LEA_ABSOLUTE:
+    case STEP_LEA_DISPLACEMENT:
         load_effective_address(machine);
         break;
     case STEP_MOVE_QUICK: {
@@ -589,6 +631,10 @@ static void finish_step(qm_machine *machine)
     }
     case STEP_MOVE_LONG_POSTINCREMENT:
         move_long_postincrement(machine);
+        break;
+    case STEP_MOVEM_LOAD_PC:
+    case STEP_MOVEM_STORE_INDIRECT:
+        move_multiple_long(machine);
         break;
     case STEP_COMPARE_ADDRESS_LONG:
         compare_address_long(machine);
@@ -634,6 +680,19 @@ static bool decode_register_instruction(qm_machine *machine)
     if ((opcode & 0xf100u) == 0x7000u) {
         machine->step = STEP_MOVE_QUICK;
         machine->step_cycles_left = 4;
+    } else if ((opcode & 0xf1f8u) == 0x41e8u) {
+        machine->step = STEP_LEA_DISPLACEMENT;
+        machine->step_cycles_left = 8;
+    } else if (opcode == 0x4cfau || (opcode & 0xfff8u) == 0x48d0u) {
+        bool load = opcode == 0x4cfau;
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, load ? 4u : 2u);
+        if (!operand)
+            return true;
+        unsigned cycles = load ? 16u : 8u;
+        for (uint16_t mask = read_be16(operand); mask != 0; mask >>= 1)
+            cycles += (mask & 1u) * 8u;
+        machine->step = load ? STEP_MOVEM_LOAD_PC : STEP_MOVEM_STORE_INDIRECT;
+        machine->step_cycles_left = cycles;
     } else if ((opcode & 0xf1f8u) == 0x30c0u) {
         machine->step = STEP_MOVE_WORD_POSTINCREMENT;
         machine->step_cycles_left = 8;
