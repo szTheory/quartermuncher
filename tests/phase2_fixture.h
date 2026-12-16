@@ -1,0 +1,238 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#ifndef QM_PHASE2_FIXTURE_H
+#define QM_PHASE2_FIXTURE_H
+
+#include "phase1_fixture.h"
+
+#include <assert.h>
+#include <stdlib.h>
+
+enum {
+    PHASE2_DIRECTORY_END = 80,
+    PHASE2_GRAPHICS = 0x110080,
+    PHASE2_LANE = PHASE2_GRAPHICS / 4,
+    PHASE2_Z80 = PHASE2_DIRECTORY_END + 2048 + PHASE2_GRAPHICS,
+    PHASE2_SAMPLE = PHASE2_Z80 + 256,
+    PHASE2_BYTES = PHASE2_SAMPLE + 128,
+    PHASE2_NO_PRIORITY = 1u << 0,
+    PHASE2_SWAP_LANES = 1u << 1,
+    PHASE2_NO_LATCH = 1u << 2,
+    PHASE2_NO_YM = 1u << 3,
+    PHASE2_NO_OKI = 1u << 4
+};
+
+typedef struct {
+    uint8_t bytes[2048];
+    size_t pc;
+} phase2_program;
+
+static inline void p2_word(phase2_program *p, unsigned word)
+{
+    assert(p->pc + 2 <= sizeof(p->bytes));
+    p->bytes[p->pc++] = (uint8_t)(word >> 8);
+    p->bytes[p->pc++] = (uint8_t)word;
+}
+
+static inline void p2_addr(phase2_program *p, uint32_t address)
+{
+    p2_word(p, address >> 16);
+    p2_word(p, address & 65535u);
+}
+
+static inline void p2_store(phase2_program *p, uint32_t address, unsigned value)
+{
+    p2_word(p, 0x33fc);
+    p2_word(p, value);
+    p2_addr(p, address);
+}
+
+static inline size_t p2_jump(phase2_program *p, unsigned condition)
+{
+    size_t branch = p->pc;
+    p2_word(p, 0x6000u | (condition << 8));
+    p2_word(p, 0);
+    return branch;
+}
+
+static inline void p2_target(phase2_program *p, size_t branch, size_t target)
+{
+    assert(branch + 4 <= sizeof(p->bytes));
+    int offset = (int)target - ((int)branch + 2);
+    assert(offset >= -32768 && offset <= 32767);
+    uint16_t word = (uint16_t)offset;
+    p->bytes[branch + 2] = (uint8_t)(word >> 8);
+    p->bytes[branch + 3] = (uint8_t)word;
+}
+
+static inline void p2_input(phase2_program *p, uint32_t address, unsigned mask)
+{
+    p2_word(p, 0x3039);
+    p2_addr(p, address);
+    p2_word(p, 0x0240);
+    p2_word(p, mask);
+}
+
+static inline void p2_test(phase2_program *p, uint32_t address)
+{
+    p2_word(p, 0x4a79);
+    p2_addr(p, address);
+}
+
+static inline void p2_code(phase2_program *p, unsigned control)
+{
+    fixture_long(p->bytes, 0x00ffff00);
+    fixture_long(p->bytes + 4, 0x00000100);
+    fixture_long(p->bytes + 0x68, 0x00000400);
+    p->pc = 0x100;
+    p2_store(p, 0x800100, 0x9000); /* object page */
+    p2_store(p, 0x800102, 0x9040); /* scroll1 page */
+    p2_store(p, 0x908002, 0xff00); /* sprite pen 1: red */
+    p2_store(p, 0x908404, 0xf00f); /* scroll1 pen 2: blue */
+    p2_store(p, 0x908406, 0xf0f0); /* scroll1 pen 3: green */
+    p2_store(p, 0x80016a, 3);      /* copy object and scroll1 palette pages */
+    p2_store(p, 0x80010a, 0x9080);
+    p2_store(p, 0x80016e, 0x0042);
+    p2_store(p, 0x800166, (control & PHASE2_NO_PRIORITY) != 0u ? 0 : 4);
+    p2_store(p, 0x900002, 112);
+    p2_store(p, 0x900004, 0x21ff);
+    p2_store(p, 0x904f38, 0x4400); /* tile at raster column 30, row 14 */
+    p2_store(p, 0x904f3c, 0x4400);
+    p2_store(p, 0x904f40, 0x4400);
+    size_t wait = p->pc;
+    p2_word(p, 0x4e72);
+    p2_word(p, 0x2000);
+    p2_target(p, p2_jump(p, 0), wait);
+
+    p->pc = 0x400;
+    p2_input(p, 0x800018, 0x0100);
+    size_t released = p2_jump(p, 6);
+    p2_test(p, 0xff0022);
+    size_t repeat = p2_jump(p, 6);
+    p2_store(p, 0xff0022, 1);
+    p2_store(p, 0xff0020, 1);
+    size_t skip_release = p2_jump(p, 0);
+    p2_target(p, released, p->pc);
+    p2_store(p, 0xff0022, 0);
+    p2_target(p, skip_release, p->pc);
+    p2_target(p, repeat, p->pc);
+
+    p2_test(p, 0xff0024);
+    size_t already_playing = p2_jump(p, 6);
+    p2_test(p, 0xff0020);
+    size_t no_credit = p2_jump(p, 7);
+    p2_input(p, 0x800018, 0x1000);
+    size_t no_start = p2_jump(p, 6);
+    p2_store(p, 0xff0020, 0);
+    p2_store(p, 0xff0024, 1);
+    p2_store(p, (control & PHASE2_NO_LATCH) != 0u ? 0xff0026u : 0x800180u, 1);
+
+    p2_target(p, already_playing, p->pc);
+    p2_input(p, 0x800000, 1);
+    size_t no_right = p2_jump(p, 6);
+    p2_store(p, 0x900000, 264);
+    size_t placed = p2_jump(p, 0);
+    p2_target(p, no_right, p->pc);
+    p2_store(p, 0x900000, 240);
+    p2_target(p, no_credit, p->pc);
+    p2_target(p, no_start, p->pc);
+    p2_target(p, placed, p->pc);
+    p2_word(p, 0x4e73);
+}
+
+static inline void p2_gfx(uint8_t *fixture, size_t offset, uint8_t value, unsigned control)
+{
+    assert(offset < PHASE2_GRAPHICS);
+    size_t lane = (offset & 7u) / 2;
+    if ((control & PHASE2_SWAP_LANES) != 0u && lane < 2)
+        lane ^= 1u;
+    fixture[PHASE2_DIRECTORY_END + 2048 + lane * PHASE2_LANE
+            + (offset / 8) * 2 + (offset & 1u)] = value;
+}
+
+static inline void p2_z80_write(uint8_t *sound, size_t *pc, unsigned address, uint8_t data)
+{
+    sound[(*pc)++] = 0x3e;
+    sound[(*pc)++] = data;
+    sound[(*pc)++] = 0x32;
+    sound[(*pc)++] = (uint8_t)address;
+    sound[(*pc)++] = (uint8_t)(address >> 8);
+}
+
+static inline void p2_z80_ym(uint8_t *sound, size_t *pc, uint8_t reg, uint8_t data)
+{
+    p2_z80_write(sound, pc, 0xf000, reg);
+    p2_z80_write(sound, pc, 0xf001, data);
+}
+
+static inline uint8_t *phase2_fixture_make(unsigned control)
+{
+    uint8_t *fixture = calloc(PHASE2_BYTES, 1);
+    if (!fixture)
+        return NULL;
+    phase2_program p = {0};
+    p2_code(&p, control);
+
+    static const uint32_t sizes[] = {
+        512, 512, 1024, PHASE2_LANE, PHASE2_LANE, PHASE2_LANE, PHASE2_LANE, 256, 128
+    };
+    const uint8_t magic[] = {'Q', 'M', 'D', '0', 2, 1, 9, 0};
+    memcpy(fixture, magic, sizeof(magic));
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        fixture[8 + i * 8] = (uint8_t)(i + 1);
+        fixture_long(fixture + 12 + i * 8, sizes[i]);
+    }
+    for (size_t i = 0; i < 512; ++i) {
+        fixture[PHASE2_DIRECTORY_END + i] = p.bytes[i * 2];
+        fixture[PHASE2_DIRECTORY_END + 512 + i] = p.bytes[i * 2 + 1];
+    }
+    for (size_t i = 1024; i < sizeof(p.bytes); ++i)
+        fixture[PHASE2_DIRECTORY_END + i] = p.bytes[i ^ 1u];
+
+    /* The sprite ends just before the first Scroll1 bank location. */
+    for (size_t row = 0; row < 16; ++row) {
+        size_t raster = 0x10ff80 + 8 * row;
+        p2_gfx(fixture, raster, 0xff, control);
+        p2_gfx(fixture, raster + 4, 0xff, control);
+    }
+    for (size_t row = 0; row < 8; ++row) {
+        for (size_t group = 0; group < 2; ++group) {
+            size_t raster = 0x110000 + 8 * row + 4 * group;
+            p2_gfx(fixture, raster, 0x3f, control);
+            p2_gfx(fixture, raster + 1, 0xff, control);
+            p2_gfx(fixture, raster + 2, 0x0f, control);
+            p2_gfx(fixture, raster + 3, 0x0f, control);
+        }
+    }
+
+    uint8_t *sound = fixture + PHASE2_Z80;
+    /* LD A,(F008); OR A; JR Z,-6 */
+    const uint8_t poll[] = {0x3a, 0x08, 0xf0, 0xb7, 0x28, 0xfa};
+    memcpy(sound, poll, sizeof(poll));
+    size_t pc = sizeof(poll);
+    p2_z80_ym(sound, &pc, 0x20, 0xc7);
+    p2_z80_ym(sound, &pc, 0x28, 0x4a);
+    p2_z80_ym(sound, &pc, 0x60, 32);
+    p2_z80_ym(sound, &pc, 0x08, (control & PHASE2_NO_YM) != 0u ? 0 : 0x08);
+    p2_z80_write(sound, &pc, 0xf002, 0x81);
+    p2_z80_write(sound, &pc, 0xf002, (control & PHASE2_NO_OKI) != 0u ? 0 : 0x10);
+    static const uint8_t duration[] = {
+        0x0e, 96,   /* LD C,96 */
+        0x06, 0,    /* outer: LD B,0 */
+        0x10, 0xfe, /* inner: DJNZ inner */
+        0x0d,       /* DEC C */
+        0x20, 0xf9  /* JR NZ,outer */
+    };
+    memcpy(sound + pc, duration, sizeof(duration));
+    pc += sizeof(duration);
+    p2_z80_ym(sound, &pc, 0x08, 0);
+    sound[pc] = 0x76; /* HALT */
+
+    uint8_t *sample = fixture + PHASE2_SAMPLE;
+    sample[10] = 16;
+    sample[13] = 79;
+    for (size_t i = 16; i < 80; ++i)
+        sample[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+    return fixture;
+}
+
+#endif

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "qm_internal.h"
+#include "qm_video.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,15 +32,23 @@ typedef enum {
     STEP_NONE,
     STEP_STOP,
     STEP_MOVE_IMMEDIATE_WORD,
+    STEP_MOVE_WORD_D0,
+    STEP_AND_WORD_D0,
+    STEP_TEST_WORD,
+    STEP_BRANCH,
     STEP_RTE,
     STEP_IRQ
 } step_kind;
 
 struct qm_machine {
-    qm_cartridge cart;
+    qm_cartridge *cart;
+    qm_video video;
+    qm_sound sound;
     uint8_t ram[WORK_RAM_BYTES];
     uint32_t pc;
     uint32_t sp;
+    uint32_t buttons;
+    uint16_t d0_word;
     uint16_t sr;
     uint16_t opcode;
     uint64_t cycles;
@@ -91,7 +100,7 @@ static const uint8_t *read_bus(qm_machine *machine, uint32_t address, uint32_t c
         return NULL;
     }
     if (address < QM_PROGRAM_BYTES && count <= QM_PROGRAM_BYTES - address)
-        return machine->cart.program + address;
+        return machine->cart->program + address;
     const uint8_t *mapped = work_ram(machine, address, count);
     if (!mapped)
         stop(machine, QM_FAULT_BUS, address);
@@ -118,17 +127,27 @@ qm_machine *qm_machine_create(void)
 
 void qm_machine_destroy(qm_machine *machine)
 {
+    if (machine)
+        free(machine->cart);
     free(machine);
 }
 
 qm_load_result qm_machine_load(qm_machine *machine, const void *data, size_t length)
 {
-    qm_cartridge cart;
     if (!machine || !data)
         return QM_LOAD_ARGUMENT;
-    qm_load_result result = qm_media_decode(&cart, data, length);
+    qm_load_result result = qm_media_decode(NULL, data, length);
     if (result != QM_LOAD_OK)
         return result;
+    qm_cartridge *cart = malloc(sizeof(*cart));
+    if (!cart)
+        return QM_LOAD_MEMORY;
+    result = qm_media_decode(cart, data, length);
+    if (result != QM_LOAD_OK) {
+        free(cart);
+        return result;
+    }
+    free(machine->cart);
     machine->cart = cart;
     machine->loaded = true;
     machine->reset = false;
@@ -146,6 +165,8 @@ bool qm_machine_reset(qm_machine *machine)
     machine->pc = 0;
     machine->sp = 0;
     machine->opcode = 0;
+    machine->d0_word = 0;
+    machine->buttons = 0;
     machine->sr = 0x2700;
     machine->fault = (qm_fault){0};
     machine->pending_irq = false;
@@ -155,6 +176,10 @@ bool qm_machine_reset(qm_machine *machine)
     machine->step = STEP_NONE;
     machine->step_cycles_left = 0;
     memset(machine->ram, 0, sizeof(machine->ram));
+    if (machine->cart->interactive) {
+        memset(&machine->video, 0, sizeof(machine->video));
+        memset(&machine->sound, 0, sizeof(machine->sound));
+    }
 
     const uint8_t *vectors = read_bus(machine, 0, 8);
     if (!vectors)
@@ -228,6 +253,44 @@ static void return_from_exception(qm_machine *machine)
     machine->pc = pc & ADDRESS_MASK;
 }
 
+static void word_flags(qm_machine *machine, uint16_t value)
+{
+    machine->sr &= (uint16_t)~SR_NZVC;
+    if (value == 0)
+        machine->sr |= SR_ZERO;
+    else if ((value & 0x8000u) != 0u)
+        machine->sr |= SR_NEGATIVE;
+}
+
+static bool read_data_word(qm_machine *machine, uint32_t address, uint16_t *value)
+{
+    address &= ADDRESS_MASK;
+    if (machine->cart->interactive && address == 0x800000) {
+        *value = (uint16_t)~(machine->buttons & 0x7f7fu);
+        return true;
+    }
+    if (machine->cart->interactive && address == 0x800018) {
+        unsigned system = 0xffu;
+        if ((machine->buttons & QM_P1_COIN) != 0u)
+            system &= ~0x01u;
+        if ((machine->buttons & QM_P2_COIN) != 0u)
+            system &= ~0x02u;
+        if ((machine->buttons & QM_SERVICE) != 0u)
+            system &= ~0x04u;
+        if ((machine->buttons & QM_P1_START) != 0u)
+            system &= ~0x10u;
+        if ((machine->buttons & QM_P2_START) != 0u)
+            system &= ~0x20u;
+        *value = (uint16_t)((system << 8) | 0xffu);
+        return true;
+    }
+    const uint8_t *bytes = read_bus(machine, address, 2);
+    if (!bytes)
+        return false;
+    *value = read_be16(bytes);
+    return true;
+}
+
 static void immediate_word_store(qm_machine *machine)
 {
     const uint8_t *operands = read_bus(machine, machine->pc + 2, 6);
@@ -238,19 +301,49 @@ static void immediate_word_store(qm_machine *machine)
         stop(machine, QM_FAULT_ALIGNMENT, address);
         return;
     }
+    uint16_t value = read_be16(operands);
     uint8_t *dest = work_ram(machine, address, 2);
-    if (!dest) {
+    if (dest) {
+        write_be16(dest, value);
+    } else if (machine->cart->interactive && address == 0x800180) {
+        qm_sound_command(&machine->sound, (uint8_t)value);
+    } else if (!machine->cart->interactive || !qm_video_write(&machine->video, address, value)) {
         stop(machine, QM_FAULT_BUS, address);
         return;
     }
-    uint16_t value = read_be16(operands);
-    write_be16(dest, value);
-    machine->sr &= (uint16_t)~SR_NZVC;
-    if (value == 0)
-        machine->sr |= SR_ZERO;
-    else if ((value & 0x8000u) != 0u)
-        machine->sr |= SR_NEGATIVE;
+    word_flags(machine, value);
     machine->pc += 8;
+}
+
+static bool branch_taken(const qm_machine *machine)
+{
+    bool zero = (machine->sr & SR_ZERO) != 0;
+    unsigned condition = (machine->opcode >> 8) & 15u;
+    return condition == 0 || (condition == 6 && !zero) || (condition == 7 && zero);
+}
+
+static void word_branch(qm_machine *machine)
+{
+    unsigned raw = machine->opcode & 255u;
+    unsigned size = 2;
+    int displacement;
+    if (raw == 0) {
+        const uint8_t *argument = read_bus(machine, machine->pc + 2, 2);
+        if (!argument)
+            return;
+        raw = read_be16(argument);
+        displacement = raw < 0x8000 ? (int)raw : (int)raw - 65536;
+        size = 4;
+    } else {
+        displacement = raw < 128 ? (int)raw : (int)raw - 256;
+    }
+    if (branch_taken(machine)) {
+        uint32_t target = (machine->pc + 2 + (uint32_t)displacement) & ADDRESS_MASK;
+        if (valid_code_address(machine, target, QM_FAULT_BUS))
+            machine->pc = target;
+    } else {
+        machine->pc += size;
+    }
 }
 
 static void finish_step(qm_machine *machine)
@@ -267,6 +360,30 @@ static void finish_step(qm_machine *machine)
     }
     case STEP_MOVE_IMMEDIATE_WORD:
         immediate_word_store(machine);
+        break;
+    case STEP_MOVE_WORD_D0:
+    case STEP_TEST_WORD: {
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, 4);
+        uint16_t value;
+        if (operand && read_data_word(machine, read_be32(operand), &value)) {
+            if (machine->step == STEP_MOVE_WORD_D0)
+                machine->d0_word = value;
+            word_flags(machine, value);
+            machine->pc += 6;
+        }
+        break;
+    }
+    case STEP_AND_WORD_D0: {
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
+        if (operand) {
+            machine->d0_word &= read_be16(operand);
+            word_flags(machine, machine->d0_word);
+            machine->pc += 4;
+        }
+        break;
+    }
+    case STEP_BRANCH:
+        word_branch(machine);
         break;
     case STEP_RTE:
         return_from_exception(machine);
@@ -296,12 +413,35 @@ static void decode(qm_machine *machine)
         machine->step = STEP_MOVE_IMMEDIATE_WORD;
         machine->step_cycles_left = 20;
         break;
+    case 0x3039:
+        machine->step = STEP_MOVE_WORD_D0;
+        machine->step_cycles_left = 16;
+        break;
+    case 0x4a79:
+        machine->step = STEP_TEST_WORD;
+        machine->step_cycles_left = 16;
+        break;
+    case 0x0240:
+        machine->step = STEP_AND_WORD_D0;
+        machine->step_cycles_left = 8;
+        break;
     case 0x4e73:
         machine->step = STEP_RTE;
         machine->step_cycles_left = 20;
         break;
     default:
-        stop(machine, QM_FAULT_OPCODE, machine->pc);
+        switch (machine->opcode >> 8) {
+        case 0x60:
+        case 0x66:
+        case 0x67:
+            machine->step = STEP_BRANCH;
+            machine->step_cycles_left = branch_taken(machine) ? 10 :
+                ((machine->opcode & 255u) == 0u ? 12 : 8);
+            break;
+        default:
+            stop(machine, QM_FAULT_OPCODE, machine->pc);
+            break;
+        }
         break;
     }
 }
@@ -311,11 +451,27 @@ static void update_raster(qm_machine *machine)
     if (!machine->vblank_scheduled || machine->cycles < machine->next_vblank)
         return;
     machine->pending_irq = true;
+    if (machine->cart->interactive)
+        qm_video_latch(&machine->video);
     uint64_t elapsed = machine->cycles - machine->next_vblank;
     uint64_t until_next = CYCLES_PER_FRAME - (elapsed % CYCLES_PER_FRAME);
     machine->vblank_scheduled = UINT64_MAX - machine->cycles >= until_next;
     if (machine->vblank_scheduled)
         machine->next_vblank = machine->cycles + until_next;
+}
+
+static void advance_to(qm_machine *machine, uint64_t cycle)
+{
+    uint64_t delta = cycle - machine->cycles;
+    if (machine->cart->interactive) {
+        uint64_t advanced = qm_sound_advance(&machine->sound, machine->cart->z80,
+                                             machine->cart->samples, delta);
+        machine->cycles += advanced;
+        if (machine->sound.fault)
+            stop(machine, QM_FAULT_SOUND, machine->sound.z80_pc);
+    } else {
+        machine->cycles = cycle;
+    }
 }
 
 qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
@@ -338,11 +494,11 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
                 machine->step_cycles_left = 44;
                 machine->pending_irq = false;
             } else if (machine->stopped) {
-                if (IRQ_LEVEL > mask && machine->vblank_scheduled &&
+                if ((IRQ_LEVEL > mask || machine->cart->interactive) && machine->vblank_scheduled &&
                     machine->next_vblank < deadline) {
-                    machine->cycles = machine->next_vblank;
+                    advance_to(machine, machine->next_vblank);
                 } else {
-                    machine->cycles = deadline;
+                    advance_to(machine, deadline);
                 }
                 continue;
             } else {
@@ -353,11 +509,16 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
         }
 
         uint64_t budget = deadline - machine->cycles;
+        if (machine->cart->interactive && machine->vblank_scheduled &&
+            machine->next_vblank - machine->cycles < budget)
+            budget = machine->next_vblank - machine->cycles;
         unsigned slice = budget < machine->step_cycles_left
                        ? (unsigned)budget : machine->step_cycles_left;
-        machine->cycles += slice;
-        machine->step_cycles_left -= slice;
-        if (machine->step_cycles_left == 0)
+        uint64_t before = machine->cycles;
+        advance_to(machine, before + slice);
+        update_raster(machine);
+        machine->step_cycles_left -= (unsigned)(machine->cycles - before);
+        if (machine->step_cycles_left == 0 && machine->fault.kind == QM_FAULT_NONE)
             finish_step(machine);
     }
 
@@ -367,4 +528,23 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
     else if (machine->stopped && machine->step == STEP_NONE)
         state = QM_RUN_WAITING;
     return (qm_run_result){state, machine->cycles, machine->fault};
+}
+
+bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame)
+{
+    if (!frame)
+        return false;
+    *frame = (qm_frame){0};
+    if (!machine || !machine->reset || !machine->cart->interactive ||
+        UINT64_MAX - machine->cycles < CYCLES_PER_FRAME)
+        return false;
+    machine->buttons = buttons;
+    machine->sound.pcm_count = 0;
+    qm_run_result result = qm_machine_run_until(machine, machine->cycles + CYCLES_PER_FRAME);
+    if (result.state == QM_RUN_FAULT)
+        return false;
+    qm_video_render(&machine->video, machine->cart->graphics, sizeof(machine->cart->graphics));
+    *frame = (qm_frame){machine->cycles, machine->video.pixels,
+                        machine->sound.pcm, machine->sound.pcm_count};
+    return true;
 }
