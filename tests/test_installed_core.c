@@ -174,6 +174,21 @@ int main(int argc, char **argv)
     step(&api, 0);
     assert(!nonzero_pcm && low == 0x00ff00u);
     api.unload_game();
+
+    /* The first sound program byte is the first payload after the graphics. */
+    bytes = read_fixture(argv[2], &size);
+    const size_t first_z80_opcode = 80 + 2048 + 0x110080;
+    assert(size > first_z80_opcode);
+    bytes[first_z80_opcode] = 0xff;
+    game.data = bytes;
+    game.size = size;
+    assert(api.load_game(&game));
+    free(bytes);
+    unsigned before_fault = videos;
+    api.run();
+    assert(videos == before_fault + 1 && polls == videos && audio_calls == before_fault);
+    assert(high == 0 && low == 0 && marker_destination == 0);
+    api.unload_game();
     api.deinit();
     assert(dlclose(module) == 0);
 

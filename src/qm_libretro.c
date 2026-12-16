@@ -14,6 +14,7 @@ static retro_input_poll_t input_poll;
 static retro_input_state_t input_state;
 static retro_log_printf_t logger;
 static qm_machine *machine;
+static uint32_t blank_frame[QM_VIDEO_WIDTH * QM_VIDEO_HEIGHT];
 static unsigned controller[2] = {RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD};
 static bool first_frame;
 static bool stopped;
@@ -201,7 +202,8 @@ void retro_run(void)
 {
     qm_frame frame;
     size_t pitch = QM_VIDEO_WIDTH * sizeof(uint32_t);
-    if (!machine || stopped || !qm_machine_run_frame(machine, sample_input(), &frame)) {
+    uint32_t buttons = machine ? sample_input() : 0;
+    if (!machine || stopped || !qm_machine_run_frame(machine, buttons, &frame)) {
         if (logger && machine && !stopped) {
             qm_run_result result = qm_machine_run_until(machine, 0);
             logger(RETRO_LOG_ERROR, "QuarterMuncher guest stopped at cycle %llu (code %u, PC %06x, address %06x)\n",
@@ -210,7 +212,7 @@ void retro_run(void)
         }
         stopped = true;
         if (video)
-            video(NULL, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
+            video(blank_frame, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
         return;
     }
     if (video)
