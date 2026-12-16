@@ -118,7 +118,8 @@ typedef enum {
     OBJECT_CLEAR,
     PALETTE_CLEAR,
     PALETTE_POPULATE,
-    CPS_B_SELF_TEST
+    CPS_B_SELF_TEST,
+    PALETTE_SELF_TEST
 } witness_mode;
 
 static void report_stop(qm_fault fault)
@@ -351,7 +352,7 @@ static bool run_palette_population(qm_machine *machine, uint64_t *cycles,
     return false;
 }
 
-static bool run_cps_b_self_test(qm_machine *machine, uint64_t cycles)
+static bool run_cps_b_self_test(qm_machine *machine, uint64_t *cycles)
 {
     static const struct {
         uint32_t pc;
@@ -367,7 +368,7 @@ static bool run_cps_b_self_test(qm_machine *machine, uint64_t cycles)
     uint64_t register_writes = 0, ram_writes = 0;
     bool at_read = false;
     size_t matched = 0;
-    for (uint64_t deadline = cycles + 1; deadline <= STARTUP_CYCLE_LIMIT; ++deadline) {
+    for (uint64_t deadline = *cycles + 1; deadline <= STARTUP_CYCLE_LIMIT; ++deadline) {
         qm_run_result run = qm_machine_run_until(machine, deadline);
         if (run.state == QM_RUN_FAULT) {
             report_stop(run.fault);
@@ -397,6 +398,7 @@ static bool run_cps_b_self_test(qm_machine *machine, uint64_t cycles)
             return false;
         }
         if (++matched == sizeof(reference) / sizeof(reference[0])) {
+            *cycles = run.cycles;
             printf("Matched the ffight CPS-B self-test: cycles=%" PRIu64
                    " address=%06" PRIx32 " word=%04x pc=%06" PRIx32
                    " D0=%08" PRIx32 " SR=%04x.\n",
@@ -407,6 +409,69 @@ static bool run_cps_b_self_test(qm_machine *machine, uint64_t cycles)
     }
     fputs("CPS-B self-test was not reached within the startup cycle budget.\n", stderr);
     return false;
+}
+
+static bool run_palette_self_test(qm_machine *machine, uint64_t cycles,
+                                  const uint16_t pattern[PALETTE_PATTERN_WORDS])
+{
+    static const uint16_t trials[] = {0, 0x5555, 0xaaaa, 0xffff};
+    const qm_palette_test_spec spec = {
+        .base = 0x914000, .words = PALETTE_WORDS,
+        .original = pattern, .original_count = PALETTE_PATTERN_WORDS,
+        .trials = trials, .trial_count = sizeof(trials) / sizeof(trials[0]),
+        .access_pc = {0x05ea70, 0x05ea72, 0x05ea74, 0x05ea7a}
+    };
+    qm_palette_test test = {.spec = &spec};
+    bool entered = false;
+    bool matched = false;
+    uint32_t previous_pc = qm_machine_cpu_state(machine).pc;
+    for (uint64_t deadline = cycles + 1; deadline <= STARTUP_CYCLE_LIMIT; ++deadline) {
+        qm_run_result run = qm_machine_run_until(machine, deadline);
+        if (run.state == QM_RUN_FAULT) {
+            report_stop(run.fault);
+            break;
+        }
+        qm_cpu_state cpu = qm_machine_cpu_state(machine);
+        if (cpu.pc == 0x05ea62 && !entered) {
+            if (cpu.address[0] != spec.base || cpu.address[1] != 0x9157fe ||
+                cpu.address[6] != 0x05e878) {
+                fputs("Palette RAM self-test entry differs.\n", stderr);
+                break;
+            }
+            entered = true;
+            qm_machine_observe_graphics(machine, qm_ffight_palette_access, &test);
+        }
+        if (entered && cpu.pc == 0x05ea76)
+            qm_ffight_palette_compare(&test, cpu);
+        if (test.mismatch || cpu.pc == 0x05ea8a) {
+            fprintf(stderr, "Palette RAM self-test differs at cycle=%" PRIu64
+                    " pc=%06" PRIx32 " accesses=%zu comparisons=%zu.\n",
+                    run.cycles, cpu.pc, test.accesses, test.comparisons);
+            break;
+        }
+        if (cpu.pc == 0x05e878) {
+            matched = entered && previous_pc == 0x05ea88 &&
+                      cpu.address[0] == 0x00915800 && cpu.data[1] == 0x0000ffff &&
+                      cpu.data[3] == 8 && cpu.sr == 0x2700 &&
+                      qm_ffight_palette_complete(&test, machine);
+            if (matched) {
+                printf("Matched the ffight palette RAM self-test: cycles=%" PRIu64
+                       " accesses=%zu comparisons=%zu pc=%06" PRIx32 ".\n",
+                       run.cycles, test.accesses, test.comparisons, cpu.pc);
+            } else {
+                fputs("Palette RAM self-test return or backing RAM differs.\n", stderr);
+            }
+            break;
+        }
+        if (run.state == QM_RUN_WAITING || deadline == STARTUP_CYCLE_LIMIT) {
+            fputs("Palette RAM self-test return was not reached within the startup cycle budget.\n",
+                  stderr);
+            break;
+        }
+        previous_pc = cpu.pc;
+    }
+    qm_machine_observe_graphics(machine, NULL, NULL);
+    return matched;
 }
 
 static bool parse_palette_pattern(const char *text, uint16_t pattern[PALETTE_PATTERN_WORDS])
@@ -457,8 +522,10 @@ static bool load_and_check(const qm_ffight_member *members, witness_mode mode,
                     ok = run_palette_clear(machine, &cycles);
                 if (ok && mode >= PALETTE_POPULATE)
                     ok = run_palette_population(machine, &cycles, pattern);
-                if (ok && mode == CPS_B_SELF_TEST)
-                    ok = run_cps_b_self_test(machine, cycles);
+                if (ok && mode >= CPS_B_SELF_TEST)
+                    ok = run_cps_b_self_test(machine, &cycles);
+                if (ok && mode == PALETTE_SELF_TEST)
+                    ok = run_palette_self_test(machine, cycles, pattern);
             }
         }
     }
@@ -482,6 +549,8 @@ int main(int argc, char **argv)
         mode = PALETTE_POPULATE;
     else if (argc > 1 && strcmp(argv[1], "--cps-b-self-test") == 0)
         mode = CPS_B_SELF_TEST;
+    else if (argc > 1 && strcmp(argv[1], "--palette-self-test") == 0)
+        mode = PALETTE_SELF_TEST;
     if (mode != ADMISSION) {
         --argc;
         ++argv;

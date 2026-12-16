@@ -47,6 +47,21 @@ typedef struct {
 
 qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine);
 
+typedef struct {
+    uint32_t pc;
+    uint32_t address;
+    uint16_t value;
+    uint8_t size;
+    bool write;
+} qm_graphics_access;
+
+typedef void (*qm_graphics_observer)(void *context, qm_graphics_access access);
+
+/* Optional host witness for completed guest accesses. The callback must not
+ * advance or mutate the machine. Pass NULL to detach before releasing context. */
+void qm_machine_observe_graphics(qm_machine *machine, qm_graphics_observer observer,
+                                 void *context);
+
 void qm_map_program_pair(uint8_t *destination, const uint8_t *even,
                          const uint8_t *odd, size_t member_size);
 void qm_map_swapped_words(uint8_t *destination, const uint8_t *source, size_t size);

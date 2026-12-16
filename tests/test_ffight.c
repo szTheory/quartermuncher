@@ -362,6 +362,66 @@ static void test_cps_b_self_test(void)
     qm_machine_destroy(machine);
 }
 
+static void test_palette_ram_self_test(void)
+{
+    static const uint8_t program[] = {
+        0x00, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08,
+        0x33, 0xfc, 0x13, 0x57, 0x00, 0x91, 0x40, 0x20, /* Seed one RAM word. */
+        0x41, 0xf9, 0x00, 0x91, 0x40, 0x20,             /* LEA $914020,A0. */
+        0x70, 0x00,                                     /* MOVEQ #0,D0. */
+        0x30, 0x3c, 0x24, 0x68,                         /* MOVE.W #$2468,D0. */
+        0x34, 0x10,                                     /* MOVE.W (A0),D2. */
+        0x30, 0x80,                                     /* MOVE.W D0,(A0). */
+        0xb0, 0x50,                                     /* CMP.W (A0),D0. */
+        0x4e, 0x71,                                     /* NOP. */
+        0x66, 0x04,                                     /* BNE to failure. */
+        0x30, 0xc2,                                     /* Restore (A0)+ from D2. */
+        0x60, 0x02,                                     /* BRA to success. */
+        0xff, 0xff,                                     /* Failed comparison. */
+        0x4e, 0x72, 0x27, 0x00                          /* Success. */
+    };
+    static const uint8_t bypass[] = {0x0c, 0x40, 0x24, 0x68}; /* CMPI.W #$2468,D0. */
+    static const uint16_t original[] = {0x1357};
+    static const uint16_t trials[] = {0x2468};
+    const qm_palette_test_spec spec = {
+        .base = 0x914020, .words = 1, .original = original, .original_count = 1,
+        .trials = trials, .trial_count = 1, .access_pc = {0x1c, 0x1e, 0x20, 0x26}
+    };
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, program, sizeof(program));
+    cart->program_size = sizeof(program);
+    cart->cps_startup = true;
+    qm_machine_install_cart(machine, cart);
+
+    for (unsigned variant = 0; variant < 2; ++variant) {
+        if (variant != 0)
+            memcpy(cart->program + 0x20, bypass, sizeof(bypass));
+        assert(qm_machine_reset(machine));
+        qm_palette_test test = {.spec = &spec};
+        qm_cpu_state cpu = qm_machine_cpu_state(machine);
+        uint32_t previous_pc = cpu.pc;
+        for (uint64_t deadline = 1; deadline <= 100 && cpu.pc != 0x2c; ++deadline) {
+            assert(qm_machine_run_until(machine, deadline).state == QM_RUN_RUNNING);
+            cpu = qm_machine_cpu_state(machine);
+            if (cpu.pc == 0x1c && previous_pc != 0x1c)
+                qm_machine_observe_graphics(machine, qm_ffight_palette_access, &test);
+            if (cpu.pc == 0x24)
+                qm_ffight_palette_compare(&test, cpu);
+            previous_pc = cpu.pc;
+        }
+        qm_machine_observe_graphics(machine, NULL, NULL);
+        /* Both paths reach the same success PC and restore RAM. */
+        assert(cpu.pc == 0x2c && cpu.address[0] == 0x914022 && cpu.sr == 0x2700);
+        uint16_t restored = 0;
+        assert(qm_video_read_ram_word(qm_machine_video(machine), spec.base, &restored));
+        assert(restored == original[0]);
+        assert(qm_ffight_palette_complete(&test, machine) == (variant == 0));
+    }
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     test_startup_devices();
@@ -369,6 +429,7 @@ int main(void)
     test_word_store_and_unsigned_branch();
     test_multiple_register_transfer();
     test_cps_b_self_test();
+    test_palette_ram_self_test();
     qm_ffight_spec specs[QM_FFIGHT_COUNT];
     qm_ffight_member members[QM_FFIGHT_COUNT];
     uint8_t *buffers[QM_FFIGHT_COUNT];

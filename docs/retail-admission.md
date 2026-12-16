@@ -62,6 +62,13 @@ and the taken equality branch to PC 05e852. The new check ends within
 60-second host timeout. This check establishes guest progress through the
 board self-test.
 
+Use `--palette-self-test "$pattern"` to continue through the palette RAM
+self-test. The verifier checks the prior checkpoints, then the ordered
+original read, trial write, comparison read and restoration for each
+word in all four passes. It checks the restored RAM and the guest return
+to PC 05e878. Use the same pattern, cold start and 60-second host timeout.
+The replay stays within 10 million main CPU cycles at 10 MHz.
+
 The tool accepts regular files and checks exact names, sizes, CRC32 and
 SHA-1. Its manifest comes from the pinned MAME `ffight` definition.
 Diagnostics identify the problem without echoing local paths. Use original

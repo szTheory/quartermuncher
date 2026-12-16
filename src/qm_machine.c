@@ -23,6 +23,7 @@ enum {
     SR_SUPERVISOR = 0x2000,
     SR_TRACE = 0x8000,
     SR_IRQ_MASK = 0x0700,
+    SR_EXTEND = 0x0010,
     SR_NEGATIVE = 0x0008,
     SR_ZERO = 0x0004,
     SR_OVERFLOW = 0x0002,
@@ -43,11 +44,22 @@ typedef enum {
     STEP_COMPARE_IMMEDIATE_WORD,
     STEP_TEST_WORD,
     STEP_BRANCH,
+    STEP_LEA_INDIRECT,
     STEP_LEA_PC,
     STEP_LEA_ABSOLUTE,
     STEP_LEA_DISPLACEMENT,
     STEP_MOVE_QUICK,
     STEP_MOVE_WORD_REGISTER,
+    STEP_MOVE_BYTE_FROM_POSTINCREMENT,
+    STEP_MOVE_WORD_FROM_INDIRECT,
+    STEP_MOVE_WORD_FROM_PC_INDEX,
+    STEP_MOVE_WORD_TO_INDIRECT,
+    STEP_MOVE_WORD_TO_DISPLACEMENT,
+    STEP_MOVE_ADDRESS,
+    STEP_ADD_ADDRESS,
+    STEP_ADD_WORD,
+    STEP_COMPARE_WORD_INDIRECT,
+    STEP_SHIFT_LEFT_WORD,
     STEP_MOVE_WORD_POSTINCREMENT,
     STEP_MOVE_LONG_POSTINCREMENT,
     STEP_MOVEM_LOAD_PC,
@@ -76,6 +88,8 @@ struct qm_machine {
     step_kind step;
     qm_fault fault;
     qm_cps_b_read cps_b_read;
+    qm_graphics_observer graphics_observer;
+    void *graphics_context;
     bool loaded;
     bool reset;
     bool stopped;
@@ -257,6 +271,13 @@ qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine)
     return machine->cps_b_read;
 }
 
+void qm_machine_observe_graphics(qm_machine *machine, qm_graphics_observer observer,
+                                 void *context)
+{
+    machine->graphics_observer = observer;
+    machine->graphics_context = context;
+}
+
 static bool supported_status(qm_machine *machine, uint16_t sr)
 {
     if ((sr & (SR_SUPERVISOR | SR_TRACE)) == SR_SUPERVISOR)
@@ -304,13 +325,27 @@ static void return_from_exception(qm_machine *machine)
     machine->pc = pc & ADDRESS_MASK;
 }
 
-static void word_flags(qm_machine *machine, uint16_t value)
+static void move_flags(qm_machine *machine, uint16_t value, uint16_t sign_bit)
 {
     machine->sr &= (uint16_t)~SR_NZVC;
     if (value == 0)
         machine->sr |= SR_ZERO;
-    else if ((value & 0x8000u) != 0u)
+    else if ((value & sign_bit) != 0u)
         machine->sr |= SR_NEGATIVE;
+}
+
+static void word_flags(qm_machine *machine, uint16_t value)
+{
+    move_flags(machine, value, 0x8000u);
+}
+
+static void observe_graphics(qm_machine *machine, uint32_t address, uint16_t value,
+                             uint8_t size, bool write)
+{
+    if (machine->graphics_observer && address >= QM_GFX_RAM_BASE &&
+        address < QM_GFX_RAM_BASE + QM_GFX_RAM_BYTES)
+        machine->graphics_observer(machine->graphics_context,
+                                   (qm_graphics_access){machine->pc, address, value, size, write});
 }
 
 static bool read_data_word(qm_machine *machine, uint32_t address, uint16_t *value)
@@ -343,11 +378,39 @@ static bool read_data_word(qm_machine *machine, uint32_t address, uint16_t *valu
         *value = (uint16_t)((system << 8) | 0xffu);
         return true;
     }
+    if ((machine->cart->interactive || machine->cart->cps_startup) &&
+        qm_video_read_ram_word(&machine->video, address, value)) {
+        observe_graphics(machine, address, *value, 2, false);
+        return true;
+    }
     const uint8_t *bytes = read_bus(machine, address, 2);
     if (!bytes)
         return false;
     *value = read_be16(bytes);
     return true;
+}
+
+static bool read_data_byte(qm_machine *machine, uint32_t address, uint8_t *value)
+{
+    address &= ADDRESS_MASK;
+    if (address < machine->cart->program_size) {
+        *value = machine->cart->program[address];
+        return true;
+    }
+    const uint8_t *bytes = work_ram(machine, address, 1);
+    if (bytes) {
+        *value = *bytes;
+        return true;
+    }
+    uint16_t word;
+    if ((machine->cart->interactive || machine->cart->cps_startup) &&
+        qm_video_read_ram_word(&machine->video, address & ~UINT32_C(1), &word)) {
+        *value = (uint8_t)((address & 1u) != 0u ? word : word >> 8);
+        observe_graphics(machine, address, *value, 1, false);
+        return true;
+    }
+    stop(machine, QM_FAULT_BUS, address);
+    return false;
 }
 
 static bool store_data_word(qm_machine *machine, uint32_t address, uint16_t value)
@@ -367,6 +430,7 @@ static bool store_data_word(qm_machine *machine, uint32_t address, uint16_t valu
         stop(machine, QM_FAULT_BUS, address);
         return false;
     }
+    observe_graphics(machine, address, value, 2, true);
     return true;
 }
 
@@ -397,6 +461,7 @@ static void absolute_byte_store(qm_machine *machine, uint32_t address,
         stop(machine, QM_FAULT_BUS, address);
         return;
     }
+    observe_graphics(machine, address, value, 1, true);
     /* Update N from the byte's sign while preserving the extend flag. */
     word_flags(machine, (uint16_t)((uint16_t)value << 8));
     machine->pc += instruction_size;
@@ -448,6 +513,11 @@ static void set_data_low_word(qm_machine *machine, unsigned reg, uint16_t value)
 static void load_effective_address(qm_machine *machine)
 {
     unsigned reg = (machine->opcode >> 9) & 7u;
+    if (machine->step == STEP_LEA_INDIRECT) {
+        machine->address[reg] = machine->address[machine->opcode & 7u];
+        machine->pc += 2;
+        return;
+    }
     unsigned length = machine->step == STEP_LEA_ABSOLUTE ? 4u : 2u;
     const uint8_t *operand = read_bus(machine, machine->pc + 2, length);
     if (!operand)
@@ -460,6 +530,110 @@ static void load_effective_address(qm_machine *machine)
         machine->address[reg] = base + sign_extend_word(read_be16(operand));
     }
     machine->pc += 2 + length;
+}
+
+static bool pc_index_address(qm_machine *machine, uint32_t *address)
+{
+    const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
+    if (!operand)
+        return false;
+    uint16_t extension = read_be16(operand);
+    unsigned reg = (extension >> 12) & 7u;
+    uint32_t index = (extension & 0x8000u) != 0u ? machine->address[reg]
+                                                : machine->data[reg];
+    if ((extension & 0x0800u) == 0u)
+        index = sign_extend_word((uint16_t)index);
+    uint32_t displacement = extension & 0xffu;
+    if (displacement >= 0x80u)
+        displacement -= 0x100u;
+    *address = machine->pc + 2 + displacement + index;
+    return true;
+}
+
+static void transfer_address(qm_machine *machine)
+{
+    unsigned destination = (machine->opcode >> 9) & 7u;
+    unsigned source = machine->opcode & 7u;
+    uint32_t size = 2;
+    uint32_t value;
+    if ((machine->opcode & 0x3fu) == 0x3cu) {
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, 4);
+        if (!operand)
+            return;
+        value = read_be32(operand);
+        size += 4;
+    } else {
+        value = machine->step == STEP_MOVE_ADDRESS ? machine->address[source]
+                                                  : machine->data[source];
+    }
+    if (machine->step == STEP_ADD_ADDRESS)
+        machine->address[destination] += value;
+    else
+        machine->address[destination] = value;
+    machine->pc += size;
+}
+
+static uint16_t add_word(qm_machine *machine, uint16_t destination, uint16_t source)
+{
+    uint32_t sum = (uint32_t)destination + source;
+    uint16_t result = (uint16_t)sum;
+    word_flags(machine, result);
+    machine->sr &= (uint16_t)~SR_EXTEND;
+    if (sum > UINT16_MAX)
+        machine->sr |= SR_CARRY | SR_EXTEND;
+    if (((destination ^ result) & (source ^ result) & 0x8000u) != 0u)
+        machine->sr |= SR_OVERFLOW;
+    return result;
+}
+
+static void add_word_operand(qm_machine *machine)
+{
+    unsigned reg = machine->opcode & 7u;
+    unsigned destination = (machine->opcode >> 9) & 7u;
+    if ((machine->opcode & 0xf000u) == 0xd000u) {
+        set_data_low_word(machine, destination,
+                          add_word(machine, (uint16_t)machine->data[destination],
+                                   (uint16_t)machine->data[reg]));
+        machine->pc += 2;
+        return;
+    }
+    bool memory = (machine->opcode & 0x38u) != 0u;
+    const uint8_t *operand = read_bus(machine, machine->pc + 2, memory ? 4u : 2u);
+    if (!operand)
+        return;
+    uint16_t source = read_be16(operand);
+    if (memory) {
+        uint32_t address = machine->address[reg] + sign_extend_word(read_be16(operand + 2));
+        uint16_t old;
+        if (!read_data_word(machine, address, &old))
+            return;
+        uint16_t sr = machine->sr;
+        if (!store_data_word(machine, address, add_word(machine, old, source))) {
+            machine->sr = sr;
+            return;
+        }
+    } else {
+        set_data_low_word(machine, reg, add_word(machine, (uint16_t)machine->data[reg], source));
+    }
+    machine->pc += memory ? 6u : 4u;
+}
+
+static unsigned shift_count(uint16_t opcode)
+{
+    unsigned count = (opcode >> 9) & 7u;
+    return count != 0u ? count : 8u;
+}
+
+static void shift_left_word(qm_machine *machine)
+{
+    unsigned reg = machine->opcode & 7u;
+    uint32_t shifted = (uint32_t)(uint16_t)machine->data[reg] << shift_count(machine->opcode);
+    set_data_low_word(machine, reg, (uint16_t)shifted);
+    word_flags(machine, (uint16_t)shifted);
+    machine->sr &= (uint16_t)~SR_EXTEND;
+    if ((shifted & 0x10000u) != 0u)
+        machine->sr |= SR_CARRY | SR_EXTEND;
+    machine->pc += 2;
 }
 
 static bool store_data_long(qm_machine *machine, uint32_t address, uint32_t value)
@@ -617,6 +791,7 @@ static void finish_step(qm_machine *machine)
     case STEP_BRANCH:
         word_branch(machine);
         break;
+    case STEP_LEA_INDIRECT:
     case STEP_LEA_PC:
     case STEP_LEA_ABSOLUTE:
     case STEP_LEA_DISPLACEMENT:
@@ -642,16 +817,68 @@ static void finish_step(qm_machine *machine)
         }
         break;
     }
-    case STEP_MOVE_WORD_POSTINCREMENT: {
+    case STEP_MOVE_BYTE_FROM_POSTINCREMENT: {
+        unsigned source = machine->opcode & 7u;
         unsigned destination = (machine->opcode >> 9) & 7u;
-        uint16_t value = (uint16_t)machine->data[machine->opcode & 7u];
-        if (store_data_word(machine, machine->address[destination], value)) {
-            machine->address[destination] += 2;
-            word_flags(machine, value);
+        uint8_t value;
+        if (read_data_byte(machine, machine->address[source], &value)) {
+            machine->address[source] += source == 7u ? 2u : 1u;
+            machine->data[destination] = (machine->data[destination] & UINT32_C(0xffffff00)) | value;
+            move_flags(machine, value, 0x80u);
             machine->pc += 2;
         }
         break;
     }
+    case STEP_MOVE_WORD_FROM_INDIRECT:
+    case STEP_MOVE_WORD_FROM_PC_INDEX:
+    case STEP_COMPARE_WORD_INDIRECT: {
+        unsigned reg = (machine->opcode >> 9) & 7u;
+        uint32_t address = machine->address[machine->opcode & 7u];
+        bool indexed = machine->step == STEP_MOVE_WORD_FROM_PC_INDEX;
+        uint16_t value;
+        if ((!indexed || pc_index_address(machine, &address)) &&
+            read_data_word(machine, address, &value)) {
+            if (machine->step == STEP_COMPARE_WORD_INDIRECT) {
+                compare_flags(machine, (uint16_t)machine->data[reg], value, 0x8000u);
+            } else {
+                set_data_low_word(machine, reg, value);
+                word_flags(machine, value);
+            }
+            machine->pc += indexed ? 4u : 2u;
+        }
+        break;
+    }
+    case STEP_MOVE_WORD_TO_INDIRECT:
+    case STEP_MOVE_WORD_TO_DISPLACEMENT:
+    case STEP_MOVE_WORD_POSTINCREMENT: {
+        unsigned destination = (machine->opcode >> 9) & 7u;
+        uint32_t address = machine->address[destination];
+        bool displaced = machine->step == STEP_MOVE_WORD_TO_DISPLACEMENT;
+        if (displaced) {
+            const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
+            if (!operand)
+                break;
+            address += sign_extend_word(read_be16(operand));
+        }
+        uint16_t value = (uint16_t)machine->data[machine->opcode & 7u];
+        if (store_data_word(machine, address, value)) {
+            if (machine->step == STEP_MOVE_WORD_POSTINCREMENT)
+                machine->address[destination] += 2;
+            word_flags(machine, value);
+            machine->pc += displaced ? 4u : 2u;
+        }
+        break;
+    }
+    case STEP_MOVE_ADDRESS:
+    case STEP_ADD_ADDRESS:
+        transfer_address(machine);
+        break;
+    case STEP_ADD_WORD:
+        add_word_operand(machine);
+        break;
+    case STEP_SHIFT_LEFT_WORD:
+        shift_left_word(machine);
+        break;
     case STEP_MOVE_LONG_POSTINCREMENT:
         move_long_postincrement(machine);
         break;
@@ -701,6 +928,18 @@ static bool decode_register_instruction(qm_machine *machine)
         machine->step = STEP_MOVE_WORD_REGISTER;
         machine->step_cycles_left = 8;
         return true;
+    case 0x303b:
+        machine->step = STEP_MOVE_WORD_FROM_PC_INDEX;
+        machine->step_cycles_left = 14;
+        return true;
+    case 0x207c:
+        machine->step = STEP_MOVE_ADDRESS;
+        machine->step_cycles_left = 12;
+        return true;
+    case 0xd1fc:
+        machine->step = STEP_ADD_ADDRESS;
+        machine->step_cycles_left = 16;
+        return true;
     }
     if ((opcode & 0xf100u) == 0x7000u) {
         machine->step = STEP_MOVE_QUICK;
@@ -708,6 +947,42 @@ static bool decode_register_instruction(qm_machine *machine)
     } else if ((opcode & 0xf1f8u) == 0x41e8u) {
         machine->step = STEP_LEA_DISPLACEMENT;
         machine->step_cycles_left = 8;
+    } else if ((opcode & 0xf1f8u) == 0x41d0u) {
+        machine->step = STEP_LEA_INDIRECT;
+        machine->step_cycles_left = 4;
+    } else if ((opcode & 0xf1f8u) == 0x1018u) {
+        machine->step = STEP_MOVE_BYTE_FROM_POSTINCREMENT;
+        machine->step_cycles_left = 8;
+    } else if ((opcode & 0xf1f8u) == 0x3010u) {
+        machine->step = STEP_MOVE_WORD_FROM_INDIRECT;
+        machine->step_cycles_left = 8;
+    } else if ((opcode & 0xf1f8u) == 0x3080u) {
+        machine->step = STEP_MOVE_WORD_TO_INDIRECT;
+        machine->step_cycles_left = 8;
+    } else if ((opcode & 0xf1f8u) == 0x3140u) {
+        machine->step = STEP_MOVE_WORD_TO_DISPLACEMENT;
+        machine->step_cycles_left = 12;
+    } else if ((opcode & 0xf1f8u) == 0x2048u) {
+        machine->step = STEP_MOVE_ADDRESS;
+        machine->step_cycles_left = 4;
+    } else if ((opcode & 0xf1f8u) == 0xd1c0u) {
+        machine->step = STEP_ADD_ADDRESS;
+        machine->step_cycles_left = 8;
+    } else if ((opcode & 0xf1f8u) == 0xd040u) {
+        machine->step = STEP_ADD_WORD;
+        machine->step_cycles_left = 4;
+    } else if ((opcode & 0xfff8u) == 0x0640u) {
+        machine->step = STEP_ADD_WORD;
+        machine->step_cycles_left = 8;
+    } else if ((opcode & 0xfff8u) == 0x0668u) {
+        machine->step = STEP_ADD_WORD;
+        machine->step_cycles_left = 20;
+    } else if ((opcode & 0xf1f8u) == 0xb050u) {
+        machine->step = STEP_COMPARE_WORD_INDIRECT;
+        machine->step_cycles_left = 8;
+    } else if ((opcode & 0xf1f8u) == 0xe148u) {
+        machine->step = STEP_SHIFT_LEFT_WORD;
+        machine->step_cycles_left = 6u + 2u * shift_count(opcode);
     } else if (opcode == 0x4cfau || (opcode & 0xfff8u) == 0x48d0u) {
         bool load = opcode == 0x4cfau;
         const uint8_t *operand = read_bus(machine, machine->pc + 2, load ? 4u : 2u);

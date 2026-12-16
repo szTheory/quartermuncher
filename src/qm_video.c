@@ -6,7 +6,6 @@
 enum {
     CPS_A_BASE = 0x800100,
     CPS_B_BASE = 0x800140,
-    GFX_RAM_BASE = 0x900000,
     OBJ_BASE = 0,
     SCROLL_BASE = 1,
     PALETTE_BASE = 5,
@@ -56,12 +55,21 @@ static void record_ram_write(qm_video *video, size_t offset, uint16_t value, uin
     ++video->ram_writes;
 }
 
+bool qm_video_read_ram_word(const qm_video *video, uint32_t address, uint16_t *value)
+{
+    if ((address & 1u) != 0u ||
+        address < QM_GFX_RAM_BASE || address >= QM_GFX_RAM_BASE + QM_GFX_RAM_BYTES)
+        return false;
+    *value = word(video->ram + (address - QM_GFX_RAM_BASE));
+    return true;
+}
+
 bool qm_video_write(qm_video *video, uint32_t address, uint16_t value)
 {
     if ((address & 1u) != 0u)
         return false;
-    if (address >= GFX_RAM_BASE && address < GFX_RAM_BASE + QM_GFX_RAM_BYTES) {
-        size_t offset = address - GFX_RAM_BASE;
+    if (address >= QM_GFX_RAM_BASE && address < QM_GFX_RAM_BASE + QM_GFX_RAM_BYTES) {
+        size_t offset = address - QM_GFX_RAM_BASE;
         video->ram[offset] = (uint8_t)(value >> 8);
         video->ram[offset + 1] = (uint8_t)value;
         record_ram_write(video, offset, value, 2);
@@ -84,9 +92,9 @@ bool qm_video_write(qm_video *video, uint32_t address, uint16_t value)
 
 bool qm_video_write_ram_byte(qm_video *video, uint32_t address, uint8_t value)
 {
-    if (address < GFX_RAM_BASE || address >= GFX_RAM_BASE + QM_GFX_RAM_BYTES)
+    if (address < QM_GFX_RAM_BASE || address >= QM_GFX_RAM_BASE + QM_GFX_RAM_BYTES)
         return false;
-    size_t offset = address - GFX_RAM_BASE;
+    size_t offset = address - QM_GFX_RAM_BASE;
     video->ram[offset] = value;
     record_ram_write(video, offset, value, 1);
     return true;

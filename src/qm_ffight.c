@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "qm_ffight.h"
+#include "qm_video.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -243,6 +244,68 @@ bool qm_ffight_cps_b_read_matches(qm_cps_b_read read, uint32_t pc)
 {
     return read.count == 1 && read.pc == pc &&
            read.address == 0x800160u && read.value == 0x0004u;
+}
+
+void qm_ffight_palette_access(void *context, qm_graphics_access access)
+{
+    qm_palette_test *test = context;
+    const qm_palette_test_spec *spec = test->spec;
+    if (test->mismatch)
+        return;
+    size_t word = test->accesses / 4;
+    size_t pass = word / spec->words;
+    size_t step = test->accesses % 4;
+    size_t index = word % spec->words;
+    if (pass >= spec->trial_count || access.pc != spec->access_pc[step] ||
+        access.address != spec->base + 2 * index || access.size != 2 ||
+        access.write != (step % 2 != 0) ||
+        (step == 3 && test->comparisons != word + 1)) {
+        test->mismatch = true;
+        return;
+    }
+    uint16_t expected = step == 0 || step == 3 ? spec->original[index % spec->original_count]
+                                               : spec->trials[pass];
+    if (access.value != expected)
+        test->mismatch = true;
+    else
+        ++test->accesses;
+}
+
+void qm_ffight_palette_compare(qm_palette_test *test, qm_cpu_state cpu)
+{
+    const qm_palette_test_spec *spec = test->spec;
+    size_t word = test->comparisons;
+    if (test->mismatch || test->accesses != 4 * word + 3)
+        return;
+    size_t pass = word / spec->words;
+    size_t index = word % spec->words;
+    if (pass >= spec->trial_count || cpu.address[0] != spec->base + 2 * index ||
+        cpu.data[0] != spec->trials[pass] || cpu.sr != 0x2704u) {
+        test->mismatch = true;
+        return;
+    }
+    ++test->comparisons;
+}
+
+bool qm_ffight_palette_complete(const qm_palette_test *test, const qm_machine *machine)
+{
+    const qm_palette_test_spec *spec = test->spec;
+    if (test->mismatch || test->comparisons != spec->words * spec->trial_count ||
+        test->accesses != 4 * test->comparisons)
+        return false;
+    const qm_video *video = qm_machine_video(machine);
+    if (spec->base < QM_GFX_RAM_BASE || spec->base >= QM_GFX_RAM_BASE + QM_GFX_RAM_BYTES)
+        return false;
+    size_t offset = spec->base - QM_GFX_RAM_BASE;
+    if ((offset & 1u) != 0u || spec->words > (sizeof(video->ram) - offset) / 2)
+        return false;
+    for (size_t index = 0; index < spec->words; ++index) {
+        const uint8_t *bytes = video->ram + offset + 2 * index;
+        uint16_t expected = spec->original[index % spec->original_count];
+        if (bytes[0] != (uint8_t)(expected >> 8) || bytes[1] != (uint8_t)expected)
+            return false;
+    }
+    return true;
 }
 
 qm_ffight_result qm_machine_load_ffight(qm_machine *machine,

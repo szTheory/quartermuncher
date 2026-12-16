@@ -42,6 +42,27 @@ void qm_ffight_assemble(qm_cartridge *cart,
 
 bool qm_ffight_cps_b_read_matches(qm_cps_b_read read, uint32_t pc);
 
+typedef struct {
+    uint32_t base;
+    size_t words;
+    const uint16_t *original;
+    size_t original_count;
+    const uint16_t *trials;
+    size_t trial_count;
+    uint32_t access_pc[4];
+} qm_palette_test_spec;
+
+typedef struct {
+    const qm_palette_test_spec *spec;
+    size_t accesses;
+    size_t comparisons;
+    bool mismatch;
+} qm_palette_test;
+
+void qm_ffight_palette_access(void *context, qm_graphics_access access);
+void qm_ffight_palette_compare(qm_palette_test *test, qm_cpu_state cpu);
+bool qm_ffight_palette_complete(const qm_palette_test *test, const qm_machine *machine);
+
 qm_ffight_result qm_machine_load_ffight(qm_machine *machine,
                                         const qm_ffight_member *members,
                                         size_t count);
