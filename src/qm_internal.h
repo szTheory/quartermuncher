@@ -7,17 +7,32 @@
 
 enum {
     QM_PROGRAM_BYTES = 2048,
-    QM_GRAPHICS_BYTES = 0x110080
+    QM_GRAPHICS_BYTES = 0x110080,
+    QM_FFIGHT_PROGRAM_BYTES = 0x100000,
+    QM_FFIGHT_GRAPHICS_BYTES = 0x200000,
+    QM_FFIGHT_Z80_BYTES = 0x18000,
+    QM_FFIGHT_SAMPLE_BYTES = 0x40000
 };
 
 typedef struct {
-    uint8_t program[QM_PROGRAM_BYTES];
-    uint8_t graphics[QM_GRAPHICS_BYTES];
-    uint8_t z80[QM_SOUND_ROM_BYTES];
-    uint8_t samples[QM_SAMPLE_BYTES];
+    uint8_t program[QM_FFIGHT_PROGRAM_BYTES];
+    uint8_t graphics[QM_FFIGHT_GRAPHICS_BYTES];
+    uint8_t z80[QM_FFIGHT_Z80_BYTES];
+    uint8_t samples[QM_FFIGHT_SAMPLE_BYTES];
+    uint32_t program_size;
+    /* Authored cabinet, renderer and sound witness behavior. */
     bool interactive;
 } qm_cartridge;
 
+void qm_map_program_pair(uint8_t *destination, const uint8_t *even,
+                         const uint8_t *odd, size_t member_size);
+void qm_map_swapped_words(uint8_t *destination, const uint8_t *source, size_t size);
+void qm_map_graphics_lanes(uint8_t *destination, const uint8_t *const lanes[4],
+                           size_t member_size);
 qm_load_result qm_media_decode(qm_cartridge *cart, const uint8_t *data, size_t length);
+/* Transfer ownership of an already validated and assembled cartridge. */
+void qm_machine_install_cart(qm_machine *machine, qm_cartridge *cart);
+/* Borrowed read-only view until the next successful load or destroy. */
+const qm_cartridge *qm_machine_cartridge(const qm_machine *machine);
 
 #endif

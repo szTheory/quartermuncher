@@ -5,6 +5,35 @@
 
 enum { HEADER_BYTES = 8, ENTRY_BYTES = 8, MAX_MEMBERS = 9 };
 
+void qm_map_program_pair(uint8_t *destination, const uint8_t *even,
+                         const uint8_t *odd, size_t member_size)
+{
+    for (size_t i = 0; i < member_size; ++i) {
+        destination[2 * i] = even[i];
+        destination[2 * i + 1] = odd[i];
+    }
+}
+
+void qm_map_swapped_words(uint8_t *destination, const uint8_t *source, size_t size)
+{
+    for (size_t i = 0; i < size; i += 2) {
+        destination[i] = source[i + 1];
+        destination[i + 1] = source[i];
+    }
+}
+
+void qm_map_graphics_lanes(uint8_t *destination, const uint8_t *const lanes[4],
+                           size_t member_size)
+{
+    for (size_t lane = 0; lane < 4; ++lane) {
+        for (size_t word = 0; word < member_size / 2; ++word) {
+            size_t offset = 8 * word + 2 * lane;
+            destination[offset] = lanes[lane][2 * word];
+            destination[offset + 1] = lanes[lane][2 * word + 1];
+        }
+    }
+}
+
 qm_load_result qm_media_decode(qm_cartridge *cart, const uint8_t *data, size_t length)
 {
     static const uint32_t reset_member[] = {512, 512, 1024, 8, 8, 8, 8};
@@ -51,25 +80,14 @@ qm_load_result qm_media_decode(qm_cartridge *cart, const uint8_t *data, size_t l
     if (!cart)
         return QM_LOAD_OK;
 
-    for (size_t i = 0; i < expected_size[0]; ++i) {
-        cart->program[2 * i] = member[0][i];
-        cart->program[2 * i + 1] = member[1][i];
-    }
-    for (size_t i = 0; i < expected_size[2]; i += 2) {
-        cart->program[1024 + i] = member[2][i + 1];
-        cart->program[1024 + i + 1] = member[2][i];
-    }
-    for (size_t lane = 0; lane < 4; ++lane) {
-        for (size_t word = 0; word < expected_size[3] / 2; ++word) {
-            size_t dest = 8 * word + 2 * lane;
-            cart->graphics[dest] = member[3 + lane][2 * word];
-            cart->graphics[dest + 1] = member[3 + lane][2 * word + 1];
-        }
-    }
+    qm_map_program_pair(cart->program, member[0], member[1], expected_size[0]);
+    qm_map_swapped_words(cart->program + 1024, member[2], expected_size[2]);
+    qm_map_graphics_lanes(cart->graphics, member + 3, expected_size[3]);
     if (interactive) {
-        memcpy(cart->z80, member[7], sizeof(cart->z80));
-        memcpy(cart->samples, member[8], sizeof(cart->samples));
+        memcpy(cart->z80, member[7], QM_SOUND_ROM_BYTES);
+        memcpy(cart->samples, member[8], QM_SAMPLE_BYTES);
     }
+    cart->program_size = QM_PROGRAM_BYTES;
     cart->interactive = interactive;
     return QM_LOAD_OK;
 }

@@ -13,6 +13,8 @@ ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
+For a separately provisioned Final Fight set, see
+[retail admission](retail-admission.md) for the local verification command.
 
 The manual GitHub Actions run qualifies the Linux x86-64 preview on Ubuntu.
 It runs the canonical gate, then builds and extracts the explicit release

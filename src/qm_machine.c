@@ -99,7 +99,8 @@ static const uint8_t *read_bus(qm_machine *machine, uint32_t address, uint32_t c
         stop(machine, QM_FAULT_ALIGNMENT, address);
         return NULL;
     }
-    if (address < QM_PROGRAM_BYTES && count <= QM_PROGRAM_BYTES - address)
+    uint32_t program_size = machine->cart->program_size;
+    if (address < program_size && count <= program_size - address)
         return machine->cart->program + address;
     const uint8_t *mapped = work_ram(machine, address, count);
     if (!mapped)
@@ -113,7 +114,7 @@ static bool valid_code_address(qm_machine *machine, uint32_t address, qm_fault_k
         stop(machine, QM_FAULT_ALIGNMENT, address & ADDRESS_MASK);
         return false;
     }
-    if ((address & ADDRESS_MASK) >= QM_PROGRAM_BYTES) {
+    if ((address & ADDRESS_MASK) >= machine->cart->program_size) {
         stop(machine, kind, address & ADDRESS_MASK);
         return false;
     }
@@ -132,6 +133,21 @@ void qm_machine_destroy(qm_machine *machine)
     free(machine);
 }
 
+void qm_machine_install_cart(qm_machine *machine, qm_cartridge *cart)
+{
+    free(machine->cart);
+    machine->cart = cart;
+    machine->loaded = true;
+    machine->reset = false;
+    machine->cycles = 0;
+    machine->fault = (qm_fault){0};
+}
+
+const qm_cartridge *qm_machine_cartridge(const qm_machine *machine)
+{
+    return machine->cart;
+}
+
 qm_load_result qm_machine_load(qm_machine *machine, const void *data, size_t length)
 {
     if (!machine || !data)
@@ -147,12 +163,7 @@ qm_load_result qm_machine_load(qm_machine *machine, const void *data, size_t len
         free(cart);
         return result;
     }
-    free(machine->cart);
-    machine->cart = cart;
-    machine->loaded = true;
-    machine->reset = false;
-    machine->cycles = 0;
-    machine->fault = (qm_fault){0};
+    qm_machine_install_cart(machine, cart);
     return QM_LOAD_OK;
 }
 
@@ -545,7 +556,7 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
     qm_run_result result = qm_machine_run_until(machine, machine->cycles + CYCLES_PER_FRAME);
     if (result.state == QM_RUN_FAULT)
         return false;
-    qm_video_render(&machine->video, machine->cart->graphics, sizeof(machine->cart->graphics));
+    qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
                         machine->sound.pcm, machine->sound.pcm_count};
     return true;

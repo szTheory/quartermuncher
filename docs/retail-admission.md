@@ -1,0 +1,37 @@
+# Final Fight runtime admission
+
+Use the maintainer check with authorized local loose ROM files for Final
+Fight (World, set 1). The tool verifies the exact runtime files, loads them
+into QuarterMuncher's machine, and checks representative assembled bytes.
+It reports admission and assembly. It does not start guest execution.
+
+Pass only the twelve runtime files, in any order. Keep the inputs outside
+the checkout or under its ignored `.local/` directory. The tool reads the
+files in place and writes no media or assembled image.
+
+```sh
+rom_dir=.local/ffight
+tools/verify-ffight.sh \
+    "$rom_dir/ff_36.11f" "$rom_dir/ff_42.11h" "$rom_dir/ff_37.12f" \
+    "$rom_dir/ffe_43.12h" "$rom_dir/ff-32m.8h" "$rom_dir/ff-5m.7a" \
+    "$rom_dir/ff-7m.9a" "$rom_dir/ff-1m.3a" "$rom_dir/ff-3m.5a" \
+    "$rom_dir/ff_09.12b" "$rom_dir/ff_18.11c" "$rom_dir/ff_19.12c"
+```
+
+The tool accepts regular files and checks exact names, sizes, CRC32 and
+SHA-1. Its manifest comes from the pinned MAME `ffight` definition.
+Diagnostics identify the problem without echoing local paths. Use original
+files with the pinned labels. Archive extraction, aliases and clone
+resolution are separate from the check. [Pinned set definition](https://github.com/mamedev/mame/blob/774a180df2b6ef9c53e48337792256817c50f768/src/mame/capcom/cps1.cpp#L5526)
+
+The machine targets the standard 10 MHz non-QSound configuration and the
+reference identifies CPS-B-04 with the S224B graphics mapper. PLD entries
+in MAME document board logic. They are outside the runtime manifest and
+are refused if supplied to the tool. The machine retains the populated
+68000 window, interleaved graphics, fixed and banked Z80 source bytes, and
+both sample ROMs. The assembled audio bytes establish placement only.
+[Pinned board mapping](https://github.com/mamedev/mame/blob/774a180df2b6ef9c53e48337792256817c50f768/src/mame/capcom/cps1_v.cpp#L1796)
+
+Run `tools/check.sh` for source-only controls. They use project-authored
+test bytes and detect failures in identity, digests and mapping. The installed
+libretro preview continues to load the authored QMD fixture.

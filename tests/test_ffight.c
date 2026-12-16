@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+#include "qm_ffight.h"
+
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const size_t sizes[QM_FFIGHT_COUNT] = {
+    0x20000, 0x20000, 0x20000, 0x20000, 0x80000,
+    0x80000, 0x80000, 0x80000, 0x80000, 0x10000, 0x20000, 0x20000
+};
+
+/* Independent CRC32 and SHA-1 oracles for the original marker bytes below. */
+static const struct {
+    uint32_t crc32;
+    const char *sha1;
+} fixture_digests[QM_FFIGHT_COUNT] = {
+    {UINT32_C(0x0bb37316), "f5c757dd10d1ec32323a35a29a611d72bcb41f53"},
+    {UINT32_C(0xa70c68b5), "135fcb471f910c001498af5190909864d7f70945"},
+    {UINT32_C(0x64a0ec0d), "b344fd6fea3b6967bb559e3cfaec41d3ad06286a"},
+    {UINT32_C(0xae0c5cc4), "d8af47bbab43b572b65d1a80b0812bbc10e7d258"},
+    {UINT32_C(0x623fd1f5), "502c13371ae556565ec00075e59ef250fd095f7a"},
+    {UINT32_C(0x4988db2a), "a0450f221dc14b8352ceeb7c3ccd3a7d78671356"},
+    {UINT32_C(0x87f3b29a), "9abaf2d6abcac087ab72cbd422ba59be5df56e85"},
+    {UINT32_C(0x21677353), "f2b57e41bda4d4f646f7395840af775a7b435bf2"},
+    {UINT32_C(0xb206f8eb), "40d7a224911c8dd1e36f2b6fb66307f834b1cada"},
+    {UINT32_C(0x9586cd46), "4cce8b2f2c80c165cd2516c3647da349cef3de30"},
+    {UINT32_C(0xb84d51fc), "00770227e1d405e39f3e4699fccf9d4eeecbf269"},
+    {UINT32_C(0x72e1e135), "81af4076f0a5b25421e28033efb4ab38452a9d3b"}
+};
+
+static void make_member(uint8_t *data, size_t index, size_t size)
+{
+    static const uint8_t vector_even[] = {0x00, 0x80, 0x00, 0x00};
+    static const uint8_t vector_odd[] = {0xff, 0x00, 0x08, 0x00};
+    static const uint8_t swapped_stop[] = {0x72, 0x4e, 0x00, 0x27};
+    memset(data, (int)(index + 1), size);
+    data[0] = (uint8_t)(0x20 + index);
+    data[1] = (uint8_t)(0x40 + index);
+    data[2] = (uint8_t)(0x60 + index);
+    data[3] = (uint8_t)(0x80 + index);
+    data[size - 2] = (uint8_t)(0xa0 + index);
+    data[size - 1] = (uint8_t)(0xc0 + index);
+    switch (index) {
+    case 0:
+        memcpy(data, vector_even, sizeof(vector_even));
+        break;
+    case 1:
+        memcpy(data, vector_odd, sizeof(vector_odd));
+        break;
+    case 4:
+        memcpy(data, swapped_stop, sizeof(swapped_stop));
+        break;
+    case 9:
+        data[0x7fff] = 0x48;
+        data[0x8000] = 0x84;
+        break;
+    }
+}
+
+static void test_mapping(const qm_cartridge *cart)
+{
+    static const uint8_t vector[] = {0, 0xff, 0x80, 0, 0, 8, 0, 0};
+    static const uint8_t pair[] = {0x22, 0x23, 0x42, 0x43};
+    static const uint8_t stop[] = {0x4e, 0x72, 0x27, 0x00};
+    static const uint8_t gfx_start[] = {0x25, 0x45, 0x26, 0x46, 0x27, 0x47, 0x28, 0x48};
+    static const uint8_t gfx_end[] = {0xa5, 0xc5, 0xa6, 0xc6, 0xa7, 0xc7, 0xa8, 0xc8};
+    assert(cart->program_size == 0x100000);
+    assert(memcmp(cart->program, vector, sizeof(vector)) == 0);
+    assert(cart->program[0x3fffe] == 0xc0 && cart->program[0x3ffff] == 0xc1);
+    assert(memcmp(cart->program + 0x40000, pair, sizeof(pair)) == 0);
+    assert(cart->program[0x7fffe] == 0xc2 && cart->program[0x7ffff] == 0xc3);
+    assert(memcmp(cart->program + 0x80000, stop, sizeof(stop)) == 0);
+    assert(cart->program[0xffffe] == 0xc4 && cart->program[0xfffff] == 0xa4);
+    assert(memcmp(cart->graphics, gfx_start, sizeof(gfx_start)) == 0);
+    assert(memcmp(cart->graphics + 0x1ffff8, gfx_end, sizeof(gfx_end)) == 0);
+    assert(cart->z80[0] == 0x29 && cart->z80[0x7fff] == 0x48);
+    for (size_t i = 0x8000; i < 0x10000; ++i)
+        assert(cart->z80[i] == 0);
+    assert(cart->z80[0x10000] == 0x84 && cart->z80[0x17fff] == 0xc9);
+    assert(cart->samples[0] == 0x2a && cart->samples[0x1ffff] == 0xca);
+    assert(cart->samples[0x20000] == 0x2b && cart->samples[0x3ffff] == 0xcb);
+}
+
+static void test_refusals(qm_ffight_spec *specs, qm_ffight_member *members)
+{
+    const uint8_t *ordered[QM_FFIGHT_COUNT];
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT - 1, ordered) == QM_FFIGHT_MISSING);
+    qm_ffight_member saved = members[1];
+    members[1] = members[0];
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_DUPLICATE);
+    members[1] = saved;
+    members[1].name = "unknown";
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_UNEXPECTED);
+    members[1] = saved;
+    --members[1].size;
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_SIZE);
+    members[1] = saved;
+    ++members[1].size;
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_SIZE);
+    members[1] = saved;
+
+    specs[0].crc32 ^= UINT32_C(1);
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_DIGEST);
+    specs[0].crc32 ^= UINT32_C(1);
+    specs[0].sha1 = "0000000000000000000000000000000000000000";
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_DIGEST);
+    specs[0].sha1 = fixture_digests[0].sha1;
+}
+
+int main(void)
+{
+    qm_ffight_spec specs[QM_FFIGHT_COUNT];
+    qm_ffight_member members[QM_FFIGHT_COUNT];
+    uint8_t *buffers[QM_FFIGHT_COUNT];
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i) {
+        assert(qm_ffight_specs[i].size == sizes[i]);
+        const char *name = qm_ffight_specs[i].name;
+        buffers[i] = malloc(sizes[i]);
+        assert(buffers[i]);
+        make_member(buffers[i], i, sizes[i]);
+        specs[i] = (qm_ffight_spec){name, sizes[i], fixture_digests[i].crc32,
+                                  fixture_digests[i].sha1};
+        /* Prove input order does not determine member identity. */
+        members[QM_FFIGHT_COUNT - 1 - i] = (qm_ffight_member){name, buffers[i], sizes[i]};
+    }
+    test_refusals(specs, members);
+    const uint8_t *ordered[QM_FFIGHT_COUNT];
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_OK);
+    qm_cartridge *cart = malloc(sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    qm_ffight_assemble(cart, ordered);
+    qm_machine_install_cart(machine, cart);
+    test_mapping(qm_machine_cartridge(machine));
+    assert(qm_machine_reset(machine));
+    qm_run_result before = qm_machine_run_until(machine, 20);
+    assert(before.state == QM_RUN_WAITING && before.cycles == 20);
+
+    /* Full-size authored bytes must still fail the real manifest. */
+    assert(qm_machine_load_ffight(machine, members, QM_FFIGHT_COUNT) == QM_FFIGHT_DIGEST);
+    assert(qm_machine_cartridge(machine) == cart);
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
+        free(buffers[i]);
+    test_mapping(qm_machine_cartridge(machine));
+    qm_run_result after = qm_machine_run_until(machine, 21);
+    assert(after.state == QM_RUN_WAITING && after.cycles == 21);
+    qm_machine_destroy(machine);
+    return EXIT_SUCCESS;
+}

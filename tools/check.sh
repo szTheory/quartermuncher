@@ -20,7 +20,34 @@ set -- "$@" -I"$source_root/include"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/src/qm_libretro.c"
 "$compiler" "$@" -I"$source_root/tests" -fsyntax-only "$source_root/tools/write-preview-fixture.c"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/tests/test_installed_core.c"
-"$compiler" "$@" -c "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c"
+"$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_ffight.c"
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_ffight.c" -o test-ffight
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-ffight.c" -o verify-ffight
+expect_refusal()
+{
+    expected=$1
+    shift
+    if ./verify-ffight "$@" > ffight-diagnostic 2>&1; then
+        return 1
+    fi
+    test "$(cat ffight-diagnostic)" = "$expected"
+}
+
+expect_refusal 'Missing member ff_42.11h.' "$work/ff_36.11f"
+expect_refusal 'Duplicate member ff_36.11f.' "$work/ff_36.11f" "$work/other/ff_36.11f"
+expect_refusal 'Unexpected runtime member.' "$work/unexpected"
+: > ff_36.11f
+expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
+    "$work/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
+    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
+mkdir linked
+dd if=/dev/zero of=authored-member bs=131072 count=1 2>/dev/null
+ln -s "$work/authored-member" linked/ff_36.11f
+expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
+    "$work/linked/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
+    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
+./test-ffight
+
 "$compiler" "$@" -I"$source_root/src" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1.c" -o test-phase1
 "$compiler" "$@" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
 ./test-phase1
@@ -29,8 +56,9 @@ set -- "$@" -I"$source_root/include"
 ./test-interactive
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
-    "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
-        "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c"
+    "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
+        "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c"
 fi
 
 if [ -n "$preview_output" ]; then
