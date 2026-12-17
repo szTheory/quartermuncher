@@ -1,10 +1,18 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "libretro.h"
+#include "qm_ffight.h"
 #include "qm_machine.h"
 
+#include <inttypes.h>
 #include <string.h>
 
-enum { BUFFERED_PCM_FRAMES = 806 };
+enum {
+    BUFFERED_PCM_FRAMES = 806,
+    FRAME_CYCLES = 167680,
+    PROGRESS_CYCLE = 285056000, /* Frame 1700. */
+    PALETTE_RETURN_CYCLE = 1232310,
+    PALETTE_RETURN_PC = 0x05e878
+};
 
 static retro_environment_t environment;
 static retro_video_refresh_t video;
@@ -18,6 +26,9 @@ static uint32_t blank_frame[QM_VIDEO_WIDTH * QM_VIDEO_HEIGHT];
 static unsigned controller[2] = {RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD};
 static bool first_frame;
 static bool stopped;
+static bool retail;
+static bool progress_logged;
+static uint64_t retail_cycles;
 
 void retro_set_environment(retro_environment_t callback)
 {
@@ -50,6 +61,9 @@ void retro_unload_game(void)
     machine = NULL;
     first_frame = false;
     stopped = false;
+    retail = false;
+    progress_logged = false;
+    retail_cycles = 0;
 }
 
 void retro_deinit(void)
@@ -66,8 +80,8 @@ void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
         .library_name = "QuarterMuncher",
-        .library_version = "0.1.0-preview.1",
-        .valid_extensions = "qmd",
+        .library_version = "0.1.0-preview.2",
+        .valid_extensions = "qmd|qmff",
         .need_fullpath = false,
         .block_extract = true
     };
@@ -78,7 +92,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
     *info = (struct retro_system_av_info){
         .geometry = {QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT,
                      4.0f / 3.0f},
-        .timing = {10000000.0 / 167680.0, QM_AUDIO_RATE}
+        .timing = {10000000.0 / (double)FRAME_CYCLES, QM_AUDIO_RATE}
     };
 }
 
@@ -110,29 +124,33 @@ static void install_input_descriptors(void)
 
 bool retro_load_game(const struct retro_game_info *game)
 {
-    if (!game || !game->data || game->size < 5 ||
-        ((const uint8_t *)game->data)[4] != 2) {
+    bool ffight = game && game->data && game->size >= 4 &&
+                  memcmp(game->data, qm_ffight_bundle_header, 4) == 0;
+    bool diagnostic = game && game->data && game->size >= 5 &&
+                      ((const uint8_t *)game->data)[4] == 2;
+    qm_machine *candidate = ffight || diagnostic ? qm_machine_create() : NULL;
+    bool loaded = candidate && (ffight
+        ? qm_machine_load_ffight_bundle(candidate, game->data, game->size) == QM_FFIGHT_OK
+        : qm_machine_load(candidate, game->data, game->size) == QM_LOAD_OK);
+    if (!loaded || !qm_machine_reset(candidate)) {
+        qm_machine_destroy(candidate);
         if (logger)
-            logger(RETRO_LOG_ERROR, "QuarterMuncher refused diagnostic content\n");
+            logger(RETRO_LOG_ERROR, "QuarterMuncher refused content\n");
         return false;
     }
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
     if (!environment || !environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
+        qm_machine_destroy(candidate);
         if (logger)
             logger(RETRO_LOG_ERROR, "QuarterMuncher needs XRGB8888 video\n");
         return false;
     }
-    qm_machine *candidate = qm_machine_create();
-    if (!candidate || qm_machine_load(candidate, game->data, game->size) != QM_LOAD_OK ||
-        !qm_machine_reset(candidate)) {
-        qm_machine_destroy(candidate);
-        if (logger)
-            logger(RETRO_LOG_ERROR, "QuarterMuncher refused diagnostic content\n");
-        return false;
-    }
     retro_unload_game();
     machine = candidate;
+    retail = ffight;
     install_input_descriptors();
+    if (logger && retail)
+        logger(RETRO_LOG_INFO, "QuarterMuncher admitted Final Fight (World, set 1) for startup diagnostics\n");
     return true;
 }
 
@@ -149,6 +167,8 @@ void retro_reset(void)
     if (machine) {
         stopped = !qm_machine_reset(machine);
         first_frame = false;
+        progress_logged = false;
+        retail_cycles = 0;
     }
 }
 
@@ -198,18 +218,49 @@ static void send_audio(const qm_frame *frame)
     }
 }
 
+static void log_guest_stop(qm_fault fault)
+{
+    if (logger)
+        logger(RETRO_LOG_ERROR,
+               "QuarterMuncher guest stopped at cycle %" PRIu64
+               " (code %u, PC %06" PRIx32 ", address %06" PRIx32 ", opcode %04x)\n",
+               fault.cycle, (unsigned)fault.kind, fault.pc, fault.address, (unsigned)fault.opcode);
+}
+
+/* One frame period of the retail guest, with the one-shot progress lines. */
+static bool run_retail_frame(uint32_t buttons, qm_frame *frame)
+{
+    if (retail_cycles < PALETTE_RETURN_CYCLE &&
+        retail_cycles + FRAME_CYCLES >= PALETTE_RETURN_CYCLE) {
+        qm_run_result result = qm_machine_run_until(machine, PALETTE_RETURN_CYCLE);
+        if (result.state == QM_RUN_RUNNING && result.cycles == PALETTE_RETURN_CYCLE &&
+            qm_machine_cpu_state(machine).pc == PALETTE_RETURN_PC && logger)
+            logger(RETRO_LOG_INFO,
+                   "QuarterMuncher observed retail palette RAM self-test return at cycle %" PRIu64
+                   " (PC %06x)\n", result.cycles, (unsigned)PALETTE_RETURN_PC);
+    }
+    if (!qm_machine_run_frame(machine, buttons, frame))
+        return false;
+    retail_cycles = frame->cycles;
+    if (retail_cycles >= PROGRESS_CYCLE && !progress_logged) {
+        if (logger)
+            logger(RETRO_LOG_INFO,
+                   "QuarterMuncher retail guest still running at cycle %" PRIu64
+                   " (PC %06" PRIx32 ")\n", retail_cycles, qm_machine_cpu_state(machine).pc);
+        progress_logged = true;
+    }
+    return true;
+}
+
 void retro_run(void)
 {
     qm_frame frame;
     size_t pitch = QM_VIDEO_WIDTH * sizeof(uint32_t);
     uint32_t buttons = machine ? sample_input() : 0;
-    if (!machine || stopped || !qm_machine_run_frame(machine, buttons, &frame)) {
-        if (logger && machine && !stopped) {
-            qm_run_result result = qm_machine_run_until(machine, 0);
-            logger(RETRO_LOG_ERROR, "QuarterMuncher guest stopped at cycle %llu (code %u, PC %06x, address %06x)\n",
-                   (unsigned long long)result.cycles, (unsigned)result.fault.kind,
-                   (unsigned)result.fault.pc, (unsigned)result.fault.address);
-        }
+    if (!machine || stopped || !(retail ? run_retail_frame(buttons, &frame)
+                                        : qm_machine_run_frame(machine, buttons, &frame))) {
+        if (machine && !stopped)
+            log_guest_stop(qm_machine_run_until(machine, 0).fault);
         stopped = true;
         if (video)
             video(blank_frame, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
@@ -217,6 +268,8 @@ void retro_run(void)
     }
     if (video)
         video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
+    if (retail)
+        return; /* The retail board has no emulated sound. */
     send_audio(&frame);
     if (logger && !first_frame)
         logger(RETRO_LOG_INFO, "QuarterMuncher completed guest frame at cycle %llu\n",

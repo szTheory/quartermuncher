@@ -89,7 +89,10 @@ bool qm_machine_reset(qm_machine *machine);
  * this call returned. Deadlines already reached do not advance the guest. */
 qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline);
 bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t *word);
-/* Sample logical active-high cabinet inputs at the start of this frame. */
+/* Advance an authored diagnostic or retail startup cartridge to the next
+ * multiple of the frame period (167680 cycles), sampling logical active-high
+ * cabinet inputs at the start. Retail pixels are drawn at vblank entry, on that
+ * boundary, and carry no PCM. Returns false once the guest has faulted. */
 bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame);
 
 #endif

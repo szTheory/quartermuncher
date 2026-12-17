@@ -50,19 +50,21 @@ static void boot_witness(void)
 static void lane_oracle(void)
 {
     uint8_t bytes[FIXTURE_BYTES];
-    qm_cartridge mapped;
+    qm_cartridge *mapped = malloc(sizeof(*mapped));
+    assert(mapped);
     fixture_build(bytes, false, false);
-    assert(qm_media_decode(&mapped, bytes, sizeof(bytes)) == QM_LOAD_OK);
+    assert(qm_media_decode(mapped, bytes, sizeof(bytes)) == QM_LOAD_OK);
     static const uint8_t vectors[] = {0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00};
     static const uint8_t handler_start[] = {0x33, 0xfc, 0xa5, 0x5a};
     static const uint8_t first_graphics[] = {0x80, 0x81, 0x88, 0x89, 0x90, 0x91, 0x98, 0x99};
     static const uint8_t last_graphics[] = {0x86, 0x87, 0x8e, 0x8f, 0x96, 0x97, 0x9e, 0x9f};
-    assert(memcmp(mapped.program, vectors, sizeof(vectors)) == 0);
-    assert(mapped.program[1022] == 0x12 && mapped.program[1023] == 0x34);
-    assert(memcmp(mapped.program + 1024, handler_start, sizeof(handler_start)) == 0);
-    assert(mapped.program[2046] == 0x56 && mapped.program[2047] == 0x78);
-    assert(memcmp(mapped.graphics, first_graphics, sizeof(first_graphics)) == 0);
-    assert(memcmp(mapped.graphics + 24, last_graphics, sizeof(last_graphics)) == 0);
+    assert(memcmp(mapped->program, vectors, sizeof(vectors)) == 0);
+    assert(mapped->program[1022] == 0x12 && mapped->program[1023] == 0x34);
+    assert(memcmp(mapped->program + 1024, handler_start, sizeof(handler_start)) == 0);
+    assert(mapped->program[2046] == 0x56 && mapped->program[2047] == 0x78);
+    assert(memcmp(mapped->graphics, first_graphics, sizeof(first_graphics)) == 0);
+    assert(memcmp(mapped->graphics + 24, last_graphics, sizeof(last_graphics)) == 0);
+    free(mapped);
 }
 
 static void rejected_cartridge(void)

@@ -1,0 +1,252 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+set -eu
+
+usage()
+{
+    printf '%s\n' 'usage: tools/retail-witness.sh --authored' \
+        '       tools/retail-witness.sh BUNDLE REFDIR NAME FRAMES MIN_DISTINCT' \
+        '       tools/retail-witness.sh --state BUNDLE REFFILE' \
+        '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
+        '       tools/retail-witness.sh --state-selftest BUNDLE' \
+        '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' \
+        '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
+    exit 2
+}
+
+case "${1:-}" in
+    --authored) [ "$#" -eq 1 ] || usage ;;
+    --state) [ "$#" -eq 3 ] || usage ;;
+    --trace) [ "$#" -eq 4 ] || usage ;;
+    --state-selftest) [ "$#" -eq 2 ] || usage ;;
+    --witness-negatives) [ "$#" -eq 3 ] || usage ;;
+    --frontend)
+        [ "$#" -eq 4 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 4 ] || [ "$3" -gt 1789 ]; then
+            printf '%s\n' 'frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --* | '') usage ;;
+    *) [ "$#" -eq 5 ] || usage ;;
+esac
+
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-witness.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+compiler=${CC:-cc}
+
+compile()
+{
+    "$compiler" -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror -O2 \
+        -I"$root/include" -I"$root/src" -I"$root/vendor/libretro" "$@"
+}
+
+build_harness()
+{
+    compile -fPIC -shared "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" \
+        "$root/src/qm_video.c" "$root/src/qm_sound.c" "$root/src/qm_ffight.c" \
+        "$root/src/qm_libretro.c" -o "$work/core.so"
+    compile "$root/tools/qm-witness.c" -ldl -o "$work/qm-witness"
+}
+
+build_checkpoint()
+{
+    compile "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
+        "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/tools/qm-checkpoint.c" \
+        -o "$work/qm-checkpoint"
+}
+
+checkpoint()
+{
+    timeout 120s "$work/qm-checkpoint" "$@"
+}
+
+# witness CONTENT MODE...: every harness process has the same host limit.
+witness()
+{
+    content=$1
+    shift
+    timeout 120s "$work/qm-witness" "$work/core.so" "$content" "$@"
+}
+
+# expect STATUS LINE CONTENT MODE...: print LINE only for the expected status.
+expect()
+{
+    expected=$1
+    line=$2
+    shift 2
+    status=0
+    witness "$@" > "$work/control.log" 2>&1 || status=$?
+    if [ "$status" -ne "$expected" ]; then
+        cat "$work/control.log" >&2
+        printf 'control "%s" exited %s\n' "$line" "$status" >&2
+        exit 1
+    fi
+    printf '%s\n' "$line"
+}
+
+# refused LINE CONTENT MODE...: the match must run to the end and find no equal
+# frame. A guest stop or a harness refusal does not count.
+refused()
+{
+    reason=$1
+    shift
+    expect 1 "$reason" "$@" > "$work/refused.txt"
+    if ! grep -q '^witness not matched ' "$work/control.log" ||
+        grep -q 'guest stopped' "$work/control.log"; then
+        cat "$work/control.log" >&2
+        printf 'control "%s" failed for another reason\n' "$reason" >&2
+        exit 1
+    fi
+    cat "$work/refused.txt"
+}
+
+# perturb FILE: change the blue value of the first pixel of a BGRA frame.
+perturb()
+{
+    byte=$(od -An -tu1 -N1 "$1" | tr -d ' ')
+    printf '%b' "\\0$(printf '%o' $((byte ^ 1)))" |
+        dd of="$1" bs=1 count=1 conv=notrunc 2>/dev/null
+}
+
+# frontend BUNDLE FRAMES OUTDIR: one real RetroArch launch of the current core.
+# The raw log holds host paths, so it stays in the temporary directory.
+frontend()
+{
+    bundle=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
+    mkdir -p -- "$3"
+    rm -f -- "$3/frontend.png" "$3/frontend.txt"
+    mkdir -p "$work/core" "$work/config" "$work/home"
+    compile -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
+        "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
+        "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
+        -o "$work/core/quartermuncher_libretro.so"
+    cp "$root/packaging/quartermuncher_libretro.info" "$work/core/"
+    version=$(retroarch --version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)
+    retroarch --help > "$work/help.txt" 2>&1 || true
+    for flag in '--max-frames=' '--max-frames-ss' '--max-frames-ss-path'; do
+        if ! grep -qF -- "$flag" "$work/help.txt"; then
+            printf '%s\n' 'screenshot flags missing' >&2
+            exit 1
+        fi
+    done
+    {
+        printf 'libretro_directory = "%s"\n' "$work/core"
+        printf 'libretro_info_path = "%s"\n' "$work/core"
+        printf 'savefile_directory = "%s"\n' "$work/config"
+        printf 'savestate_directory = "%s"\n' "$work/config"
+        printf 'system_directory = "%s"\n' "$work/config"
+        printf 'screenshot_directory = "%s"\n' "$work/config"
+        printf '%s\n' 'video_driver = "gl"' 'video_gpu_screenshot = "false"' \
+            'audio_enable = "false"' 'video_vsync = "false"' \
+            'config_save_on_exit = "false"' 'history_list_enable = "false"'
+    } > "$work/config/retroarch.cfg"
+    # RetroArch 1.18 probes GameMode over D-Bus and aborts without a session
+    # bus, so give it a private one where the tool exists.
+    session=
+    if command -v dbus-run-session > /dev/null 2>&1; then
+        session='dbus-run-session --'
+    fi
+    start=$(date +%s)
+    status=0
+    # shellcheck disable=SC2086 # session is empty or two fixed words.
+    HOME=$work/home timeout 120s xvfb-run -a $session retroarch \
+        --config "$work/config/retroarch.cfg" \
+        -L "$work/core/quartermuncher_libretro.so" "$bundle" --max-frames="$2" \
+        --max-frames-ss --max-frames-ss-path="$work/frontend.png" --verbose \
+        > "$work/retroarch.log" 2>&1 || status=$?
+    seconds=$(($(date +%s) - start))
+    admitted='QuarterMuncher admitted Final Fight (World, set 1) for startup diagnostics'
+    if [ "$status" -ne 0 ] || ! grep -qF "$admitted" "$work/retroarch.log"; then
+        grep -o 'QuarterMuncher .*' "$work/retroarch.log" >&2 || true
+        printf 'frontend launch failed: status %s after %s host seconds\n' "$status" "$seconds" >&2
+        exit 1
+    fi
+    # PNG width and height are big-endian words at offsets 16 and 20.
+    size=
+    if [ -f "$work/frontend.png" ]; then
+        size=$(od -An -tu1 -j16 -N8 "$work/frontend.png" | awk '{
+            printf "%dx%d", $1 * 16777216 + $2 * 65536 + $3 * 256 + $4,
+                   $5 * 16777216 + $6 * 65536 + $7 * 256 + $8 }')
+    fi
+    if [ "$size" != 384x224 ]; then
+        printf 'frontend screenshot refused: size %s\n' "${size:-absent}" >&2
+        exit 1
+    fi
+    cp "$work/frontend.png" "$3/frontend.png"
+    {
+        printf 'RetroArch version: %s\n' "$version"
+        printf '%s\n' 'screenshot flags present' "screenshot size $size" "$admitted"
+        printf 'host seconds: %s\n' "$seconds"
+        grep -o 'QuarterMuncher guest stopped .*' "$work/retroarch.log" || true
+        printf '%s\n' 'frontend observation passed'
+    } > "$3/frontend.txt"
+    cat "$3/frontend.txt"
+}
+
+case $1 in
+--frontend) ;;
+--state | --trace | --state-selftest) build_checkpoint ;;
+*) build_harness ;;
+esac
+
+case $1 in
+--frontend)
+    frontend "$2" "$3" "$4"
+    ;;
+--state)
+    checkpoint --compare "$2" "$3"
+    ;;
+--trace)
+    checkpoint --trace-frame "$2" "$3" > "$4"
+    ;;
+--state-selftest)
+    checkpoint --emit "$2" > "$work/self.txt"
+    checkpoint --compare "$2" "$work/self.txt" > "$work/same.log"
+    for field in pixels gfx cpsa cpsb work; do
+        grep -qx "first differing frame $field: none" "$work/same.log"
+    done
+    awk '$2 == 10 { sub(/gfx=[0-9a-f]+/, "gfx=0000000000000000") } 1' \
+        "$work/self.txt" > "$work/altered.txt"
+    checkpoint --compare "$2" "$work/altered.txt" > "$work/altered.log"
+    grep -Eq '^first differing frame gfx: 10( |$)' "$work/altered.log"
+    printf '%s\n' 'state selftest passed'
+    ;;
+--authored)
+    compile -I"$root/tests" "$root/tools/write-preview-fixture.c" -o "$work/write-fixture"
+    content=$work/diagnostic.qmd
+    ref=$work/reference.bgra
+    "$work/write-fixture" "$content"
+    witness "$content" --capture 5 "$ref"
+    expect 0 'authored positive matched' "$content" --match "$ref" 5 5 8 0
+
+    cp "$ref" "$work/perturbed.bgra"
+    perturb "$work/perturbed.bgra"
+    expect 1 'perturbed reference refused' "$content" --match "$work/perturbed.bgra" 5 5 8 0
+    expect 2 'frame cap refused' "$content" --match "$ref" 5 5 1790 0
+    expect 2 'window refused' "$content" --match "$ref" 5 9 8 0
+    dd if="$ref" of="$work/short.bgra" bs=1024 count=1 2>/dev/null
+    expect 2 'short reference refused' "$content" --match "$work/short.bgra" 5 5 8 0
+    dd if=/dev/zero of="$work/blank.bgra" bs=1024 count=336 2>/dev/null
+    expect 2 'single-colour reference refused' "$content" --match "$work/blank.bgra" 5 5 8 0
+    ;;
+--witness-negatives)
+    cp "$3/witness.bgra" "$work/witness.bgra"
+    cp "$3/witness.bgra" "$work/perturbed.bgra"
+    perturb "$work/perturbed.bgra"
+    read -r first last < "$3/witness.window"
+    refused 'perturbed witness refused' "$2" --match "$work/perturbed.bgra" \
+        "$first" "$last" 1789 1
+    read -r first last < "$3/c1-warning.window"
+    refused 'wrong window refused' "$2" --match "$work/witness.bgra" "$first" "$last" 1789 1
+    ;;
+*)
+    read -r first last < "$2/$3.window"
+    status=0
+    witness "$1" --match "$2/$3.bgra" "$first" "$last" "$4" "$5" || status=$?
+    exit "$status"
+    ;;
+esac

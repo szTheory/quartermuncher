@@ -20,17 +20,86 @@ set -- "$@" -I"$source_root/include"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/src/qm_libretro.c"
 "$compiler" "$@" -I"$source_root/tests" -fsyntax-only "$source_root/tools/write-preview-fixture.c"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/tests/test_installed_core.c"
-"$compiler" "$@" -c "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c"
-"$compiler" "$@" -I"$source_root/src" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1.c" -o test-phase1
-"$compiler" "$@" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
+"$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_ffight.c"
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_ffight.c" -o test-ffight
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-ffight.c" -o verify-ffight
+"$compiler" "$@" -I"$source_root/src" qm_video.o "$source_root/tests/test_video.c" -o test-video
+./test-video
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_cpu.c" -o test-cpu
+./test-cpu
+# Mutation control: without the marked line, test-cpu must fail. Warnings are
+# not errors here, so a value the line leaves unused cannot stand in for it.
+for mutant in stack-swap zero-flag; do
+    test "$(grep -c "mutate: $mutant" "$source_root/src/qm_cpu.c")" -eq 1
+    sed "/mutate: $mutant/d" "$source_root/src/qm_cpu.c" > mutant.c
+    "$compiler" "$@" -Wno-error -I"$source_root/src" mutant.c qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_cpu.c" -o test-mutant > mutant.log 2>&1 ||
+        { cat mutant.log; printf 'mutant %s did not compile\n' "$mutant" >&2; exit 1; }
+    if (./test-mutant) > mutant.log 2>&1; then
+        printf 'mutant %s survived\n' "$mutant" >&2
+        exit 1
+    fi
+    printf 'mutant %s caught\n' "$mutant"
+done
+expect_refusal()
+{
+    expected=$1
+    shift
+    if ./verify-ffight "$@" > ffight-diagnostic 2>&1; then
+        return 1
+    fi
+    test "$(cat ffight-diagnostic)" = "$expected"
+}
+
+expect_refusal 'Missing member ff_42.11h.' "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --prepare "$work/private.qmff" "$work/ff_36.11f"
+test ! -e "$work/private.qmff"
+expect_refusal 'Missing member ff_42.11h.' --startup "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --checkpoint "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --object-clear "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --palette-clear "$work/ff_36.11f"
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate bad
+expect_refusal 'Missing member ff_42.11h.' --palette-populate \
+    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --cps-b-self-test
+expect_refusal 'Missing member ff_42.11h.' --cps-b-self-test \
+    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-self-test
+expect_refusal 'Missing member ff_42.11h.' --palette-self-test \
+    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
+expect_refusal 'Duplicate member ff_36.11f.' "$work/ff_36.11f" "$work/other/ff_36.11f"
+expect_refusal 'Unexpected runtime member.' "$work/unexpected"
+: > ff_36.11f
+expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
+    "$work/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
+    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
+mkdir linked
+dd if=/dev/zero of=authored-member bs=131072 count=1 2>/dev/null
+ln -s "$work/authored-member" linked/ff_36.11f
+expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
+    "$work/linked/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
+    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
+./test-ffight
+
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1.c" -o test-phase1
+"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
 ./test-phase1
 ./test-consumer
-"$compiler" "$@" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase2.c" -o test-interactive
+"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase2.c" -o test-interactive
 ./test-interactive
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
+status=0
+./qm-checkpoint > checkpoint-diagnostic 2>&1 || status=$?
+test "$status" -eq 2
+grep -q '^usage:' checkpoint-diagnostic
+printf '%s\n' 'checkpoint usage refused'
+"$source_root/tools/retail-witness.sh" --authored
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
-    "$compiler" "$@" --analyze -Xanalyzer -analyzer-werror \
-        "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c"
+    "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
+        "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c" \
+        "$source_root/tests/test_cpu.c"
 fi
 
 if [ -n "$preview_output" ]; then

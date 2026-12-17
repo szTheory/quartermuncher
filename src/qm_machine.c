@@ -2,6 +2,7 @@
 #include "qm_internal.h"
 #include "qm_video.h"
 
+#include <assert.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,46 +20,25 @@ enum {
     CYCLES_PER_FRAME = CYCLES_PER_LINE * LINES_PER_FRAME,
     FIRST_VBLANK = CYCLES_PER_LINE * FIRST_VBLANK_LINE,
     IRQ_LEVEL = 2,
-    IRQ_VECTOR_ADDRESS = (24 + IRQ_LEVEL) * 4,
-    SR_SUPERVISOR = 0x2000,
-    SR_TRACE = 0x8000,
-    SR_IRQ_MASK = 0x0700,
-    SR_NEGATIVE = 0x0008,
-    SR_ZERO = 0x0004,
-    SR_NZVC = 0x000f
+    SR_IRQ_MASK = 0x0700
 };
-
-typedef enum {
-    STEP_NONE,
-    STEP_STOP,
-    STEP_MOVE_IMMEDIATE_WORD,
-    STEP_MOVE_WORD_D0,
-    STEP_AND_WORD_D0,
-    STEP_TEST_WORD,
-    STEP_BRANCH,
-    STEP_RTE,
-    STEP_IRQ
-} step_kind;
 
 struct qm_machine {
     qm_cartridge *cart;
     qm_video video;
     qm_sound sound;
     uint8_t ram[WORK_RAM_BYTES];
-    uint32_t pc;
-    uint32_t sp;
+    qm_cpu cpu;
     uint32_t buttons;
-    uint16_t d0_word;
-    uint16_t sr;
-    uint16_t opcode;
     uint64_t cycles;
     uint64_t next_vblank;
     unsigned step_cycles_left;
-    step_kind step;
     qm_fault fault;
+    qm_cps_b_read cps_b_read;
+    qm_graphics_observer graphics_observer;
+    void *graphics_context;
     bool loaded;
     bool reset;
-    bool stopped;
     bool pending_irq;
     bool vblank_scheduled;
 };
@@ -81,7 +61,24 @@ static void write_be16(uint8_t *bytes, uint16_t word)
 
 static void stop(qm_machine *machine, qm_fault_kind fault, uint32_t address)
 {
-    machine->fault = (qm_fault){fault, machine->cycles, machine->pc, address, machine->opcode};
+    machine->fault = (qm_fault){fault, machine->cycles, machine->cpu.pc, address,
+                                machine->cpu.opcode};
+}
+
+static void take_cpu_fault(qm_machine *machine)
+{
+    if (machine->cpu.fault.kind != QM_FAULT_NONE)
+        stop(machine, machine->cpu.fault.kind, machine->cpu.fault.address);
+}
+
+static qm_bus_fault bus_ok(void)
+{
+    return (qm_bus_fault){QM_FAULT_NONE, 0};
+}
+
+static qm_bus_fault bus_fault(qm_fault_kind kind, uint32_t address)
+{
+    return (qm_bus_fault){kind, address};
 }
 
 static uint8_t *work_ram(qm_machine *machine, uint32_t address, uint32_t count)
@@ -92,37 +89,23 @@ static uint8_t *work_ram(qm_machine *machine, uint32_t address, uint32_t count)
     return machine->ram + (address - WORK_RAM_BASE);
 }
 
-static const uint8_t *read_bus(qm_machine *machine, uint32_t address, uint32_t count)
+/* A retail board profile, as opposed to the authored diagnostic. */
+static bool retail_board(const qm_machine *machine)
 {
-    address &= ADDRESS_MASK;
-    if ((address & 1u) != 0u) {
-        stop(machine, QM_FAULT_ALIGNMENT, address);
-        return NULL;
-    }
-    if (address < QM_PROGRAM_BYTES && count <= QM_PROGRAM_BYTES - address)
-        return machine->cart->program + address;
-    const uint8_t *mapped = work_ram(machine, address, count);
-    if (!mapped)
-        stop(machine, QM_FAULT_BUS, address);
-    return mapped;
+    return machine->cart->cps_startup && !machine->cart->interactive;
 }
 
-static bool valid_code_address(qm_machine *machine, uint32_t address, qm_fault_kind kind)
-{
-    if ((address & 1u) != 0u) {
-        stop(machine, QM_FAULT_ALIGNMENT, address & ADDRESS_MASK);
-        return false;
-    }
-    if ((address & ADDRESS_MASK) >= QM_PROGRAM_BYTES) {
-        stop(machine, kind, address & ADDRESS_MASK);
-        return false;
-    }
-    return true;
-}
+static qm_bus_fault bus_read(void *context, qm_bus_access access, uint32_t address,
+                             unsigned size, uint32_t *value);
+static qm_bus_fault bus_write(void *context, qm_bus_access access, uint32_t address,
+                              unsigned size, uint32_t value);
 
 qm_machine *qm_machine_create(void)
 {
-    return calloc(1, sizeof(qm_machine));
+    qm_machine *machine = calloc(1, sizeof(qm_machine));
+    if (machine)
+        machine->cpu.bus = (qm_cpu_bus){.context = machine, .read = bus_read, .write = bus_write};
+    return machine;
 }
 
 void qm_machine_destroy(qm_machine *machine)
@@ -130,6 +113,27 @@ void qm_machine_destroy(qm_machine *machine)
     if (machine)
         free(machine->cart);
     free(machine);
+}
+
+void qm_machine_install_cart(qm_machine *machine, qm_cartridge *cart)
+{
+    free(machine->cart);
+    machine->cart = cart;
+    machine->loaded = true;
+    machine->reset = false;
+    machine->cycles = 0;
+    machine->fault = (qm_fault){0};
+    machine->cps_b_read = (qm_cps_b_read){0};
+}
+
+const qm_cartridge *qm_machine_cartridge(const qm_machine *machine)
+{
+    return machine->cart;
+}
+
+const qm_video *qm_machine_video(const qm_machine *machine)
+{
+    return &machine->video;
 }
 
 qm_load_result qm_machine_load(qm_machine *machine, const void *data, size_t length)
@@ -147,12 +151,7 @@ qm_load_result qm_machine_load(qm_machine *machine, const void *data, size_t len
         free(cart);
         return result;
     }
-    free(machine->cart);
-    machine->cart = cart;
-    machine->loaded = true;
-    machine->reset = false;
-    machine->cycles = 0;
-    machine->fault = (qm_fault){0};
+    qm_machine_install_cart(machine, cart);
     return QM_LOAD_OK;
 }
 
@@ -162,39 +161,26 @@ bool qm_machine_reset(qm_machine *machine)
         return false;
     machine->reset = true;
     machine->cycles = 0;
-    machine->pc = 0;
-    machine->sp = 0;
-    machine->opcode = 0;
-    machine->d0_word = 0;
     machine->buttons = 0;
-    machine->sr = 0x2700;
     machine->fault = (qm_fault){0};
+    machine->cps_b_read = (qm_cps_b_read){0};
     machine->pending_irq = false;
-    machine->stopped = false;
-    machine->next_vblank = FIRST_VBLANK;
+    /* The pinned reference raises retail IRQ2 at whole frame periods. The
+     * authored diagnostic keeps its vblank at line 240 of each period. */
+    machine->next_vblank = retail_board(machine) ? CYCLES_PER_FRAME : FIRST_VBLANK;
     machine->vblank_scheduled = true;
-    machine->step = STEP_NONE;
     machine->step_cycles_left = 0;
     memset(machine->ram, 0, sizeof(machine->ram));
-    if (machine->cart->interactive) {
+    if (machine->cart->interactive || machine->cart->cps_startup)
         memset(&machine->video, 0, sizeof(machine->video));
+    machine->video.authored_object = machine->cart->interactive;
+    if (machine->cart->interactive)
         memset(&machine->sound, 0, sizeof(machine->sound));
-    }
 
-    const uint8_t *vectors = read_bus(machine, 0, 8);
-    if (!vectors)
-        return false;
-    uint32_t sp = read_be32(vectors);
-    uint32_t pc = read_be32(vectors + 4);
-    if ((sp & 1u) != 0u) {
-        stop(machine, QM_FAULT_ALIGNMENT, sp & ADDRESS_MASK);
-        return false;
-    }
-    if (!valid_code_address(machine, pc, QM_FAULT_VECTOR))
-        return false;
-    machine->sp = sp;
-    machine->pc = pc & ADDRESS_MASK;
-    return true;
+    machine->cpu.bus.code_limit = machine->cart->program_size;
+    bool loaded = qm_cpu_reset(&machine->cpu);
+    take_cpu_fault(machine);
+    return loaded;
 }
 
 bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t *word)
@@ -206,70 +192,83 @@ bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t 
     return true;
 }
 
-static bool supported_status(qm_machine *machine, uint16_t sr)
+qm_cpu_state qm_machine_cpu_state(const qm_machine *machine)
 {
-    if ((sr & (SR_SUPERVISOR | SR_TRACE)) == SR_SUPERVISOR)
+    qm_cpu_state state = {.pc = machine->cpu.pc, .sr = machine->cpu.sr};
+    memcpy(state.address, machine->cpu.address, sizeof(state.address));
+    memcpy(state.data, machine->cpu.data, sizeof(state.data));
+    return state;
+}
+
+qm_cpu_bus qm_machine_bus(const qm_machine *machine)
+{
+    return machine->cpu.bus;
+}
+
+qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine)
+{
+    return machine->cps_b_read;
+}
+
+void qm_machine_observe_graphics(qm_machine *machine, qm_graphics_observer observer,
+                                 void *context)
+{
+    machine->graphics_observer = observer;
+    machine->graphics_context = context;
+}
+
+static void observe_graphics(qm_machine *machine, uint32_t address, uint16_t value,
+                             uint8_t size, bool write)
+{
+    if (machine->graphics_observer && address >= QM_GFX_RAM_BASE &&
+        address < QM_GFX_RAM_BASE + QM_GFX_RAM_BYTES)
+        machine->graphics_observer(machine->graphics_context,
+                                   (qm_graphics_access){machine->cpu.pc, address, value, size, write});
+}
+
+static bool has_video(const qm_machine *machine)
+{
+    return machine->cart->interactive || machine->cart->cps_startup;
+}
+
+/* The player, system and DIP words with every control released and the
+ * default switches. Retail play is not wired to the host buttons yet. */
+static bool released_input(uint32_t address, uint16_t *value)
+{
+    switch (address) {
+    case 0x800000: /* Players */
+    case 0x800018: /* Coins and start */
+    case 0x80001a: /* DIP A */
+        *value = 0xffff;
         return true;
-    stop(machine, QM_FAULT_CPU_STATE, machine->pc);
-    return false;
-}
-
-static void enter_irq(qm_machine *machine)
-{
-    const uint8_t *vector = read_bus(machine, IRQ_VECTOR_ADDRESS, 4);
-    if (!vector)
-        return;
-    uint32_t pc = read_be32(vector);
-    if (!valid_code_address(machine, pc, QM_FAULT_VECTOR))
-        return;
-    uint32_t sp = machine->sp - 6u;
-    uint8_t *frame = work_ram(machine, sp, 6);
-    if (!frame) {
-        stop(machine, QM_FAULT_FRAME, sp & ADDRESS_MASK);
-        return;
+    case 0x80001c: /* DIP B */
+        *value = 0xf4ff;
+        return true;
+    case 0x80001e: /* DIP C */
+        *value = 0x9fff;
+        return true;
+    default:
+        return false;
     }
-    write_be16(frame, machine->sr);
-    write_be16(frame + 2, (uint16_t)(machine->pc >> 16));
-    write_be16(frame + 4, (uint16_t)machine->pc);
-    machine->sp = sp;
-    machine->pc = pc & ADDRESS_MASK;
-    machine->sr = (uint16_t)((machine->sr & (uint16_t)~SR_IRQ_MASK) | (IRQ_LEVEL << 8));
-    machine->stopped = false;
 }
 
-static void return_from_exception(qm_machine *machine)
+/* Board devices answer data accesses outside program ROM and work RAM. The
+ * address is 24-bit, word accesses are even, and size is 1 or 2. */
+static bool device_read(qm_machine *machine, uint32_t address, unsigned size, uint16_t *value)
 {
-    const uint8_t *frame = work_ram(machine, machine->sp, 6);
-    if (!frame) {
-        stop(machine, QM_FAULT_FRAME, machine->sp & ADDRESS_MASK);
-        return;
+    if (size == 2 && machine->cart->cps_b_04 && address == 0x800160u) {
+        /* CPS-B-04 exposes a fixed identification word. */
+        *value = 0x0004;
+        machine->cps_b_read = (qm_cps_b_read){
+            machine->cps_b_read.count + 1, machine->cpu.pc, address, *value
+        };
+        return true;
     }
-    uint16_t sr = read_be16(frame);
-    uint32_t pc = read_be32(frame + 2);
-    if (!supported_status(machine, sr) || !valid_code_address(machine, pc, QM_FAULT_FRAME))
-        return;
-    machine->sp += 6;
-    machine->sr = sr;
-    machine->pc = pc & ADDRESS_MASK;
-}
-
-static void word_flags(qm_machine *machine, uint16_t value)
-{
-    machine->sr &= (uint16_t)~SR_NZVC;
-    if (value == 0)
-        machine->sr |= SR_ZERO;
-    else if ((value & 0x8000u) != 0u)
-        machine->sr |= SR_NEGATIVE;
-}
-
-static bool read_data_word(qm_machine *machine, uint32_t address, uint16_t *value)
-{
-    address &= ADDRESS_MASK;
-    if (machine->cart->interactive && address == 0x800000) {
+    if (size == 2 && machine->cart->interactive && address == 0x800000) {
         *value = (uint16_t)~(machine->buttons & 0x7f7fu);
         return true;
     }
-    if (machine->cart->interactive && address == 0x800018) {
+    if (size == 2 && machine->cart->interactive && address == 0x800018) {
         unsigned system = 0xffu;
         if ((machine->buttons & QM_P1_COIN) != 0u)
             system &= ~0x01u;
@@ -284,166 +283,141 @@ static bool read_data_word(qm_machine *machine, uint32_t address, uint16_t *valu
         *value = (uint16_t)((system << 8) | 0xffu);
         return true;
     }
-    const uint8_t *bytes = read_bus(machine, address, 2);
-    if (!bytes)
+    uint16_t released;
+    if (retail_board(machine) && released_input(address, &released) &&
+        (size == 2 || (address & 1u) == 0u)) {
+        *value = size == 2 ? released : (uint16_t)(released >> 8);
+        return true;
+    }
+    uint16_t word;
+    if (has_video(machine) &&
+        qm_video_read_ram_word(&machine->video, address & ~UINT32_C(1), &word)) {
+        *value = word;
+        if (size == 1)
+            *value = (uint8_t)((address & 1u) != 0u ? word : word >> 8);
+        observe_graphics(machine, address, *value, (uint8_t)size, false);
+        return true;
+    }
+    return false;
+}
+
+static bool device_write(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
+{
+    if (size == 2 && machine->cart->interactive && address == 0x800180) {
+        qm_sound_command(&machine->sound, (uint8_t)value);
+    } else if (machine->cart->cps_startup &&
+               ((size == 1 && address >= 0x800030 && address <= 0x800037) ||
+                (size == 2 && address == 0x800030))) {
+        /* Coin outputs are cabinet bookkeeping and have no guest readback. */
+    } else if (size == 2 && retail_board(machine) && address == 0x800180) {
+        /* The sound latch is accepted and discarded: no sound is emulated. */
+    } else if (!has_video(machine) ||
+               !(size == 1 ? qm_video_write_ram_byte(&machine->video, address, (uint8_t)value)
+                           : qm_video_write(&machine->video, address, value))) {
         return false;
-    *value = read_be16(bytes);
+    }
+    observe_graphics(machine, address, value, (uint8_t)size, true);
     return true;
 }
 
-static void immediate_word_store(qm_machine *machine)
+/* One byte or word on the 24-bit bus: program ROM, work RAM, then devices. */
+static qm_bus_fault access_read(qm_machine *machine, uint32_t address, unsigned size,
+                                uint32_t *value)
 {
-    const uint8_t *operands = read_bus(machine, machine->pc + 2, 6);
-    if (!operands)
-        return;
-    uint32_t address = read_be32(operands + 2) & ADDRESS_MASK;
-    if ((address & 1u) != 0u) {
-        stop(machine, QM_FAULT_ALIGNMENT, address);
-        return;
-    }
-    uint16_t value = read_be16(operands);
-    uint8_t *dest = work_ram(machine, address, 2);
-    if (dest) {
-        write_be16(dest, value);
-    } else if (machine->cart->interactive && address == 0x800180) {
-        qm_sound_command(&machine->sound, (uint8_t)value);
-    } else if (!machine->cart->interactive || !qm_video_write(&machine->video, address, value)) {
-        stop(machine, QM_FAULT_BUS, address);
-        return;
-    }
-    word_flags(machine, value);
-    machine->pc += 8;
+    address &= ADDRESS_MASK;
+    if (size == 2 && (address & 1u) != 0u)
+        return bus_fault(QM_FAULT_ALIGNMENT, address);
+    uint32_t program_size = machine->cart->program_size;
+    const uint8_t *bytes = address < program_size && size <= program_size - address
+                         ? machine->cart->program + address
+                         : work_ram(machine, address, size);
+    uint16_t device;
+    if (bytes)
+        *value = size == 1 ? *bytes : read_be16(bytes);
+    else if (device_read(machine, address, size, &device))
+        *value = device;
+    else
+        return bus_fault(QM_FAULT_BUS, address);
+    return bus_ok();
 }
 
-static bool branch_taken(const qm_machine *machine)
+static qm_bus_fault access_write(qm_machine *machine, uint32_t address, unsigned size,
+                                 uint16_t value)
 {
-    bool zero = (machine->sr & SR_ZERO) != 0;
-    unsigned condition = (machine->opcode >> 8) & 15u;
-    return condition == 0 || (condition == 6 && !zero) || (condition == 7 && zero);
+    address &= ADDRESS_MASK;
+    if (size == 2 && (address & 1u) != 0u)
+        return bus_fault(QM_FAULT_ALIGNMENT, address);
+    uint8_t *bytes = work_ram(machine, address, size);
+    if (bytes) {
+        if (size == 1)
+            *bytes = (uint8_t)value;
+        else
+            write_be16(bytes, value);
+    } else if (!device_write(machine, address, size, value)) {
+        return bus_fault(QM_FAULT_BUS, address);
+    }
+    return bus_ok();
 }
 
-static void word_branch(qm_machine *machine)
+/* Code fetches and exception frames are even-sized ranges of plain memory:
+ * code from program ROM or work RAM, frames from work RAM only. */
+static qm_bus_fault bus_read(void *context, qm_bus_access access, uint32_t address,
+                             unsigned size, uint32_t *value)
 {
-    unsigned raw = machine->opcode & 255u;
-    unsigned size = 2;
-    int displacement;
-    if (raw == 0) {
-        const uint8_t *argument = read_bus(machine, machine->pc + 2, 2);
-        if (!argument)
-            return;
-        raw = read_be16(argument);
-        displacement = raw < 0x8000 ? (int)raw : (int)raw - 65536;
-        size = 4;
-    } else {
-        displacement = raw < 128 ? (int)raw : (int)raw - 256;
+    qm_machine *machine = context;
+    assert(machine); /* qm_machine_create binds the bus to its machine. */
+    address &= ADDRESS_MASK;
+    if (access == QM_BUS_DATA) {
+        if (size != 4)
+            return access_read(machine, address, size, value);
+        uint32_t high = 0, low = 0;
+        qm_bus_fault fault = access_read(machine, address, 2, &high);
+        if (fault.kind == QM_FAULT_NONE)
+            fault = access_read(machine, address + 2, 2, &low);
+        *value = (high << 16) | low;
+        return fault;
     }
-    if (branch_taken(machine)) {
-        uint32_t target = (machine->pc + 2 + (uint32_t)displacement) & ADDRESS_MASK;
-        if (valid_code_address(machine, target, QM_FAULT_BUS))
-            machine->pc = target;
-    } else {
-        machine->pc += size;
+    const uint8_t *bytes = NULL;
+    if (access == QM_BUS_CODE) {
+        if ((address & 1u) != 0u)
+            return bus_fault(QM_FAULT_ALIGNMENT, address);
+        uint32_t program_size = machine->cart->program_size;
+        if (address < program_size && size <= program_size - address)
+            bytes = machine->cart->program + address;
     }
+    if (!bytes)
+        bytes = work_ram(machine, address, size);
+    if (!bytes)
+        return bus_fault(access == QM_BUS_CODE ? QM_FAULT_BUS : QM_FAULT_FRAME, address);
+    *value = size == 4 ? read_be32(bytes) : read_be16(bytes);
+    return bus_ok();
 }
 
-static void finish_step(qm_machine *machine)
+static qm_bus_fault bus_write(void *context, qm_bus_access access, uint32_t address,
+                              unsigned size, uint32_t value)
 {
-    switch (machine->step) {
-    case STEP_STOP: {
-        const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
-        if (operand && supported_status(machine, read_be16(operand))) {
-            machine->sr = read_be16(operand);
-            machine->pc += 4;
-            machine->stopped = true;
+    qm_machine *machine = context;
+    assert(machine);
+    address &= ADDRESS_MASK;
+    if (access == QM_BUS_STACK) {
+        uint8_t *bytes = work_ram(machine, address, size);
+        if (!bytes)
+            return bus_fault(QM_FAULT_FRAME, address);
+        if (size == 4) {
+            write_be16(bytes, (uint16_t)(value >> 16));
+            bytes += 2;
         }
-        break;
+        write_be16(bytes, (uint16_t)value);
+        return bus_ok();
     }
-    case STEP_MOVE_IMMEDIATE_WORD:
-        immediate_word_store(machine);
-        break;
-    case STEP_MOVE_WORD_D0:
-    case STEP_TEST_WORD: {
-        const uint8_t *operand = read_bus(machine, machine->pc + 2, 4);
-        uint16_t value;
-        if (operand && read_data_word(machine, read_be32(operand), &value)) {
-            if (machine->step == STEP_MOVE_WORD_D0)
-                machine->d0_word = value;
-            word_flags(machine, value);
-            machine->pc += 6;
-        }
-        break;
-    }
-    case STEP_AND_WORD_D0: {
-        const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
-        if (operand) {
-            machine->d0_word &= read_be16(operand);
-            word_flags(machine, machine->d0_word);
-            machine->pc += 4;
-        }
-        break;
-    }
-    case STEP_BRANCH:
-        word_branch(machine);
-        break;
-    case STEP_RTE:
-        return_from_exception(machine);
-        break;
-    case STEP_IRQ:
-        enter_irq(machine);
-        break;
-    case STEP_NONE:
-        break;
-    }
-    machine->step = STEP_NONE;
-}
-
-static void decode(qm_machine *machine)
-{
-    machine->opcode = 0;
-    const uint8_t *code = read_bus(machine, machine->pc, 2);
-    if (!code)
-        return;
-    machine->opcode = read_be16(code);
-    switch (machine->opcode) {
-    case 0x4e72:
-        machine->step = STEP_STOP;
-        machine->step_cycles_left = 4;
-        break;
-    case 0x33fc:
-        machine->step = STEP_MOVE_IMMEDIATE_WORD;
-        machine->step_cycles_left = 20;
-        break;
-    case 0x3039:
-        machine->step = STEP_MOVE_WORD_D0;
-        machine->step_cycles_left = 16;
-        break;
-    case 0x4a79:
-        machine->step = STEP_TEST_WORD;
-        machine->step_cycles_left = 16;
-        break;
-    case 0x0240:
-        machine->step = STEP_AND_WORD_D0;
-        machine->step_cycles_left = 8;
-        break;
-    case 0x4e73:
-        machine->step = STEP_RTE;
-        machine->step_cycles_left = 20;
-        break;
-    default:
-        switch (machine->opcode >> 8) {
-        case 0x60:
-        case 0x66:
-        case 0x67:
-            machine->step = STEP_BRANCH;
-            machine->step_cycles_left = branch_taken(machine) ? 10 :
-                ((machine->opcode & 255u) == 0u ? 12 : 8);
-            break;
-        default:
-            stop(machine, QM_FAULT_OPCODE, machine->pc);
-            break;
-        }
-        break;
-    }
+    if (access == QM_BUS_CODE)
+        return bus_fault(QM_FAULT_BUS, address);
+    if (size != 4)
+        return access_write(machine, address, size, (uint16_t)value);
+    qm_bus_fault fault = access_write(machine, address, 2, (uint16_t)(value >> 16));
+    if (fault.kind == QM_FAULT_NONE)
+        fault = access_write(machine, address + 2, 2, (uint16_t)value);
+    return fault;
 }
 
 static void update_raster(qm_machine *machine)
@@ -453,6 +427,9 @@ static void update_raster(qm_machine *machine)
     machine->pending_irq = true;
     if (machine->cart->interactive)
         qm_video_latch(&machine->video);
+    else if (retail_board(machine))
+        /* Draw before the interrupt handler can change the registers. */
+        qm_video_render(&machine->video, machine->cart->graphics, QM_FFIGHT_GRAPHICS_BYTES);
     uint64_t elapsed = machine->cycles - machine->next_vblank;
     uint64_t until_next = CYCLES_PER_FRAME - (elapsed % CYCLES_PER_FRAME);
     machine->vblank_scheduled = UINT64_MAX - machine->cycles >= until_next;
@@ -488,30 +465,29 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
 
     while (machine->cycles < deadline && machine->fault.kind == QM_FAULT_NONE) {
         update_raster(machine);
-        if (machine->step == STEP_NONE) {
-            unsigned mask = (machine->sr & SR_IRQ_MASK) >> 8;
+        if (machine->step_cycles_left == 0) {
+            unsigned mask = ((unsigned)machine->cpu.sr & (unsigned)SR_IRQ_MASK) >> 8;
             if (machine->pending_irq && IRQ_LEVEL > mask) {
-                machine->opcode = 0;
-                machine->step = STEP_IRQ;
-                machine->step_cycles_left = 44;
+                machine->step_cycles_left = qm_cpu_exception(&machine->cpu, IRQ_LEVEL);
                 machine->pending_irq = false;
-            } else if (machine->stopped) {
-                if ((IRQ_LEVEL > mask || machine->cart->interactive) && machine->vblank_scheduled &&
-                    machine->next_vblank < deadline) {
+            } else if (machine->cpu.stopped) {
+                if ((IRQ_LEVEL > mask || machine->cart->interactive || retail_board(machine)) &&
+                    machine->vblank_scheduled && machine->next_vblank < deadline) {
                     advance_to(machine, machine->next_vblank);
                 } else {
                     advance_to(machine, deadline);
                 }
                 continue;
             } else {
-                decode(machine);
+                machine->step_cycles_left = qm_cpu_decode(&machine->cpu);
+                take_cpu_fault(machine);
                 if (machine->fault.kind != QM_FAULT_NONE)
                     break;
             }
         }
 
         uint64_t budget = deadline - machine->cycles;
-        if (machine->cart->interactive && machine->vblank_scheduled &&
+        if ((machine->cart->interactive || retail_board(machine)) && machine->vblank_scheduled &&
             machine->next_vblank - machine->cycles < budget)
             budget = machine->next_vblank - machine->cycles;
         unsigned slice = budget < machine->step_cycles_left
@@ -520,14 +496,20 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
         advance_to(machine, before + slice);
         update_raster(machine);
         machine->step_cycles_left -= (unsigned)(machine->cycles - before);
-        if (machine->step_cycles_left == 0 && machine->fault.kind == QM_FAULT_NONE)
-            finish_step(machine);
+        if (machine->step_cycles_left == 0 && machine->fault.kind == QM_FAULT_NONE) {
+            qm_cpu_finish(&machine->cpu);
+            take_cpu_fault(machine);
+        }
     }
+
+    /* A vblank on the deadline belongs to the time already run. */
+    if (machine->fault.kind == QM_FAULT_NONE)
+        update_raster(machine);
 
     qm_run_state state = QM_RUN_RUNNING;
     if (machine->fault.kind != QM_FAULT_NONE)
         state = QM_RUN_FAULT;
-    else if (machine->stopped && machine->step == STEP_NONE)
+    else if (machine->cpu.stopped && machine->step_cycles_left == 0)
         state = QM_RUN_WAITING;
     return (qm_run_result){state, machine->cycles, machine->fault};
 }
@@ -537,15 +519,19 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
     if (!frame)
         return false;
     *frame = (qm_frame){0};
-    if (!machine || !machine->reset || !machine->cart->interactive ||
+    if (!machine || !machine->reset ||
+        (!machine->cart->interactive && !machine->cart->cps_startup) ||
         UINT64_MAX - machine->cycles < CYCLES_PER_FRAME)
         return false;
     machine->buttons = buttons;
     machine->sound.pcm_count = 0;
-    qm_run_result result = qm_machine_run_until(machine, machine->cycles + CYCLES_PER_FRAME);
+    uint64_t end = machine->cycles - machine->cycles % CYCLES_PER_FRAME + CYCLES_PER_FRAME;
+    qm_run_result result = qm_machine_run_until(machine, end);
     if (result.state == QM_RUN_FAULT)
         return false;
-    qm_video_render(&machine->video, machine->cart->graphics, sizeof(machine->cart->graphics));
+    /* Retail frames were drawn at vblank. */
+    if (machine->cart->interactive)
+        qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
                         machine->sound.pcm, machine->sound.pcm_count};
     return true;

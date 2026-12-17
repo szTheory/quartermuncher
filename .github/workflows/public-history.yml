@@ -24,6 +24,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends retroarch xvfb xauth libgl1-mesa-dri
+      - name: Run canonical source gate under sanitizers
+        env:
+          QM_CHECK_SANITIZE: "1"
+        run: tools/check.sh
       - name: Run canonical source gate
         env:
           QM_CHECK_PREVIEW_DIR: ${{ github.event_name == 'workflow_dispatch' && 'dist' || '' }}
