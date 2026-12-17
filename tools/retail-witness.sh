@@ -5,12 +5,18 @@ set -eu
 usage()
 {
     printf '%s\n' 'usage: tools/retail-witness.sh --authored' \
-        '       tools/retail-witness.sh BUNDLE REFDIR NAME FRAMES MIN_DISTINCT' >&2
+        '       tools/retail-witness.sh BUNDLE REFDIR NAME FRAMES MIN_DISTINCT' \
+        '       tools/retail-witness.sh --state BUNDLE REFFILE' \
+        '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
+        '       tools/retail-witness.sh --state-selftest BUNDLE' >&2
     exit 2
 }
 
 case "${1:-}" in
     --authored) [ "$#" -eq 1 ] || usage ;;
+    --state) [ "$#" -eq 3 ] || usage ;;
+    --trace) [ "$#" -eq 4 ] || usage ;;
+    --state-selftest) [ "$#" -eq 2 ] || usage ;;
     --* | '') usage ;;
     *) [ "$#" -eq 5 ] || usage ;;
 esac
@@ -33,6 +39,18 @@ build_harness()
         "$root/src/qm_video.c" "$root/src/qm_sound.c" "$root/src/qm_ffight.c" \
         "$root/src/qm_libretro.c" -o "$work/core.so"
     compile "$root/tools/qm-witness.c" -ldl -o "$work/qm-witness"
+}
+
+build_checkpoint()
+{
+    compile "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
+        "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/tools/qm-checkpoint.c" \
+        -o "$work/qm-checkpoint"
+}
+
+checkpoint()
+{
+    timeout 120s "$work/qm-checkpoint" "$@"
 }
 
 # witness CONTENT MODE...: every harness process has the same host limit.
@@ -59,8 +77,30 @@ expect()
     printf '%s\n' "$line"
 }
 
-build_harness
 case $1 in
+--state | --trace | --state-selftest) build_checkpoint ;;
+*) build_harness ;;
+esac
+
+case $1 in
+--state)
+    checkpoint --compare "$2" "$3"
+    ;;
+--trace)
+    checkpoint --trace-frame "$2" "$3" > "$4"
+    ;;
+--state-selftest)
+    checkpoint --emit "$2" > "$work/self.txt"
+    checkpoint --compare "$2" "$work/self.txt" > "$work/same.log"
+    for field in pixels gfx cpsa cpsb work; do
+        grep -qx "first differing frame $field: none" "$work/same.log"
+    done
+    awk '$2 == 10 { sub(/gfx=[0-9a-f]+/, "gfx=0000000000000000") } 1' \
+        "$work/self.txt" > "$work/altered.txt"
+    checkpoint --compare "$2" "$work/altered.txt" > "$work/altered.log"
+    grep -Eq '^first differing frame gfx: 10( |$)' "$work/altered.log"
+    printf '%s\n' 'state selftest passed'
+    ;;
 --authored)
     compile -I"$root/tests" "$root/tools/write-preview-fixture.c" -o "$work/write-fixture"
     content=$work/diagnostic.qmd

@@ -70,12 +70,18 @@ expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
 ./test-consumer
 "$compiler" "$@" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase2.c" -o test-interactive
 ./test-interactive
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
+status=0
+./qm-checkpoint > checkpoint-diagnostic 2>&1 || status=$?
+test "$status" -eq 2
+grep -q '^usage:' checkpoint-diagnostic
+printf '%s\n' 'checkpoint usage refused'
 "$source_root/tools/retail-witness.sh" --authored
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
         "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
-        "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c"
+        "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c"
 fi
 
 if [ -n "$preview_output" ]; then
