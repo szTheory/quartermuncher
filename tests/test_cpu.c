@@ -1023,7 +1023,7 @@ static void test_eori_neg(void)
         {{0x0a10, 0x000f}, 2, 1, 0, 0, 0x3c, 0x33, 0, 16},              /* EORI.B (A0) */
         {{0x0a58, 0x8000}, 2, 2, 0, 2, 0x0001, 0x8001, FLAG_N, 16},     /* EORI.W (A0)+ */
         {{0x0a60, 0x0001}, 2, 2, 2, 0, 0x0001, 0x0000, FLAG_Z, 18},     /* EORI.W -(A0) */
-        {{0x0a90, 0xffff, 0x0000}, 3, 4, 0, 0, 0x00010001, 0xffff0001,
+        {{0x0a90, 0xffff, 0x0000}, 3, 4, 0, 0, 0x00010001, 0xfffe0001,
          FLAG_N, 28},                                                   /* EORI.L (A0) */
         {{0x0a68, 0x00ff, 0x0004}, 3, 2, -4, -4, 0x00f0, 0x000f, 0, 20}, /* EORI.W d16 */
         {{0x4410}, 1, 1, 0, 0, 0x01, 0xff, FLAG_X | FLAG_N | FLAG_C, 12}, /* NEG.B (A0) */
@@ -1037,7 +1037,11 @@ static void test_eori_neg(void)
         cpu.address[0] = DATA_AT + (uint32_t)forms[i].operand;
         poke(DATA_AT, forms[i].size, forms[i].before);
         assert(run(&cpu, forms[i].words, forms[i].count) == forms[i].cycles);
-        assert(peek(DATA_AT, forms[i].size) == forms[i].after);
+        if (peek(DATA_AT, forms[i].size) != forms[i].after) {
+            fprintf(stderr, "form %04x: %08x\n", (unsigned)forms[i].words[0],
+                    (unsigned)peek(DATA_AT, forms[i].size));
+            abort();
+        }
         assert(cpu.sr == (0x2700 | forms[i].expected));
         assert(cpu.address[0] == DATA_AT + (uint32_t)forms[i].step);
     }
