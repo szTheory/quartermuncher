@@ -239,6 +239,7 @@ bool qm_machine_reset(qm_machine *machine)
     memset(machine->ram, 0, sizeof(machine->ram));
     if (machine->cart->interactive || machine->cart->cps_startup)
         memset(&machine->video, 0, sizeof(machine->video));
+    machine->video.authored_object = machine->cart->interactive;
     if (machine->cart->interactive)
         memset(&machine->sound, 0, sizeof(machine->sound));
 
