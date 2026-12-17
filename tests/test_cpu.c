@@ -732,6 +732,16 @@ static void test_shifts_bits(void)
         {{0x0300}, 1, 2, 33, FLAG_X | FLAG_C | FLAG_Z, 2, FLAG_X | FLAG_C, 6},
         {{0x0800, 0x001f}, 2, 0x80000000, 0, FLAG_Z, 0x80000000, 0, 10},
         {{0x0800, 0x0000}, 2, 2, 0, FLAG_N, 2, FLAG_N | FLAG_Z, 10},
+        /* BSET on a data register, numbered as for BCLR. It costs two cycles
+         * less than BCLR. */
+        {{0x03c0}, 1, 0, 33, FLAG_X | FLAG_C, 2, FLAG_X | FLAG_C | FLAG_Z, 6},
+        {{0x03c0}, 1, 0x80000000, 31, FLAG_N | FLAG_V | FLAG_Z, 0x80000000,
+         FLAG_N | FLAG_V, 8},
+        {{0x03c0}, 1, 0, 16, 0, 0x00010000, FLAG_Z, 8},
+        {{0x03c0}, 1, 0, 15, 0, 0x00008000, FLAG_Z, 6},
+        {{0x08c0, 0x000f}, 2, 0, 0, 0, 0x00008000, FLAG_Z, 10},
+        {{0x08c0, 0x0030}, 2, 0, 0, 0, 0x00010000, FLAG_Z, 12},
+        {{0x08c0, 0x0000}, 2, 2, 0, FLAG_X | FLAG_Z, 3, FLAG_X | FLAG_Z, 10},
         /* SWAP and EXT. */
         {{0x4840}, 1, 0x00018000, 0, FLAG_X | FLAG_C, 0x80000001, FLAG_X | FLAG_N, 4},
         {{0x4880}, 1, 0x12340080, 0, FLAG_V, 0x1234ff80, FLAG_N, 4},
@@ -858,8 +868,9 @@ static void test_devices(void)
     qm_machine_destroy(machine);
 }
 
-/* BCLR in memory clears one bit of a byte, numbered modulo 8. */
-static void test_bclr(void)
+/* BCLR and BSET in memory change one bit of a byte, numbered modulo 8. BSET
+ * is the same encoding 0x40 higher, at the same cost. */
+static void test_bit_writes(void)
 {
     enum { SHORT_AT = 0x7000 }; /* Reachable by (xxx).W without sign extension. */
     static const struct {
@@ -884,21 +895,26 @@ static void test_bclr(void)
         {{0x08b9, 9, 0x0000, DATA_AT}, 4, 0, 0, 24}
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
-        /* A set bit, then a clear one. */
-        for (unsigned set = 0; set < 2; ++set) {
+        /* A set bit, then a clear one, for BCLR and then BSET. */
+        for (unsigned pass = 0; pass < 4; ++pass) {
+            unsigned set = pass & 1u;
+            uint16_t words[4];
+            memcpy(words, cases[i].words, sizeof(words));
+            words[0] = (uint16_t)(words[0] + (pass & 2u ? 0x40u : 0u));
+            uint8_t after = pass & 2u ? 0xff : 0xfd;
             qm_cpu cpu = fresh();
             cpu.sr = 0x2700 | FLAG_X | FLAG_N | FLAG_V | FLAG_C;
             cpu.data[1] = 9;
             cpu.address[0] = DATA_AT + (uint32_t)cases[i].operand;
             uint32_t at = (cases[i].words[0] & 0x3fu) == 0x38u ? SHORT_AT : DATA_AT;
             poke(at, 1, set ? 0xff : 0xfd);
-            unsigned cycles = run(&cpu, cases[i].words, cases[i].count);
+            unsigned cycles = run(&cpu, words, cases[i].count);
             unsigned expected = FLAG_X | FLAG_N | FLAG_V | FLAG_C | (set ? 0 : FLAG_Z);
-            if (cycles != cases[i].cycles || peek(at, 1) != 0xfd ||
+            if (cycles != cases[i].cycles || peek(at, 1) != after ||
                 cpu.sr != (0x2700 | expected) || cpu.pc != CODE_AT + 2u * cases[i].count ||
                 cpu.address[0] != DATA_AT + (uint32_t)cases[i].after) {
-                fprintf(stderr, "bclr %04x: cycles=%u SR=%04x\n",
-                        (unsigned)cases[i].words[0], cycles, (unsigned)cpu.sr);
+                fprintf(stderr, "bit write %04x: cycles=%u SR=%04x\n",
+                        (unsigned)words[0], cycles, (unsigned)cpu.sr);
                 abort();
             }
         }
@@ -912,6 +928,8 @@ static void test_bclr(void)
     poke(DATA_AT, 1, 0x01);
     assert(RUN(cpu, 0x08a7, 0x0000) == 18);       /* BCLR #0,-(A7) */
     assert(cpu.address[7] == DATA_AT && peek(DATA_AT, 1) == 0);
+    assert(RUN(cpu, 0x08df, 0x0007) == 16);       /* BSET #7,(A7)+ */
+    assert(cpu.address[7] == DATA_AT + 2 && peek(DATA_AT, 1) == 0x80);
 }
 
 /* Decimal results are asserted for valid digits only; N and V are undefined. */
@@ -969,6 +987,113 @@ static void test_sbcd(void)
     assert(cpu.address[2] == DATA_AT);
 }
 
+/* EORI and NEG at each size, on a data register and in memory. */
+static void test_eori_neg(void)
+{
+    static const register_case cases[] = {
+        /* EORI keeps X and clears V and C. */
+        {{0x0a00, 0x00ff}, 2, 0x1234560f, 0, FLAG_X | FLAG_V | FLAG_C, 0x123456f0,
+         FLAG_X | FLAG_N, 8},
+        {{0x0a40, 0xffff}, 2, 0x1234ffff, 0, 0, 0x12340000, FLAG_Z, 8},
+        {{0x0a80, 0x8000, 0x0001}, 3, 1, 0, FLAG_C, 0x80000000, FLAG_N, 16},
+        /* NEG of zero, one and the most negative value. X follows C. */
+        {{0x4400}, 1, 0x12345600, 0, FLAG_X | FLAG_C, 0x12345600, FLAG_Z, 4},
+        {{0x4400}, 1, 0x12345601, 0, 0, 0x123456ff, FLAG_X | FLAG_N | FLAG_C, 4},
+        {{0x4400}, 1, 0x12345680, 0, 0, 0x12345680,
+         FLAG_X | FLAG_N | FLAG_V | FLAG_C, 4},
+        {{0x4440}, 1, 0x12340000, 0, FLAG_X, 0x12340000, FLAG_Z, 4},
+        {{0x4440}, 1, 0x12340001, 0, 0, 0x1234ffff, FLAG_X | FLAG_N | FLAG_C, 4},
+        {{0x4440}, 1, 0x12348000, 0, 0, 0x12348000,
+         FLAG_X | FLAG_N | FLAG_V | FLAG_C, 4},
+        {{0x4480}, 1, 0, 0, FLAG_N, 0, FLAG_Z, 6},
+        {{0x4480}, 1, 1, 0, 0, 0xffffffff, FLAG_X | FLAG_N | FLAG_C, 6},
+        {{0x4480}, 1, 0x80000000, 0, 0, 0x80000000,
+         FLAG_X | FLAG_N | FLAG_V | FLAG_C, 6}
+    };
+    expect_registers(cases, sizeof(cases) / sizeof(cases[0]));
+
+    static const struct {
+        uint16_t words[3];
+        uint8_t count, size;
+        int8_t operand, step; /* A0 relative to the value, before and after. */
+        uint32_t before, after;
+        uint16_t expected;
+        unsigned cycles;
+    } forms[] = {
+        {{0x0a10, 0x000f}, 2, 1, 0, 0, 0x3c, 0x33, 0, 16},              /* EORI.B (A0) */
+        {{0x0a58, 0x8000}, 2, 2, 0, 2, 0x0001, 0x8001, FLAG_N, 16},     /* EORI.W (A0)+ */
+        {{0x0a60, 0x0001}, 2, 2, 2, 0, 0x0001, 0x0000, FLAG_Z, 18},     /* EORI.W -(A0) */
+        {{0x0a90, 0xffff, 0x0000}, 3, 4, 0, 0, 0x00010001, 0xffff0001,
+         FLAG_N, 28},                                                   /* EORI.L (A0) */
+        {{0x0a68, 0x00ff, 0x0004}, 3, 2, -4, -4, 0x00f0, 0x000f, 0, 20}, /* EORI.W d16 */
+        {{0x4410}, 1, 1, 0, 0, 0x01, 0xff, FLAG_X | FLAG_N | FLAG_C, 12}, /* NEG.B (A0) */
+        {{0x4460}, 1, 2, 2, 0, 0xffff, 0x0001, FLAG_X | FLAG_C, 14},    /* NEG.W -(A0) */
+        {{0x4468, 0x0004}, 2, 2, -4, -4, 0, 0, FLAG_Z, 16},             /* NEG.W d16 */
+        {{0x4490}, 1, 4, 0, 0, 0x00000002, 0xfffffffe,
+         FLAG_X | FLAG_N | FLAG_C, 20}                                  /* NEG.L (A0) */
+    };
+    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); ++i) {
+        qm_cpu cpu = fresh();
+        cpu.address[0] = DATA_AT + (uint32_t)forms[i].operand;
+        poke(DATA_AT, forms[i].size, forms[i].before);
+        assert(run(&cpu, forms[i].words, forms[i].count) == forms[i].cycles);
+        assert(peek(DATA_AT, forms[i].size) == forms[i].after);
+        assert(cpu.sr == (0x2700 | forms[i].expected));
+        assert(cpu.address[0] == DATA_AT + (uint32_t)forms[i].step);
+    }
+}
+
+/* EXG swaps two whole registers and leaves every flag. */
+static void test_exg(void)
+{
+    qm_cpu cpu = fresh();
+    cpu.sr = 0x2700 | FLAG_X | FLAG_N | FLAG_Z | FLAG_V | FLAG_C;
+    uint16_t sr = cpu.sr;
+    cpu.data[0] = 0x80000001;
+    cpu.data[1] = 0x12345678;
+    assert(RUN(cpu, 0xc141) == 6);              /* EXG D0,D1 */
+    assert(cpu.data[0] == 0x12345678 && cpu.data[1] == 0x80000001);
+    cpu.address[2] = 0xcafe0002;
+    cpu.address[3] = 3;
+    assert(RUN(cpu, 0xc54b) == 6);              /* EXG A2,A3 */
+    assert(cpu.address[2] == 3 && cpu.address[3] == 0xcafe0002);
+    cpu.data[4] = 4;
+    cpu.address[5] = 0xffff0005;
+    assert(RUN(cpu, 0xc98d) == 6);              /* EXG D4,A5 */
+    assert(cpu.data[4] == 0xffff0005 && cpu.address[5] == 4);
+    assert(RUN(cpu, 0xc188) == 6);              /* EXG D0,A0 */
+    assert(cpu.address[0] == 0x12345678 && cpu.data[0] == 0);
+    assert(cpu.sr == sr && cpu.pc == CODE_AT + 8);
+}
+
+/* A destination that reads but cannot be written changes no flag and no
+ * memory. Program ROM on the machine's own bus is such a place. */
+static void test_failed_store(void)
+{
+    static const uint16_t cases[][2] = {
+        {0x03d0, 0},      /* BSET D1,(A0) */
+        {0x08d0, 0},      /* BSET #0,(A0) */
+        {0x0a50, 0xffff}, /* EORI.W #,(A0) */
+        {0x4450, 0}       /* NEG.W (A0) */
+    };
+    qm_machine *machine = start(idle, sizeof(idle), false);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        qm_cpu cpu = {0};
+        cpu.bus = qm_machine_bus(machine);
+        cpu.pc = 0xff4000;
+        cpu.sr = 0x2700 | FLAG_X | FLAG_Z | FLAG_C;
+        cpu.address[0] = ROM_PATTERN;
+        put(cpu.bus, cpu.pc, 2, cases[i][0]);
+        put(cpu.bus, cpu.pc + 2, 2, cases[i][1]);
+        assert(qm_cpu_decode(&cpu) != 0);
+        qm_cpu_finish(&cpu);
+        assert(cpu.fault.kind == QM_FAULT_BUS && cpu.pc == 0xff4000);
+        assert(cpu.sr == (0x2700 | FLAG_X | FLAG_Z | FLAG_C));
+        assert(get(cpu.bus, ROM_PATTERN, 2) == 0x1122);
+    }
+    qm_machine_destroy(machine);
+}
+
 static void test_unimplemented_faults(void)
 {
     static const uint16_t opcodes[] = {
@@ -976,17 +1101,22 @@ static void test_unimplemented_faults(void)
         0xc101, 0xc109,                         /* ABCD */
         0x8140, 0x8180,                         /* PACK, UNPK */
         0x4800,                                 /* NBCD */
-        0xd141, 0x9141, 0xb348, 0xc141,         /* ADDX, SUBX, CMPM, EXG */
+        0xd141, 0x9141, 0xb348, 0xc180,         /* ADDX, SUBX, CMPM, AND to Dn */
         0xe340, 0xe0d0,                         /* ASL, ASR memory */
         0xe7c0, 0xe7c8, 0xe7fa, 0xe7fc,         /* ROL memory, illegal modes */
-        0x0340, 0x03c0, 0x0840, 0x08c0,         /* BCHG, BSET */
+        0x0340, 0x0840,                         /* BCHG */
+        0x03fa, 0x03fb, 0x03fc,                 /* BSET, illegal modes */
+        0x08c8, 0x08fa, 0x08fb, 0x08fc,
         0x03ba, 0x03bb, 0x03bc,                 /* BCLR, illegal modes */
         0x0888, 0x08ba, 0x08bb, 0x08bc,
-        0x0108, 0x0a40, 0x4440, 0x4040,         /* MOVEP, EORI, NEG, NEGX */
+        0x0108, 0x01c8, 0x4040,                 /* MOVEP, NEGX */
+        0x0a08, 0x0a48, 0x0a7a, 0x0abc,         /* EORI, illegal modes */
+        0x0a3c, 0x0a7c, 0x0ac0,                 /* EORI to CCR and SR, size 3 */
+        0x4408, 0x4448, 0x447a, 0x447c,         /* NEG, illegal modes */
         0x4e50, 0x4e58, 0x4ac0, 0x4180,         /* LINK, UNLK, TAS, CHK */
         0x4e76, 0x4e77, 0x4afc, 0x007c, 0x027c, /* TRAPV, RTR, ILLEGAL, to SR */
         0xa000, 0xf000,
-        0x5008, 0x8048, 0xc188, 0x4858, 0x0c3a
+        0x5008, 0x8048, 0x4858, 0x0c3a
     };
     qm_cpu cpu = fresh();
     cpu.data[1] = 1;
@@ -1057,7 +1187,10 @@ int main(void)
     test_bus_refusals();
     test_alu_flags();
     test_shifts_bits();
-    test_bclr();
+    test_bit_writes();
+    test_eori_neg();
+    test_exg();
+    test_failed_store();
     test_sbcd();
     test_devices();
     test_unimplemented_faults();
