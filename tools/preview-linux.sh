@@ -25,7 +25,6 @@ set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
 "$compiler" "$@" -O2 -Iinclude -Itests tools/write-preview-fixture.c -o "$work/write-fixture"
 "$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"
 "$compiler" "$@" -O2 -Ivendor/libretro tests/test_installed_core.c -ldl -o "$work/test-installed"
-"$compiler" "$@" -O2 -Ivendor/libretro tools/qm-witness.c -ldl -o "$work/qm-witness"
 cp packaging/quartermuncher_libretro.info "$stage/"
 cp docs/preview-install.md "$stage/INSTALL.md"
 cp LICENSE THIRD-PARTY-NOTICES.md vendor/libretro/libretro.h "$stage/"
@@ -89,18 +88,6 @@ if "$work/test-installed" "$core" "$fixture" 0.0.0 > "$work/mismatch.log" 2>&1 |
 fi
 printf '%s\n' 'version mismatch refused'
 
-reference="$work/reference.bgra"
-"$work/qm-witness" "$core" "$fixture" --capture 5 "$reference"
-"$work/qm-witness" "$core" "$fixture" --match "$reference" 5 5 8 0
-cp "$reference" "$work/perturbed.bgra"
-byte=$(od -An -tu1 -N1 "$reference" | tr -d ' ')
-printf '%b' "\\0$(printf '%o' $((byte ^ 1)))" |
-    dd of="$work/perturbed.bgra" bs=1 count=1 conv=notrunc 2>/dev/null
-status=0
-"$work/qm-witness" "$core" "$fixture" --match "$work/perturbed.bgra" 5 5 8 0 || status=$?
-test "$status" -eq 1
-printf '%s\n' 'perturbed reference refused'
-
 {
     printf 'libretro_directory = "%s"\n' "$installed"
     printf 'libretro_info_path = "%s"\n' "$installed"
@@ -129,6 +116,9 @@ for trial in 1 2; do
     fi
     printf 'RetroArch installed launch %s exited cleanly\n' "$trial"
 done
+
+# The same checks a tester can run later on this exact archive.
+"$root/tools/qualify-preview.sh" --authored "$work/$archive"
 
 cat "$installed/BUILD.txt"
 cat "$work/$archive.sha256"
