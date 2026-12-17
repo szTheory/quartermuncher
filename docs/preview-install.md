@@ -74,41 +74,53 @@ the warning notice from about 2 seconds and the story introduction from about
 12 seconds. Its first complete page appears at about 16 seconds. The title
 screen was not observed within the tested window.
 
-The controls were observed in RetroArch 1.18.0 with its default keyboard
-bindings, using synthetic key events in an emulated Linux container. No
-physical keyboard or gamepad was used. Right Shift (RetroPad Select, coin)
-and then Enter (Start) reached character selection, the Right arrow moved the
-highlight and Z (RetroPad B, button 1) confirmed the fighter. With the coin
-alone, selection was not reached. A scripted harness that drives the core
-through the libretro interface also found that selection is not reached
-without a coin or without Start. One highlight move and one fighter were
-tried.
+A scripted harness that drives the core through the libretro interface
+checked coin, Start, fighter selection, then movement and attack in the first
+section against reference pixels at declared checkpoints, with no guest stop
+within 30 emulated seconds. Releasing the attack press lost the attack
+checkpoint, and releasing the walk lost the walked one. One fighter and one
+highlight move were tried.
 
-About one second after the confirm, the guest stops and the screen goes
-blank. Character selection left alone times out into the same stop.
+The keys are RetroArch's default keyboard bindings: Right Shift (RetroPad
+Select, coin), Enter (Start), the arrows, and Z (RetroPad B, button 1). In
+RetroArch 1.18.0 in an emulated Linux container, synthetic key events sent a
+coin, Start, a direction and button 1, then held Right and pressed button 1
+again. Leaving out the coin or Start gave a different screen, and no guest
+stop was logged. Key timing there is not frame exact, so that run does not
+show that the direction or button 1 took effect. With the Phase 21 build, a
+direction and button 1 were observed to move the highlight and confirm the
+fighter. No physical keyboard or gamepad was used.
 
-The core runs until you quit. Behavior is untested past 30 emulated seconds.
-A guest fault stops the guest and is reported in the RetroArch log.
+The checked route counts time from loading: coin at about 12.5 seconds,
+Start at 13.7, Right once at 15 and confirm with Z at 16.7. The first section
+appears at about 24 seconds. Hold Right from 25 to 26.7 seconds and press Z at
+about 27.5 seconds. Stop there.
+
+The core runs until you quit. Play past 30 emulated seconds is unmeasured
+and may stop the guest. A guest fault stops the guest, the screen goes blank
+and the fault is reported in the RetroArch log.
 
 ## What is not qualified
 
 - Final Fight has no game sound. No sound hardware is emulated for it. The
   core delivers silent samples so that the frontend can pace itself. Pacing
   was measured in an emulated Linux container, not on a desktop.
-- Play past character selection is unqualified.
+- Play past 30 emulated seconds is unmeasured.
 - Save states are unsupported.
 - ES-DE integration, physical Steam Deck play and other operating systems
   are unqualified.
 - Sprites are drawn. They have been compared with reference pixels from the
-  game only at the declared checkpoints up to character selection. Sprite
-  priority, block sprites and vertical flip have tests with authored data
-  only.
+  game only at the eight declared checkpoints: four up to the fighter
+  confirm, one in the introduction and three in the first section.
+- Sprite priority has tests with authored data only, and no case on the
+  checked route shows it. Block sprites and vertical flip also have authored
+  tests.
 - Rowscroll, flip screen and stars are not drawn.
 - Scroll3 is drawn and has authored tests. It has not been compared
   separately with reference pixels from the game.
-- MULU, MULS, DIVU, DIVS, ABCD and NBCD are unimplemented and stop the
-  guest. STOP works only in its supervisor form. Arithmetic shifts, EORI,
-  NEG, LINK and other forms not seen in the tested window also stop it.
+- MULU, MULS, DIVU, DIVS, NBCD and LINK are unimplemented and stop the
+  guest. STOP works only in its supervisor form. Other forms not seen in the
+  tested window also stop it.
 
 ## Known differences from the reference
 
@@ -117,7 +129,13 @@ counts below were measured before sprite drawing was added and have not been
 measured again. In a native build compared with pinned MAME over 1789 frames,
 pixels differed on 350 frames, graphics RAM on 53 and work RAM on 1077. 68
 frames showed a picture that no reference frame showed, and 65 reference
-frames showed a picture the core never showed. The causes are not known.
+frames showed a picture the core never showed.
+
+The frame difference is since explained: pinned MAME's picture at frame N is
+drawn from the state at the previous vblank through the palette at frame N. A
+private probe imitating this matched reference pictures on frames 2 to 1789 of
+the play route. Work RAM differences remain untraced, as do early graphics RAM
+differences. Neither changes a pixel on this route.
 
 ## How the package is tested
 

@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* A stand-in core for the witness's retail audio controls. The content is
- * "QMFF" and then the name of one audio behaviour: "silent" meets the retail
- * rule, and each other name breaks exactly one part of it. */
+/* A stand-in core for the witness's controls. The content is "QMFF" and then
+ * the name of one behaviour: "silent" meets the retail audio rule, "stop" also
+ * meets it and reports a guest stop during its fourth call, "resize" also meets
+ * it and sends one frame of the wrong size during its fourth call, and each
+ * other name breaks exactly one part of the rule. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -16,6 +18,7 @@ static uint32_t pixels[WIDTH * HEIGHT];
 static int16_t pcm[2 * MOST];
 static char mode[16];
 static uint64_t calls;
+static retro_log_printf_t logger;
 
 /* Frames of silence due after this many calls. */
 static uint64_t due(uint64_t count)
@@ -23,7 +26,11 @@ static uint64_t due(uint64_t count)
     return count * 167680 * 48000 / 10000000;
 }
 
-void retro_set_environment(retro_environment_t callback) { (void)callback; }
+void retro_set_environment(retro_environment_t callback)
+{
+    struct retro_log_callback log = {0};
+    logger = callback(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) ? log.log : 0;
+}
 void retro_set_video_refresh(retro_video_refresh_t callback) { video = callback; }
 void retro_set_audio_sample(retro_audio_sample_t callback) { sample = callback; }
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t callback) { batch = callback; }
@@ -47,8 +54,11 @@ bool retro_load_game(const struct retro_game_info *game)
 void retro_run(void)
 {
     ++calls;
+    if (calls == 4 && logger && strcmp(mode, "stop") == 0)
+        logger(RETRO_LOG_ERROR, "stand-in guest stopped\n");
     size_t frames = (size_t)(due(calls) - due(calls - 1));
-    video(pixels, WIDTH, HEIGHT, WIDTH * sizeof(uint32_t));
+    unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;
+    video(pixels, width, HEIGHT, WIDTH * sizeof(uint32_t));
     pcm[0] = strcmp(mode, "loud") == 0;
     if (strcmp(mode, "drift") == 0) {
         batch(pcm, 804); /* A legal length whose sum falls behind. */

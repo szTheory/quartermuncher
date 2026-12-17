@@ -127,23 +127,32 @@ fault. The core draws the frames the guest renders: self-test screens, the
 warning notice and then the story introduction. For this set it delivers
 silent PCM and no game sound.
 
-In RetroArch 1.18.0 with default keyboard bindings, synthetic key events for
-a coin, Start, a direction and button 1 reached and confirmed character
-selection in an emulated Linux container. A scripted harness that drives the
-core through the libretro interface checks the same route against reference
-pixels. The guest stops about one second after the confirm, and character
-selection left alone times out into the same stop. To repeat a harness
-checkpoint, pass the play route to the witness with the private reference
-described below:
+A scripted harness that drives the core through the libretro interface checks
+the play route against reference pixels: coin, Start, fighter selection, then
+movement and attack in the first section, with no guest stop within 30
+emulated seconds. To judge every declared checkpoint in one bounded process,
+pass the route, the prepared file and the private reference described below:
 
 ```sh
-tools/retail-witness.sh --route tools/ffight-play.route \
-    "$private_dir/ffight.qmff" "$play_reference_dir" k2-select 1001 1
+tools/retail-witness.sh --sweep tools/ffight-play.route \
+    "$private_dir/ffight.qmff" "$play_reference_dir"
 ```
 
+It prints one line per checkpoint and a matched and declared count, and fails
+on a guest stop, on an unusable reference and on a route with no checkpoint.
+The checkpoints include `k3d-intro` (reference frame 1449, window 1440-1458),
+a frame of the introduction after the confirm with sprites on it, and `k4-section`,
+`k5-walked` and `k6-attack` in the first section.
+
+In an emulated Linux container, RetroArch 1.18.0 with default keyboard
+bindings was sent the route keys as synthetic events. Leaving out the coin or
+Start gave a different screen, and no guest stop was logged. With the Phase 21
+build, a direction and button 1 were observed to move and confirm the
+highlight.
+
 The installed core runs until you quit. Test runs are bounded at 30 emulated
-seconds and 120 host seconds per process, and behavior is
-untested past 30 emulated seconds. See the
+seconds and 120 host seconds per process, and play past 30
+emulated seconds is unmeasured. See the
 [install guide](preview-install.md) for the features that are not drawn or
 not implemented.
 
@@ -182,7 +191,7 @@ MIN_DISTINCT` and its `--witness-negatives` form read that directory, and so
 does `tools/qualify-preview.sh` as its reference directory.
 
 `ffight-play.route` presses coin, Start and controls, and writes checkpoints
-k1 to k6 and k3c-confirm. It also writes `inputs.txt`, and it fails without checkpoint files
+k1 to k6, k3c-confirm and k3d-intro. It also writes `inputs.txt`, and it fails without checkpoint files
 when the guest never reads a press.
 
 A run is bounded at 1789 frames (30 emulated seconds) and 120 host seconds

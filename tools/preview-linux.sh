@@ -47,9 +47,10 @@ fi
     printf '%s\n' \
         'Scope: authored diagnostic on Linux x86-64 RetroArch' \
         'Scope: Final Fight (World, set 1) attract witness with locally prepared owner media' \
-        'Behavior is untested past 30 emulated seconds' \
-        'Scope: Final Fight retail sprites compared with the reference only at declared checkpoints up to character selection' \
-        'Unqualified: game sound, play past character selection, tile priority, rowscroll, flip screen, stars' \
+        'Play past 30 emulated seconds is unmeasured and may stop' \
+        'Scope: Final Fight retail sprites compared with the reference only at the declared checkpoints' \
+        'Scope: Final Fight selection, then movement and attack in the first section, checked by a libretro harness at the declared checkpoints; silent' \
+        'Unqualified: game sound, play past 30 emulated seconds, tile priority, rowscroll, flip screen, stars' \
         'Unqualified: ES-DE dispatch and physical Deck play' \
         'No scroll layer is deferred; scroll3 is not compared separately with retail reference pixels'
 } > "$stage/BUILD.txt"

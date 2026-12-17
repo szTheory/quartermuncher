@@ -6,6 +6,7 @@ usage()
 {
     printf '%s\n' 'usage: tools/retail-witness.sh --authored' \
         '       tools/retail-witness.sh [--route FILE] BUNDLE REFDIR NAME FRAMES MIN_DISTINCT' \
+        '       tools/retail-witness.sh --sweep ROUTE BUNDLE REFDIR' \
         '       tools/retail-witness.sh --state BUNDLE REFFILE' \
         '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
         '       tools/retail-witness.sh --state-selftest BUNDLE' \
@@ -24,6 +25,7 @@ fi
 
 case "${1:-}" in
     --authored) [ "$#" -eq 1 ] || usage ;;
+    --sweep) [ "$#" -eq 4 ] && [ -n "$2" ] || usage ;;
     --state) [ "$#" -eq 3 ] || usage ;;
     --trace) [ "$#" -eq 4 ] || usage ;;
     --state-selftest) [ "$#" -eq 2 ] || usage ;;
@@ -46,9 +48,17 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 compiler=${CC:-cc}
 
+# The sanitizer form of the gate builds the authored controls' programs, and
+# every core they load, with the sanitizers tools/check.sh uses.
+sanitize=
+if [ "$1" = --authored ] && [ "${QM_CHECK_SANITIZE:-0}" = 1 ]; then
+    sanitize='-g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'
+fi
+
 compile()
 {
-    "$compiler" -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror -O2 \
+    # shellcheck disable=SC2086 # sanitize is empty or four fixed flags.
+    "$compiler" -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror -O2 $sanitize \
         -I"$root/include" -I"$root/src" -I"$root/vendor/libretro" "$@"
 }
 
@@ -105,6 +115,96 @@ expect()
         exit 1
     fi
     printf '%s\n' "$line"
+}
+
+# swept STATUS PATTERN LINE CONTENT ROUTE REFDIR: one sweep control. It prints
+# LINE only for the expected status and a whole output line equal to PATTERN.
+swept()
+{
+    pattern=$2
+    expected=$1
+    line=$3
+    shift 3
+    expect "$expected" "$line" "$1" --route "$2" --sweep "$3" > "$work/swept.txt"
+    if ! grep -qx "$pattern" "$work/control.log"; then
+        cat "$work/control.log" >&2
+        printf 'control "%s" lacks its line\n' "$line" >&2
+        exit 1
+    fi
+    cat "$work/swept.txt"
+}
+
+# The checkpoint sweep's controls, on the diagnostic content at CONTENT. Each
+# refusal differs from an accepted case by one fault.
+sweep_controls()
+{
+    content=$1
+    refs=$work/sweep
+    both='checkpoints matched=2 declared=2'
+    bad='Refused: bad route file.'
+    length='Refused: reference has the wrong length.'
+    mkdir -p "$refs/sub" "$work/sweep-perturbed" "$work/sweep-missing" \
+        "$work/sweep-short" "$work/sweep-blank"
+    printf '%s\n' 'press coin 1 1' 'mark a 5 5 5' 'mark b 8 8 8' > "$work/two.route"
+    witness "$content" --route "$work/two.route" --capture 5 "$refs/a.bgra" > /dev/null
+    witness "$content" --route "$work/two.route" --capture 8 "$refs/b.bgra" > /dev/null
+    swept 0 "$both" 'sweep all marks matched' "$content" "$work/two.route" "$refs"
+
+    cp "$refs/a.bgra" "$refs/b.bgra" "$work/sweep-perturbed/"
+    perturb "$work/sweep-perturbed/b.bgra"
+    swept 1 'checkpoints matched=1 declared=2' 'sweep perturbed reference counted' \
+        "$content" "$work/two.route" "$work/sweep-perturbed"
+
+    printf '  press coin 1 1\n  mark a 5 5 5\n\tmark b 8 8 8\n' > "$work/indented.route"
+    swept 0 "$both" 'sweep indented mark accepted' "$content" "$work/indented.route" "$refs"
+
+    long=abcdefghijklmnopqrstuvwxyz01234
+    : > "$work/sixteen.route"
+    for name in n01 n02 n03 n04 n05 n06 n07 n08 n09 n10 n11 n12 n13 n14 n15 "$long"; do
+        cp "$refs/a.bgra" "$refs/$name.bgra"
+        printf 'mark %s 5 5 5\n' "$name" >> "$work/sixteen.route"
+    done
+    swept 0 'checkpoints matched=16 declared=16' 'sweep sixteen marks matched' \
+        "$content" "$work/sixteen.route" "$refs"
+
+    printf '%s\n' 'press coin 1 1' > "$work/unmarked.route"
+    swept 2 'Refused: the route has no mark.' 'sweep no mark refused' \
+        "$content" "$work/unmarked.route" "$refs"
+
+    cp "$refs/a.bgra" "$work/sweep-missing/"
+    swept 2 "$length" 'sweep missing reference refused' \
+        "$content" "$work/two.route" "$work/sweep-missing"
+    cp "$refs/a.bgra" "$work/sweep-short/"
+    dd if="$refs/b.bgra" of="$work/sweep-short/b.bgra" bs=1024 count=1 2>/dev/null
+    swept 2 "$length" 'sweep short reference refused' \
+        "$content" "$work/two.route" "$work/sweep-short"
+    cp "$refs/a.bgra" "$work/sweep-blank/"
+    dd if=/dev/zero of="$work/sweep-blank/b.bgra" bs=1024 count=336 2>/dev/null
+    swept 2 'Refused: reference has a single colour.' 'sweep single-colour reference refused' \
+        "$content" "$work/two.route" "$work/sweep-blank"
+
+    cp "$refs/b.bgra" "$refs/sub/b.bgra"
+    printf '%s\n' 'mark a 5 5 5' 'mark sub/b 8 8 8' > "$work/slash.route"
+    swept 2 "$bad" 'sweep slash name refused' "$content" "$work/slash.route" "$refs"
+    printf '%s\n' 'mark a 5 5 5' 'mark b 8 9 7' > "$work/inverted.route"
+    swept 2 "$bad" 'sweep inverted window refused' "$content" "$work/inverted.route" "$refs"
+    cp "$work/sixteen.route" "$work/seventeen.route"
+    printf '%s\n' 'mark a 5 5 5' >> "$work/seventeen.route"
+    swept 2 "$bad" 'sweep seventeenth mark refused' "$content" "$work/seventeen.route" "$refs"
+    printf '%s\n' 'mark a 5 5 5' 'mark a 5 5 5' > "$work/twice.route"
+    swept 2 "$bad" 'sweep duplicate name refused' "$content" "$work/twice.route" "$refs"
+    cp "$refs/a.bgra" "$refs/${long}5.bgra"
+    printf 'mark %s 5 5 5\n' "${long}5" > "$work/long-name.route"
+    swept 2 "$bad" 'sweep long name refused' "$content" "$work/long-name.route" "$refs"
+
+    # The length is checked before any file is opened, so the padding need not
+    # exist. MSYS would shorten "./" segments, so they are not used.
+    padded=$refs/
+    while [ "${#padded}" -le 1024 ]; do
+        padded=${padded}p/
+    done
+    swept 2 'Refused: reference path is too long.' 'sweep long path refused' \
+        "$content" "$work/two.route" "$padded"
 }
 
 # refused LINE CONTENT MODE...: the match must run to the end and find no equal
@@ -213,6 +313,21 @@ case $1 in
 esac
 
 case $1 in
+--sweep)
+    status=0
+    witness "$3" --route "$2" --sweep "$4" || status=$?
+    revision=$(git -C "$root" rev-parse --short HEAD)
+    tree=clean
+    if [ -n "$(git -C "$root" status --porcelain -- src include tools)" ]; then
+        tree=modified
+    fi
+    judged=checkout
+    if [ -n "${QM_WITNESS_CORE:-}" ]; then
+        judged=prebuilt
+    fi
+    printf 'revision %s tree=%s\ncore=%s\n' "$revision" "$tree" "$judged"
+    exit "$status"
+    ;;
 --frontend)
     frontend "$2" "$3" "$4"
     ;;
@@ -274,6 +389,7 @@ case $1 in
     printf '%s\n' 'press coin 10 1790' > "$work/late.route"
     expect 2 'route frame cap refused' "$content" --route "$work/late.route" \
         --capture 5 "$work/refused.bgra"
+    sweep_controls "$content"
 
     # The retail audio rule needs retail content, so a stand-in core serves it.
     # It must pass when silent and complete and fail each way of breaking that.
@@ -294,6 +410,35 @@ case $1 in
     expect 1 'retail audio refused in a match' "$work/loud.qmff" \
         --match "$work/silent.bgra" 1 1 6 0
     grep -q '^witness audio not silent and complete ' "$work/control.log"
+
+    # The stand-in shows one picture throughout, so only its guest stop in call
+    # 4 can keep the later mark from matching.
+    mkdir "$work/sweep-stop"
+    cp "$work/silent.bgra" "$work/sweep-stop/before.bgra"
+    cp "$work/silent.bgra" "$work/sweep-stop/after.bgra"
+    printf '%s\n' 'mark before 2 2 2' 'mark after 5 5 5' > "$work/stop.route"
+    printf 'QMFFstop' > "$work/stop.qmff"
+    swept 1 'checkpoints matched=1 declared=2' 'sweep stop keeps earlier matches' \
+        "$work/stop.qmff" "$work/stop.route" "$work/sweep-stop" > "$work/stop.txt"
+    grep -qx 'stand-in guest stopped' "$work/control.log"
+    cat "$work/stop.txt"
+
+    # Here the only mark matches before the fourth call, so each refusal comes
+    # from one other term of the sweep's verdict.
+    printf '%s\n' 'mark before 2 2 2' > "$work/early.route"
+    all='checkpoints matched=1 declared=1'
+    printf 'QMFFresize' > "$work/resize.qmff"
+    swept 0 "$all" 'sweep stand-in accepted' \
+        "$work/silent.qmff" "$work/early.route" "$work/sweep-stop"
+    swept 1 "$all" 'sweep later guest stop fails' \
+        "$work/stop.qmff" "$work/early.route" "$work/sweep-stop"
+    swept 1 "$all" 'sweep bad audio fails' \
+        "$work/loud.qmff" "$work/early.route" "$work/sweep-stop"
+    swept 1 "$all" 'sweep later bad video fails' \
+        "$work/resize.qmff" "$work/early.route" "$work/sweep-stop"
+    if [ -n "$sanitize" ]; then
+        printf '%s\n' 'authored harness sanitized'
+    fi
     ;;
 --witness-negatives)
     cp "$3/witness.bgra" "$work/witness.bgra"
