@@ -10,6 +10,18 @@
 - Use the [maintainer workflow](docs/maintainer-workflow.md). If an authorized
   planning checkout is available, keep OpenGSD source commits disabled for
   planning and use its separate save command at workflow checkpoints.
+- At each milestone boundary, refresh the private rolling roadmap across
+  immediate, near, mid and long horizons. Recommend the next milestone and
+  scope it upstream with independent, lightweight subagents before handing
+  it to OpenGSD. Review the decisions from the relevant engineering,
+  security, delivery, product and player perspectives. Prefer primary
+  evidence, challenge the recommendation, and stop digging once further
+  review is unlikely to change the decision.
+- Prioritize early, repeatable smoke tests with explicitly scoped commercial
+  sets and owner-provisioned media. Use the earliest meaningful observation
+  on the actual launch route to guide work and release decisions. Keep cheap
+  readiness checks ahead of expensive runs and prefer modest project-owned
+  duplication when it avoids an unnecessary dependency.
 - Run bounded tests in the background by default. Give refusals and the first
   guest stop path-free diagnostics. Distinguish guest progress, frame/PCM
   callbacks, actual frontend launch and observed play. Retain an authored
