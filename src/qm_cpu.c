@@ -979,7 +979,7 @@ static bool operate(qm_cpu *cpu, extension *ext)
         logic_flags(cpu, value, size);
         return true;
     case OP_MOVE_CCR:
-        cpu->sr = (uint16_t)((cpu->sr & ~SR_CCR) | (value & SR_CCR));
+        cpu->sr = (uint16_t)((cpu->sr & ~(uint32_t)SR_CCR) | (value & SR_CCR));
         return true;
     case OP_ANDI_CCR:
         cpu->sr &= (uint16_t)(value | ~(uint32_t)SR_CCR);
