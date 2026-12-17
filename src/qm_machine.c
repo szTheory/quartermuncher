@@ -284,9 +284,10 @@ static bool retail_input(const qm_machine *machine, uint32_t address, unsigned s
     }
     if (address != base && base != 0x800000 && base != 0x800018)
         return false;
-    uint32_t buttons = machine->buttons;
+    uint32_t buttons = 0;
+    buttons |= machine->buttons; /* mutate: retail-input */
     buttons &= ~machine->locked_coins; /* mutate: coin-lockout */
-    cabinet_input(base, buttons, &word); /* mutate: retail-input */
+    cabinet_input(base, buttons, &word);
     if (size == 1)
         word = (uint16_t)((address & 1u) != 0u ? word & 0xffu : word >> 8);
     *value = word;
