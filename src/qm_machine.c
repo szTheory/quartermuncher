@@ -89,37 +89,22 @@ static uint8_t *work_ram(qm_machine *machine, uint32_t address, uint32_t count)
     return machine->ram + (address - WORK_RAM_BASE);
 }
 
-static qm_bus_fault read_bus(qm_machine *machine, uint32_t address, uint32_t count,
-                             const uint8_t **bytes)
-{
-    address &= ADDRESS_MASK;
-    if ((address & 1u) != 0u)
-        return bus_fault(QM_FAULT_ALIGNMENT, address);
-    uint32_t program_size = machine->cart->program_size;
-    if (address < program_size && count <= program_size - address) {
-        *bytes = machine->cart->program + address;
-        return bus_ok();
-    }
-    *bytes = work_ram(machine, address, count);
-    return *bytes ? bus_ok() : bus_fault(QM_FAULT_BUS, address);
-}
-
 /* A retail board profile, as opposed to the authored diagnostic. */
 static bool retail_board(const qm_machine *machine)
 {
     return machine->cart->cps_startup && !machine->cart->interactive;
 }
 
-static qm_bus_fault cpu_read(void *context, qm_bus_access access, uint32_t address,
+static qm_bus_fault bus_read(void *context, qm_bus_access access, uint32_t address,
                              unsigned size, uint32_t *value);
-static qm_bus_fault cpu_write(void *context, qm_bus_access access, uint32_t address,
+static qm_bus_fault bus_write(void *context, qm_bus_access access, uint32_t address,
                               unsigned size, uint32_t value);
 
 qm_machine *qm_machine_create(void)
 {
     qm_machine *machine = calloc(1, sizeof(qm_machine));
     if (machine)
-        machine->cpu.bus = (qm_cpu_bus){.context = machine, .read = cpu_read, .write = cpu_write};
+        machine->cpu.bus = (qm_cpu_bus){.context = machine, .read = bus_read, .write = bus_write};
     return machine;
 }
 
@@ -241,22 +226,28 @@ static void observe_graphics(qm_machine *machine, uint32_t address, uint16_t val
                                    (qm_graphics_access){machine->cpu.pc, address, value, size, write});
 }
 
-static qm_bus_fault read_data_word(qm_machine *machine, uint32_t address, uint16_t *value)
+static bool has_video(const qm_machine *machine)
 {
-    address &= ADDRESS_MASK;
-    if (machine->cart->cps_b_04 && address == 0x800160u) {
+    return machine->cart->interactive || machine->cart->cps_startup;
+}
+
+/* Board devices answer data accesses outside program ROM and work RAM. The
+ * address is 24-bit, word accesses are even, and size is 1 or 2. */
+static bool device_read(qm_machine *machine, uint32_t address, unsigned size, uint16_t *value)
+{
+    if (size == 2 && machine->cart->cps_b_04 && address == 0x800160u) {
         /* CPS-B-04 exposes a fixed identification word. */
         *value = 0x0004;
         machine->cps_b_read = (qm_cps_b_read){
             machine->cps_b_read.count + 1, machine->cpu.pc, address, *value
         };
-        return bus_ok();
+        return true;
     }
-    if (machine->cart->interactive && address == 0x800000) {
+    if (size == 2 && machine->cart->interactive && address == 0x800000) {
         *value = (uint16_t)~(machine->buttons & 0x7f7fu);
-        return bus_ok();
+        return true;
     }
-    if (machine->cart->interactive && address == 0x800018) {
+    if (size == 2 && machine->cart->interactive && address == 0x800018) {
         unsigned system = 0xffu;
         if ((machine->buttons & QM_P1_COIN) != 0u)
             system &= ~0x01u;
@@ -269,117 +260,119 @@ static qm_bus_fault read_data_word(qm_machine *machine, uint32_t address, uint16
         if ((machine->buttons & QM_P2_START) != 0u)
             system &= ~0x20u;
         *value = (uint16_t)((system << 8) | 0xffu);
-        return bus_ok();
-    }
-    if ((machine->cart->interactive || machine->cart->cps_startup) &&
-        qm_video_read_ram_word(&machine->video, address, value)) {
-        observe_graphics(machine, address, *value, 2, false);
-        return bus_ok();
-    }
-    const uint8_t *bytes;
-    qm_bus_fault fault = read_bus(machine, address, 2, &bytes);
-    if (fault.kind == QM_FAULT_NONE)
-        *value = read_be16(bytes);
-    return fault;
-}
-
-static qm_bus_fault read_data_byte(qm_machine *machine, uint32_t address, uint8_t *value)
-{
-    address &= ADDRESS_MASK;
-    if (address < machine->cart->program_size) {
-        *value = machine->cart->program[address];
-        return bus_ok();
-    }
-    const uint8_t *bytes = work_ram(machine, address, 1);
-    if (bytes) {
-        *value = *bytes;
-        return bus_ok();
+        return true;
     }
     uint16_t word;
-    if ((machine->cart->interactive || machine->cart->cps_startup) &&
+    if (has_video(machine) &&
         qm_video_read_ram_word(&machine->video, address & ~UINT32_C(1), &word)) {
-        *value = (uint8_t)((address & 1u) != 0u ? word : word >> 8);
-        observe_graphics(machine, address, *value, 1, false);
-        return bus_ok();
+        *value = word;
+        if (size == 1)
+            *value = (uint8_t)((address & 1u) != 0u ? word : word >> 8);
+        observe_graphics(machine, address, *value, (uint8_t)size, false);
+        return true;
     }
-    return bus_fault(QM_FAULT_BUS, address);
+    return false;
 }
 
-static qm_bus_fault store_data_word(qm_machine *machine, uint32_t address, uint16_t value)
+static bool device_write(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
 {
-    address &= ADDRESS_MASK;
-    if ((address & 1u) != 0u)
-        return bus_fault(QM_FAULT_ALIGNMENT, address);
-    uint8_t *dest = work_ram(machine, address, 2);
-    if (dest) {
-        write_be16(dest, value);
-    } else if (machine->cart->interactive && address == 0x800180) {
+    if (size == 2 && machine->cart->interactive && address == 0x800180) {
         qm_sound_command(&machine->sound, (uint8_t)value);
-    } else if ((!machine->cart->interactive && !machine->cart->cps_startup) ||
-               !qm_video_write(&machine->video, address, value)) {
-        return bus_fault(QM_FAULT_BUS, address);
+    } else if (size == 1 && machine->cart->cps_startup &&
+               address >= 0x800030 && address <= 0x800037) {
+        /* Coin outputs are cabinet bookkeeping and have no guest readback. */
+    } else if (!has_video(machine) ||
+               !(size == 1 ? qm_video_write_ram_byte(&machine->video, address, (uint8_t)value)
+                           : qm_video_write(&machine->video, address, value))) {
+        return false;
     }
-    observe_graphics(machine, address, value, 2, true);
-    return bus_ok();
+    observe_graphics(machine, address, value, (uint8_t)size, true);
+    return true;
 }
 
-static qm_bus_fault store_data_byte(qm_machine *machine, uint32_t address, uint8_t value)
+/* One byte or word on the 24-bit bus: program ROM, work RAM, then devices. */
+static qm_bus_fault access_read(qm_machine *machine, uint32_t address, unsigned size,
+                                uint32_t *value)
 {
     address &= ADDRESS_MASK;
-    uint8_t *dest = work_ram(machine, address, 1);
-    if (dest) {
-        *dest = value;
-    } else if (machine->cart->cps_startup && address >= 0x800030 && address <= 0x800037 &&
-               machine->cpu.opcode == 0x13fc) {
-        /* Coin outputs are cabinet bookkeeping and have no guest readback. */
-    } else if ((!machine->cart->interactive && !machine->cart->cps_startup) ||
-               !qm_video_write_ram_byte(&machine->video, address, value)) {
+    if (size == 2 && (address & 1u) != 0u)
+        return bus_fault(QM_FAULT_ALIGNMENT, address);
+    uint32_t program_size = machine->cart->program_size;
+    const uint8_t *bytes = address < program_size && size <= program_size - address
+                         ? machine->cart->program + address
+                         : work_ram(machine, address, size);
+    uint16_t device;
+    if (bytes)
+        *value = size == 1 ? *bytes : read_be16(bytes);
+    else if (device_read(machine, address, size, &device))
+        *value = device;
+    else
         return bus_fault(QM_FAULT_BUS, address);
-    }
-    observe_graphics(machine, address, value, 1, true);
     return bus_ok();
 }
 
-static qm_bus_fault cpu_read(void *context, qm_bus_access access, uint32_t address,
+static qm_bus_fault access_write(qm_machine *machine, uint32_t address, unsigned size,
+                                 uint16_t value)
+{
+    address &= ADDRESS_MASK;
+    if (size == 2 && (address & 1u) != 0u)
+        return bus_fault(QM_FAULT_ALIGNMENT, address);
+    uint8_t *bytes = work_ram(machine, address, size);
+    if (bytes) {
+        if (size == 1)
+            *bytes = (uint8_t)value;
+        else
+            write_be16(bytes, value);
+    } else if (!device_write(machine, address, size, value)) {
+        return bus_fault(QM_FAULT_BUS, address);
+    }
+    return bus_ok();
+}
+
+/* Code fetches and exception frames are even-sized ranges of plain memory:
+ * code from program ROM or work RAM, frames from work RAM only. */
+static qm_bus_fault bus_read(void *context, qm_bus_access access, uint32_t address,
                              unsigned size, uint32_t *value)
 {
     qm_machine *machine = context;
-    assert(machine);
-    const uint8_t *bytes;
-    if (access == QM_BUS_STACK) {
-        bytes = work_ram(machine, address, size);
-        if (!bytes)
-            return bus_fault(QM_FAULT_FRAME, address & ADDRESS_MASK);
-    } else if (access == QM_BUS_CODE) {
-        qm_bus_fault fault = read_bus(machine, address, size, &bytes);
-        if (fault.kind != QM_FAULT_NONE)
-            return fault;
-    } else if (size == 1) {
-        uint8_t byte = 0;
-        qm_bus_fault fault = read_data_byte(machine, address, &byte);
-        *value = byte;
-        return fault;
-    } else {
-        uint16_t high = 0, low = 0;
-        qm_bus_fault fault = read_data_word(machine, address, &high);
-        if (size == 4 && fault.kind == QM_FAULT_NONE)
-            fault = read_data_word(machine, address + 2, &low);
-        *value = size == 4 ? ((uint32_t)high << 16) | low : high;
+    assert(machine); /* qm_machine_create binds the bus to its machine. */
+    address &= ADDRESS_MASK;
+    if (access == QM_BUS_DATA) {
+        if (size != 4)
+            return access_read(machine, address, size, value);
+        uint32_t high = 0, low = 0;
+        qm_bus_fault fault = access_read(machine, address, 2, &high);
+        if (fault.kind == QM_FAULT_NONE)
+            fault = access_read(machine, address + 2, 2, &low);
+        *value = (high << 16) | low;
         return fault;
     }
+    const uint8_t *bytes = NULL;
+    if (access == QM_BUS_CODE) {
+        if ((address & 1u) != 0u)
+            return bus_fault(QM_FAULT_ALIGNMENT, address);
+        uint32_t program_size = machine->cart->program_size;
+        if (address < program_size && size <= program_size - address)
+            bytes = machine->cart->program + address;
+    }
+    if (!bytes)
+        bytes = work_ram(machine, address, size);
+    if (!bytes)
+        return bus_fault(access == QM_BUS_CODE ? QM_FAULT_BUS : QM_FAULT_FRAME, address);
     *value = size == 4 ? read_be32(bytes) : read_be16(bytes);
     return bus_ok();
 }
 
-static qm_bus_fault cpu_write(void *context, qm_bus_access access, uint32_t address,
+static qm_bus_fault bus_write(void *context, qm_bus_access access, uint32_t address,
                               unsigned size, uint32_t value)
 {
     qm_machine *machine = context;
-    assert(machine); /* qm_machine_create binds the bus to its machine. */
+    assert(machine);
+    address &= ADDRESS_MASK;
     if (access == QM_BUS_STACK) {
         uint8_t *bytes = work_ram(machine, address, size);
         if (!bytes)
-            return bus_fault(QM_FAULT_FRAME, address & ADDRESS_MASK);
+            return bus_fault(QM_FAULT_FRAME, address);
         if (size == 4) {
             write_be16(bytes, (uint16_t)(value >> 16));
             bytes += 2;
@@ -387,13 +380,13 @@ static qm_bus_fault cpu_write(void *context, qm_bus_access access, uint32_t addr
         write_be16(bytes, (uint16_t)value);
         return bus_ok();
     }
-    if (size == 1)
-        return store_data_byte(machine, address, (uint8_t)value);
-    if (size == 2)
-        return store_data_word(machine, address, (uint16_t)value);
-    qm_bus_fault fault = store_data_word(machine, address, (uint16_t)(value >> 16));
+    if (access == QM_BUS_CODE)
+        return bus_fault(QM_FAULT_BUS, address);
+    if (size != 4)
+        return access_write(machine, address, size, (uint16_t)value);
+    qm_bus_fault fault = access_write(machine, address, 2, (uint16_t)(value >> 16));
     if (fault.kind == QM_FAULT_NONE)
-        fault = store_data_word(machine, address + 2, (uint16_t)value);
+        fault = access_write(machine, address + 2, 2, (uint16_t)value);
     return fault;
 }
 

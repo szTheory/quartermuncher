@@ -16,7 +16,8 @@ typedef struct {
     uint32_t address;
 } qm_bus_fault;
 
-/* size is 1, 2 or 4 bytes. A long access is two word accesses, high first. */
+/* size is 1, 2 or 4 bytes. A long data access is two word accesses, high
+ * first. Code fetches and stack accesses are even-sized memory ranges. */
 typedef struct {
     void *context;
     /* Vector, branch and return targets must lie below this program size. */

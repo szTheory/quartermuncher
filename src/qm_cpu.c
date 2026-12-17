@@ -736,8 +736,13 @@ static bool operate(qm_cpu *cpu, extension *ext)
     case OP_ADDA:
         value += cpu->address[in->target_reg];
         break;
-    case OP_MOVE:
     case OP_CLR:
+        /* The 68000 reads the destination before it clears it. */
+        if (!load(cpu, target, size, &old))
+            return false;
+        logic_flags(cpu, value, size);
+        break;
+    case OP_MOVE:
         logic_flags(cpu, value, size);
         break;
     default:
