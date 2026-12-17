@@ -8,7 +8,8 @@ usage()
         '       tools/retail-witness.sh BUNDLE REFDIR NAME FRAMES MIN_DISTINCT' \
         '       tools/retail-witness.sh --state BUNDLE REFFILE' \
         '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
-        '       tools/retail-witness.sh --state-selftest BUNDLE' >&2
+        '       tools/retail-witness.sh --state-selftest BUNDLE' \
+        '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' >&2
     exit 2
 }
 
@@ -17,6 +18,14 @@ case "${1:-}" in
     --state) [ "$#" -eq 3 ] || usage ;;
     --trace) [ "$#" -eq 4 ] || usage ;;
     --state-selftest) [ "$#" -eq 2 ] || usage ;;
+    --frontend)
+        [ "$#" -eq 4 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 4 ] || [ "$3" -gt 1789 ]; then
+            printf '%s\n' 'frame cap refused' >&2
+            exit 2
+        fi
+        ;;
     --* | '') usage ;;
     *) [ "$#" -eq 5 ] || usage ;;
 esac
@@ -77,12 +86,91 @@ expect()
     printf '%s\n' "$line"
 }
 
+# frontend BUNDLE FRAMES OUTDIR: one real RetroArch launch of the current core.
+# The raw log holds host paths, so it stays in the temporary directory.
+frontend()
+{
+    bundle=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
+    mkdir -p -- "$3"
+    rm -f -- "$3/frontend.png" "$3/frontend.txt"
+    mkdir -p "$work/core" "$work/config" "$work/home"
+    compile -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
+        "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
+        "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
+        -o "$work/core/quartermuncher_libretro.so"
+    cp "$root/packaging/quartermuncher_libretro.info" "$work/core/"
+    version=$(retroarch --version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)
+    retroarch --help > "$work/help.txt" 2>&1 || true
+    for flag in '--max-frames=' '--max-frames-ss' '--max-frames-ss-path'; do
+        if ! grep -qF -- "$flag" "$work/help.txt"; then
+            printf '%s\n' 'screenshot flags missing' >&2
+            exit 1
+        fi
+    done
+    {
+        printf 'libretro_directory = "%s"\n' "$work/core"
+        printf 'libretro_info_path = "%s"\n' "$work/core"
+        printf 'savefile_directory = "%s"\n' "$work/config"
+        printf 'savestate_directory = "%s"\n' "$work/config"
+        printf 'system_directory = "%s"\n' "$work/config"
+        printf 'screenshot_directory = "%s"\n' "$work/config"
+        printf '%s\n' 'video_driver = "gl"' 'video_gpu_screenshot = "false"' \
+            'audio_enable = "false"' 'video_vsync = "false"' \
+            'config_save_on_exit = "false"' 'history_list_enable = "false"'
+    } > "$work/config/retroarch.cfg"
+    # RetroArch 1.18 probes GameMode over D-Bus and aborts without a session
+    # bus, so give it a private one where the tool exists.
+    session=
+    if command -v dbus-run-session > /dev/null 2>&1; then
+        session='dbus-run-session --'
+    fi
+    start=$(date +%s)
+    status=0
+    # shellcheck disable=SC2086 # session is empty or two fixed words.
+    HOME=$work/home timeout 120s xvfb-run -a $session retroarch \
+        --config "$work/config/retroarch.cfg" \
+        -L "$work/core/quartermuncher_libretro.so" "$bundle" --max-frames="$2" \
+        --max-frames-ss --max-frames-ss-path="$work/frontend.png" --verbose \
+        > "$work/retroarch.log" 2>&1 || status=$?
+    seconds=$(($(date +%s) - start))
+    admitted='QuarterMuncher admitted Final Fight (World, set 1) for startup diagnostics'
+    if [ "$status" -ne 0 ] || ! grep -qF "$admitted" "$work/retroarch.log"; then
+        grep -o 'QuarterMuncher .*' "$work/retroarch.log" >&2 || true
+        printf 'frontend launch failed: status %s after %s host seconds\n' "$status" "$seconds" >&2
+        exit 1
+    fi
+    # PNG width and height are big-endian words at offsets 16 and 20.
+    size=
+    if [ -f "$work/frontend.png" ]; then
+        size=$(od -An -tu1 -j16 -N8 "$work/frontend.png" | awk '{
+            printf "%dx%d", $1 * 16777216 + $2 * 65536 + $3 * 256 + $4,
+                   $5 * 16777216 + $6 * 65536 + $7 * 256 + $8 }')
+    fi
+    if [ "$size" != 384x224 ]; then
+        printf 'frontend screenshot refused: size %s\n' "${size:-absent}" >&2
+        exit 1
+    fi
+    cp "$work/frontend.png" "$3/frontend.png"
+    {
+        printf 'RetroArch version: %s\n' "$version"
+        printf '%s\n' 'screenshot flags present' "screenshot size $size" "$admitted"
+        printf 'host seconds: %s\n' "$seconds"
+        grep -o 'QuarterMuncher guest stopped .*' "$work/retroarch.log" || true
+        printf '%s\n' 'frontend observation passed'
+    } > "$3/frontend.txt"
+    cat "$3/frontend.txt"
+}
+
 case $1 in
+--frontend) ;;
 --state | --trace | --state-selftest) build_checkpoint ;;
 *) build_harness ;;
 esac
 
 case $1 in
+--frontend)
+    frontend "$2" "$3" "$4"
+    ;;
 --state)
     checkpoint --compare "$2" "$3"
     ;;
