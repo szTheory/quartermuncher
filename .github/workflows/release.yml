@@ -1,0 +1,82 @@
+# The only publishing path. It is started by hand, from main, and leaves a
+# draft unless the publish input is set.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, v followed by display_version
+        required: true
+        type: string
+      publish:
+        description: Publish immediately instead of leaving a draft
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    uses: ./.github/workflows/public-history.yml
+  platforms:
+    uses: ./.github/workflows/platform.yml
+    permissions:
+      contents: read
+      actions: read
+  publish:
+    needs: [linux, platforms]
+    # Run even after a failure, so a failed or skipped gate fails this job.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Require every gate at this revision
+        env:
+          LINUX_RESULT: ${{ needs.linux.result }}
+          PLATFORMS_RESULT: ${{ needs.platforms.result }}
+          LINUX_SHA: ${{ needs.linux.outputs.linux_sha }}
+          MACOS_SHA: ${{ needs.platforms.outputs.macos_sha }}
+          WINDOWS_SHA: ${{ needs.platforms.outputs.windows_sha }}
+        run: tools/release-verify.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: quartermuncher-linux-x86_64-preview
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' packaging/quartermuncher_libretro.info)
+          if [ -z "$version" ] || [ "$TAG" != "v$version" ]; then
+            echo "The tag must be v$version."
+            exit 1
+          fi
+          # An existing tag would be released instead of this revision.
+          if [ -n "$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG")" ]; then
+            echo "Tag $TAG already exists."
+            exit 1
+          fi
+          archive=dist/quartermuncher-linux-x86_64-preview.tar.gz
+          test -f "$archive"
+          (cd dist && sha256sum -c quartermuncher-linux-x86_64-preview.tar.gz.sha256)
+          set -- --target "$GITHUB_SHA" --title "QuarterMuncher $TAG" \
+            --notes "Built from $GITHUB_SHA. Linux x86-64 preview. $(cat "$archive.sha256")"
+          case $version in *-*) set -- "$@" --prerelease ;; esac
+          if [ "$PUBLISH" != true ]; then
+            set -- "$@" --draft
+          fi
+          gh release create "$TAG" "$archive" "$archive.sha256" "$@"

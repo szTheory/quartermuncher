@@ -14,10 +14,19 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#endif
 
 static const char *member_label(const char *path)
 {
     const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+    const char *backslash = strrchr(slash ? slash : path, '\\');
+    if (backslash)
+        slash = backslash;
+#endif
     return slash ? slash + 1 : path;
 }
 
@@ -55,14 +64,50 @@ static ssize_t read_retry(int fd, void *buffer, size_t size)
 {
     ssize_t count;
     do {
+#ifdef _WIN32
+        /* The size is at most one member, which fits the narrower count. */
+        count = read(fd, buffer, (unsigned)size);
+#else
         count = read(fd, buffer, size);
+#endif
     } while (count < 0 && errno == EINTR);
     return count;
 }
 
+/* Open for binary reading without following a link at the last component. */
+static int open_member(const char *path)
+{
+#ifdef _WIN32
+    HANDLE handle = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                                FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (handle == INVALID_HANDLE_VALUE)
+        return -1;
+    BY_HANDLE_FILE_INFORMATION info;
+    int fd = -1;
+    if (GetFileInformationByHandle(handle, &info) &&
+        !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+        fd = _open_osfhandle((intptr_t)handle, O_RDONLY | O_BINARY);
+    if (fd < 0)
+        CloseHandle(handle);
+    return fd;
+#else
+    return open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+#endif
+}
+
+/* Give a finished file its final name, failing if that name is taken. */
+static bool publish_file(const char *temp, const char *output)
+{
+#ifdef _WIN32
+    return MoveFileA(temp, output) != 0;
+#else
+    return link(temp, output) == 0;
+#endif
+}
+
 static bool read_member(const char *path, const qm_ffight_spec *spec, uint8_t *data)
 {
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    int fd = open_member(path);
     struct stat st;
     bool ok = fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode) &&
               st.st_size == (off_t)spec->size;
@@ -551,6 +596,10 @@ static bool write_bundle(const char *output, const qm_ffight_member *members)
     memcpy(temp, output, length);
     memcpy(temp + length, suffix, sizeof(suffix));
     int fd = mkstemp(temp);
+#ifdef _WIN32
+    if (fd >= 0)
+        (void)_setmode(fd, O_BINARY);
+#endif
     FILE *stream = fd >= 0 ? fdopen(fd, "wb") : NULL;
     bool ok = stream != NULL;
     if (stream) {
@@ -565,7 +614,7 @@ static bool write_bundle(const char *output, const qm_ffight_member *members)
     }
 
     if (ok)
-        ok = link(temp, output) == 0;
+        ok = publish_file(temp, output);
     if (fd >= 0)
         unlink(temp);
     free(temp);

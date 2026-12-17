@@ -6,6 +6,11 @@ on:
     tags: ["*"]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      linux_sha:
+        description: Revision the Linux gate passed
+        value: ${{ jobs.private-paths.outputs.sha }}
 
 permissions:
   contents: read
@@ -14,6 +19,8 @@ jobs:
   private-paths:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.passed.outputs.sha }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -46,3 +53,17 @@ jobs:
             dist/quartermuncher-linux-x86_64-preview.tar.gz
             dist/quartermuncher-linux-x86_64-preview.tar.gz.sha256
           if-no-files-found: error
+      - id: passed
+        run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  # The one job a branch rule should require.
+  required:
+    needs: [private-paths]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the Linux gate
+        env:
+          RESULT: ${{ needs.private-paths.result }}
+        run: test "$RESULT" = success
