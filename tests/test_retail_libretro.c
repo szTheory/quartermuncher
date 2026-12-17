@@ -77,6 +77,8 @@ static uint64_t frames_run; /* Since the last load or reset. */
 static uint64_t samples_run;
 static bool nonzero_pcm;
 static size_t batch_size;
+static const struct retro_input_descriptor *descriptors; /* Borrowed from the core. */
+static unsigned polled_ids[2]; /* One bit per id polled on each port. */
 
 static size_t on_audio(const int16_t *samples, size_t frames)
 {
@@ -104,8 +106,11 @@ static bool frontend(unsigned command, void *data)
         ((struct retro_log_callback *)data)->log = on_log;
         return true;
     }
-    return command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT ||
-           command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS;
+    if (command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS) {
+        descriptors = data;
+        return true;
+    }
+    return command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT;
 }
 
 static void on_video(const void *data, unsigned width, unsigned height, size_t pitch)
@@ -124,6 +129,7 @@ static void on_poll(void) { ++polls; }
 static int16_t on_input(unsigned port, unsigned device, unsigned index, unsigned id)
 {
     assert(port < 2 && device == RETRO_DEVICE_JOYPAD && index == 0 && id < 16);
+    polled_ids[port] |= 1u << id;
     return (pad[port] & (1u << id)) != 0u;
 }
 
@@ -210,6 +216,32 @@ static void check_controls(unsigned word, const control *controls, size_t count)
     }
 }
 
+static bool described(unsigned port, unsigned id)
+{
+    for (const struct retro_input_descriptor *d = descriptors; d->description; ++d)
+        if (d->port == port && d->device == RETRO_DEVICE_JOYPAD && d->index == 0 && d->id == id)
+            return true;
+    return false;
+}
+
+/* A frontend can only list and remap what the core describes, so every input
+ * the core polls on either port has a descriptor. */
+static void check_descriptors(void)
+{
+    descriptors = NULL;
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
+    assert(descriptors);
+    retro_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    retro_set_controller_port_device(1, RETRO_DEVICE_JOYPAD);
+    polled_ids[0] = polled_ids[1] = 0;
+    step(0, 0);
+    for (unsigned port = 0; port < 2; ++port) {
+        assert(polled_ids[port] != 0);
+        for (unsigned id = 0; id < 16; ++id)
+            assert((polled_ids[port] & (1u << id)) == 0u || described(port, id));
+    }
+}
+
 /* One batch per call with the exact total, over several hundred frames and
  * again after a reset. */
 static void check_silence(void)
@@ -252,6 +284,7 @@ int main(void)
     retro_set_input_state(on_input);
     retro_init();
 
+    check_descriptors();
     check_controls(PLAYERS_WORD, player_controls,
                    sizeof(player_controls) / sizeof(player_controls[0]));
     check_controls(SYSTEM_WORD, system_controls,
