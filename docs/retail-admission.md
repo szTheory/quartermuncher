@@ -143,3 +143,34 @@ tools/qualify-preview.sh "$archive" "$private_dir/ffight.qmff" "$reference_dir"
 The reference directory is private and holds the declared reference frame
 and its window. The command prints a path-free record.
 [RetroArch CLI](https://docs.libretro.com/guides/cli-intro/)
+
+## Private reference files
+
+The reference recipe runs Final Fight (World, set 1) from cold reset in the
+pinned MAME and requires that executable's SHA-256 digest. Give it the
+directory that holds `ffight.zip` and a new private output directory for each
+run.
+
+```sh
+tools/mame-reference.sh "$mame" "$rom_dir" "$new_private_dir" 1 \
+    tools/ffight-attract.route
+tools/mame-reference.sh "$mame" "$rom_dir" "$other_new_private_dir" 1 \
+    tools/ffight-play.route
+```
+
+The number before the route lists extra frames to dump. Each run writes
+`frames.txt` (one line of hashes per frame), `mame.log`, `frame-N.bgra` dumps
+and, for each mark in the route, `NAME.bgra` with `NAME.window`.
+
+`ffight-attract.route` presses nothing and writes the released checkpoints,
+including `witness`. `tools/retail-witness.sh BUNDLE DIR NAME FRAMES
+MIN_DISTINCT` and its `--witness-negatives` form read that directory, and so
+does `tools/qualify-preview.sh` as its reference directory.
+
+`ffight-play.route` presses coin, Start and controls, and writes checkpoints
+k1 to k6. It also writes `inputs.txt`, and it fails without checkpoint files
+when the guest never reads a press.
+
+A run is bounded at 1789 frames (30 emulated seconds) and 120 host seconds
+per process; the recipe stops MAME after 110 host seconds. The outputs hold
+retail frames. Keep them private, under `.local/` or outside the checkout.
