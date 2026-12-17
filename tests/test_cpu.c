@@ -711,6 +711,23 @@ static void test_shifts_bits(void)
         {{0xe250}, 1, 1, 0, FLAG_X, 0x8000, FLAG_N | FLAG_C | FLAG_X, 8},
         {{0xe370}, 1, 5, 0, FLAG_X, 5, FLAG_X | FLAG_C, 6},
         {{0xe370}, 1, 5, 17, FLAG_X, 5, FLAG_X | FLAG_C, 40},
+        /* ROL leaves X alone; a zero count clears C. */
+        {{0xe998}, 1, 0x80000001, 0, FLAG_X, 0x00000018, FLAG_X, 16},
+        {{0xe358}, 1, 0x8000, 0, 0, 0x0001, FLAG_C, 8},
+        {{0xe118}, 1, 0x12345681, 0, 0, 0x12345681, FLAG_N | FLAG_C, 22},
+        {{0xe378}, 1, 0x8000, 0, FLAG_X | FLAG_C, 0x8000, FLAG_X | FLAG_N, 6},
+        {{0xe378}, 1, 0x8000, 64, FLAG_C, 0x8000, FLAG_N, 6},
+        {{0xe3b8}, 1, 1, 33, 0, 2, 0, 74},
+        /* BCLR on a data register takes the bit number modulo 32 and only sets
+         * Z. Bits 16 to 31 cost two cycles more. */
+        {{0x0380}, 1, 0x0000ffff, 33, FLAG_X | FLAG_C | FLAG_Z, 0x0000fffd,
+         FLAG_X | FLAG_C, 8},
+        {{0x0380}, 1, 0x80000000, 31, FLAG_N | FLAG_V, 0, FLAG_N | FLAG_V, 10},
+        {{0x0380}, 1, 1, 16, 0, 1, FLAG_Z, 10},
+        {{0x0380}, 1, 0x8000, 15, 0, 0, 0, 8},
+        {{0x0880, 0x000f}, 2, 0x8000, 0, FLAG_Z, 0, 0, 12},
+        {{0x0880, 0x0030}, 2, 0x00010000, 0, 0, 0, 0, 14},
+        {{0x0880, 0x0000}, 2, 2, 0, FLAG_X, 2, FLAG_X | FLAG_Z, 12},
         /* BTST only sets Z; a register number is taken modulo 32. */
         {{0x0300}, 1, 2, 33, FLAG_X | FLAG_C | FLAG_Z, 2, FLAG_X | FLAG_C, 6},
         {{0x0800, 0x001f}, 2, 0x80000000, 0, FLAG_Z, 0x80000000, 0, 10},
@@ -730,7 +747,9 @@ static void test_shifts_bits(void)
         {0xe2d0, 0x0001, 0, 0x0000, FLAG_Z | FLAG_C | FLAG_X},        /* LSR */
         {0xe6d0, 0x0001, 0, 0x8000, FLAG_N | FLAG_C},                 /* ROR */
         {0xe5d0, 0x4000, FLAG_X, 0x8001, FLAG_N},                     /* ROXL */
-        {0xe4d0, 0x0000, FLAG_X, 0x8000, FLAG_N}                      /* ROXR */
+        {0xe4d0, 0x0000, FLAG_X, 0x8000, FLAG_N},                     /* ROXR */
+        {0xe7d0, 0x8000, 0, 0x0001, FLAG_C},                          /* ROL */
+        {0xe7d0, 0x4000, FLAG_X, 0x8000, FLAG_X | FLAG_N}
     };
     for (size_t i = 0; i < sizeof(shifts) / sizeof(shifts[0]); ++i) {
         qm_cpu cpu = fresh();
@@ -753,53 +772,216 @@ static void test_shifts_bits(void)
     assert(peek(DATA_AT, 1) == 0x02);
 }
 
-/* The retail board's inputs are released, whatever the host presses. */
+/* Word, even byte and odd byte of the retail player and system words. */
+static void expect_inputs(qm_cpu_bus bus, uint16_t players, uint16_t system)
+{
+    assert(get(bus, 0x800000, 2) == players && get(bus, 0x800018, 2) == system);
+    assert(get(bus, 0x800000, 1) == players >> 8 && get(bus, 0x800001, 1) == (players & 0xffu));
+    assert(get(bus, 0x800018, 1) == system >> 8 && get(bus, 0x800019, 1) == (system & 0xffu));
+}
+
+/* The retail board reads the host buttons, active low, and rejects a coin
+ * the guest has locked out. */
 static void test_devices(void)
 {
     static const struct {
+        uint32_t buttons;
+        uint16_t players, system;
+    } inputs[] = {
+        {0, 0xffff, 0xffff},
+        {QM_P1_RIGHT, 0xfffe, 0xffff}, {QM_P1_LEFT, 0xfffd, 0xffff},
+        {QM_P1_DOWN, 0xfffb, 0xffff}, {QM_P1_UP, 0xfff7, 0xffff},
+        {QM_P1_BUTTON1, 0xffef, 0xffff}, {QM_P1_BUTTON2, 0xffdf, 0xffff},
+        {QM_P1_BUTTON3, 0xffbf, 0xffff},
+        {QM_P2_RIGHT, 0xfeff, 0xffff}, {QM_P2_LEFT, 0xfdff, 0xffff},
+        {QM_P2_DOWN, 0xfbff, 0xffff}, {QM_P2_UP, 0xf7ff, 0xffff},
+        {QM_P2_BUTTON1, 0xefff, 0xffff}, {QM_P2_BUTTON2, 0xdfff, 0xffff},
+        {QM_P2_BUTTON3, 0xbfff, 0xffff},
+        {QM_P1_COIN, 0xffff, 0xfeff}, {QM_P2_COIN, 0xffff, 0xfdff},
+        {QM_SERVICE, 0xffff, 0xfbff},
+        {QM_P1_START, 0xffff, 0xefff}, {QM_P2_START, 0xffff, 0xdfff}
+    };
+    static const struct {
         uint32_t address;
         uint16_t value;
-    } released[] = {
-        {0x800000, 0xffff}, {0x800018, 0xffff}, {0x80001a, 0xffff},
-        {0x80001c, 0xf4ff}, {0x80001e, 0x9fff}
-    };
+    } switches[] = {{0x80001a, 0xffff}, {0x80001c, 0xf4ff}, {0x80001e, 0x9fff}};
     qm_machine *machine = start(idle, sizeof(idle), false);
     qm_cpu_bus bus = qm_machine_bus(machine);
-    static const uint32_t pressed[] = {0, UINT32_MAX};
-    for (size_t press = 0; press < 2; ++press) {
-        qm_frame frame;
-        assert(qm_machine_run_frame(machine, pressed[press], &frame));
-        assert(frame.pcm_count == 0);
-        for (size_t i = 0; i < sizeof(released) / sizeof(released[0]); ++i) {
-            assert(get(bus, released[i].address, 2) == released[i].value);
-            assert(get(bus, released[i].address, 1) == released[i].value >> 8);
-        }
-    }
-    /* Coin control and the sound latch are accepted and discarded. */
-    put(bus, 0x800030, 1, 0xff);
-    put(bus, 0x800030, 2, 0xffff);
-    put(bus, 0x800180, 2, 0x12);
     qm_frame frame;
-    assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count == 0);
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+        assert(qm_machine_run_frame(machine, inputs[i].buttons, &frame));
+        assert(frame.pcm_count == 804 || frame.pcm_count == 805);
+        expect_inputs(bus, inputs[i].players, inputs[i].system);
+    }
+    assert(qm_machine_run_frame(machine, UINT32_MAX, &frame));
+    for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); ++i) {
+        assert(get(bus, switches[i].address, 2) == switches[i].value);
+        assert(get(bus, switches[i].address, 1) == switches[i].value >> 8);
+    }
+
+    /* Both coins are unlocked after reset. Bits 2 and 3 of the control byte
+     * unlock coins 1 and 2, by a word write or an even-byte write. */
+    static const struct {
+        uint8_t control;
+        uint16_t system;
+    } locks[] = {{0x00, 0xffff}, {0x04, 0xfeff}, {0x08, 0xfdff}, {0x0c, 0xfcff}};
+    assert(qm_machine_run_frame(machine, QM_P1_COIN | QM_P2_COIN, &frame));
+    expect_inputs(bus, 0xffff, 0xfcff);
+    for (size_t i = 0; i < sizeof(locks) / sizeof(locks[0]); ++i) {
+        put(bus, 0x800030, 2, (uint32_t)locks[i].control << 8 | 0xffu);
+        expect_inputs(bus, 0xffff, locks[i].system);
+        put(bus, 0x800030, 2, 0xffff);
+        put(bus, 0x800030, 1, locks[i].control);
+        expect_inputs(bus, 0xffff, locks[i].system);
+        put(bus, 0x800031, 1, 0xff); /* Not the control byte. */
+        expect_inputs(bus, 0xffff, locks[i].system);
+    }
+    put(bus, 0x800030, 1, 0);
+    assert(qm_machine_reset(machine));
+    assert(qm_machine_run_frame(machine, QM_P1_COIN | QM_P2_COIN, &frame));
+    expect_inputs(bus, 0xffff, 0xfcff);
+
+    /* The sound latch is accepted and discarded. */
+    put(bus, 0x800180, 2, 0x12);
+    assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count >= 804);
     uint32_t value = 0;
     static const uint32_t unreadable[] = {0x800030, 0x800180, 0x800002, 0x800020};
     for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i)
         assert(bus.read(bus.context, QM_BUS_DATA, unreadable[i], 2, &value).kind ==
+               QM_FAULT_BUS);
+    static const uint32_t odd_switches[] = {0x80001b, 0x80001d, 0x80001f};
+    for (size_t i = 0; i < sizeof(odd_switches) / sizeof(odd_switches[0]); ++i)
+        assert(bus.read(bus.context, QM_BUS_DATA, odd_switches[i], 1, &value).kind ==
                QM_FAULT_BUS);
     assert(bus.write(bus.context, QM_BUS_DATA, 0x800182, 2, 0).kind == QM_FAULT_BUS);
     assert(bus.write(bus.context, QM_BUS_DATA, 0x80001c, 2, 0).kind == QM_FAULT_BUS);
     qm_machine_destroy(machine);
 }
 
+/* BCLR in memory clears one bit of a byte, numbered modulo 8. */
+static void test_bclr(void)
+{
+    enum { SHORT_AT = 0x7000 }; /* Reachable by (xxx).W without sign extension. */
+    static const struct {
+        uint16_t words[4];
+        uint8_t count;
+        int32_t operand, after; /* A0 relative to the byte, before and after. */
+        unsigned cycles;
+    } cases[] = {
+        {{0x0390}, 1, 0, 0, 12},                        /* D1,(A0) */
+        {{0x0398}, 1, 0, 1, 12},                        /* D1,(A0)+ */
+        {{0x03a0}, 1, 1, 0, 14},                        /* D1,-(A0) */
+        {{0x03a8, 0x0004}, 2, -4, -4, 16},              /* D1,(d16,A0) */
+        {{0x03b0, 0x9004}, 2, -4, -4, 18},              /* D1,(4,A0,A1.W) */
+        {{0x03b8, SHORT_AT}, 2, 0, 0, 16},              /* D1,(xxx).W */
+        {{0x03b9, 0x0000, DATA_AT}, 3, 0, 0, 20},       /* D1,(xxx).L */
+        {{0x0890, 9}, 2, 0, 0, 16},                     /* #9,(A0) */
+        {{0x0898, 9}, 2, 0, 1, 16},
+        {{0x08a0, 9}, 2, 1, 0, 18},
+        {{0x08a8, 9, 0x0004}, 3, -4, -4, 20},
+        {{0x08b0, 9, 0x9004}, 3, -4, -4, 22},
+        {{0x08b8, 9, SHORT_AT}, 3, 0, 0, 20},
+        {{0x08b9, 9, 0x0000, DATA_AT}, 4, 0, 0, 24}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        /* A set bit, then a clear one. */
+        for (unsigned set = 0; set < 2; ++set) {
+            qm_cpu cpu = fresh();
+            cpu.sr = 0x2700 | FLAG_X | FLAG_N | FLAG_V | FLAG_C;
+            cpu.data[1] = 9;
+            cpu.address[0] = DATA_AT + (uint32_t)cases[i].operand;
+            uint32_t at = (cases[i].words[0] & 0x3fu) == 0x38u ? SHORT_AT : DATA_AT;
+            poke(at, 1, set ? 0xff : 0xfd);
+            unsigned cycles = run(&cpu, cases[i].words, cases[i].count);
+            unsigned expected = FLAG_X | FLAG_N | FLAG_V | FLAG_C | (set ? 0 : FLAG_Z);
+            if (cycles != cases[i].cycles || peek(at, 1) != 0xfd ||
+                cpu.sr != (0x2700 | expected) || cpu.pc != CODE_AT + 2u * cases[i].count ||
+                cpu.address[0] != DATA_AT + (uint32_t)cases[i].after) {
+                fprintf(stderr, "bclr %04x: cycles=%u SR=%04x\n",
+                        (unsigned)cases[i].words[0], cycles, (unsigned)cpu.sr);
+                abort();
+            }
+        }
+    }
+    /* A byte step keeps A7 even. */
+    qm_cpu cpu = fresh();
+    cpu.address[7] = DATA_AT;
+    poke(DATA_AT, 1, 0x01);
+    assert(RUN(cpu, 0x089f, 0x0000) == 16);       /* BCLR #0,(A7)+ */
+    assert(cpu.address[7] == DATA_AT + 2 && peek(DATA_AT, 1) == 0);
+    poke(DATA_AT, 1, 0x01);
+    assert(RUN(cpu, 0x08a7, 0x0000) == 18);       /* BCLR #0,-(A7) */
+    assert(cpu.address[7] == DATA_AT && peek(DATA_AT, 1) == 0);
+}
+
+/* Decimal results are asserted for valid digits only; N and V are undefined. */
+static void test_sbcd(void)
+{
+    static const struct {
+        uint8_t destination, source, ccr, result, expected;
+    } cases[] = {
+        {0x42, 0x17, FLAG_Z, 0x25, 0},
+        {0x00, 0x01, FLAG_Z, 0x99, FLAG_X | FLAG_C},
+        {0x42, 0x17, FLAG_X, 0x24, 0},
+        {0x10, 0x09, FLAG_X, 0x00, 0},
+        {0x10, 0x09, FLAG_X | FLAG_Z, 0x00, FLAG_Z},
+        {0x25, 0x25, FLAG_C | FLAG_Z, 0x00, FLAG_Z},
+        {0x25, 0x25, FLAG_X | FLAG_Z, 0x99, FLAG_X | FLAG_C},
+        {0x00, 0x99, FLAG_X, 0x00, FLAG_X | FLAG_C}
+    };
+    const unsigned asserted = FLAG_X | FLAG_Z | FLAG_C;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        /* D1,D0 keeps the rest of the register. */
+        qm_cpu cpu = fresh();
+        cpu.sr = (uint16_t)(0x2700 | cases[i].ccr);
+        cpu.data[0] = 0x12345600u | cases[i].destination;
+        cpu.data[1] = 0xabcdef00u | cases[i].source;
+        assert(RUN(cpu, 0x8101) == 6);
+        assert(cpu.data[0] == (0x12345600u | cases[i].result));
+        assert(cpu.data[1] == (0xabcdef00u | cases[i].source));
+        assert((cpu.sr & asserted) == cases[i].expected && cpu.pc == CODE_AT + 2);
+
+        /* -(A1),-(A0) */
+        cpu = fresh();
+        cpu.sr = (uint16_t)(0x2700 | cases[i].ccr);
+        cpu.address[0] = DATA_AT + 1;
+        cpu.address[1] = DATA_AT + 17;
+        poke(DATA_AT, 1, cases[i].destination);
+        poke(DATA_AT + 16, 1, cases[i].source);
+        assert(RUN(cpu, 0x8109) == 18);
+        assert(peek(DATA_AT, 1) == cases[i].result);
+        assert(peek(DATA_AT + 16, 1) == cases[i].source);
+        assert((cpu.sr & asserted) == cases[i].expected);
+        assert(cpu.address[0] == DATA_AT && cpu.address[1] == DATA_AT + 16);
+    }
+    /* A byte step keeps A7 even, and one register steps twice. */
+    qm_cpu cpu = fresh();
+    cpu.address[0] = DATA_AT + 1;
+    cpu.address[7] = DATA_AT + 18;
+    poke(DATA_AT, 1, 0x50);
+    poke(DATA_AT + 16, 1, 0x08);
+    assert(RUN(cpu, 0x810f) == 18 && peek(DATA_AT, 1) == 0x42); /* -(A7),-(A0) */
+    assert(cpu.address[7] == DATA_AT + 16);
+    cpu.address[2] = DATA_AT + 2;
+    poke(DATA_AT, 1, 0x50);
+    poke(DATA_AT + 1, 1, 0x08);
+    assert(RUN(cpu, 0x850a) == 18 && peek(DATA_AT, 1) == 0x42); /* -(A2),-(A2) */
+    assert(cpu.address[2] == DATA_AT);
+}
+
 static void test_unimplemented_faults(void)
 {
     static const uint16_t opcodes[] = {
         0xc0c1, 0xc1c1, 0x80c1, 0x81c1,         /* MULU, MULS, DIVU, DIVS */
-        0xc101, 0x8101,                         /* ABCD, SBCD */
+        0xc101, 0xc109,                         /* ABCD */
+        0x8140, 0x8180,                         /* PACK, UNPK */
         0x4800,                                 /* NBCD */
         0xd141, 0x9141, 0xb348, 0xc141,         /* ADDX, SUBX, CMPM, EXG */
-        0xe340, 0xe358, 0xe0d0,                 /* ASL, ROL, ASR memory */
-        0x0340, 0x0380, 0x03c0, 0x0840,         /* BCHG, BCLR, BSET */
+        0xe340, 0xe0d0,                         /* ASL, ASR memory */
+        0xe7c0, 0xe7c8, 0xe7fa, 0xe7fc,         /* ROL memory, illegal modes */
+        0x0340, 0x03c0, 0x0840, 0x08c0,         /* BCHG, BSET */
+        0x03ba, 0x03bb, 0x03bc,                 /* BCLR, illegal modes */
+        0x0888, 0x08ba, 0x08bb, 0x08bc,
         0x0108, 0x0a40, 0x4440, 0x4040,         /* MOVEP, EORI, NEG, NEGX */
         0x4e50, 0x4e58, 0x4ac0, 0x4180,         /* LINK, UNLK, TAS, CHK */
         0x4e76, 0x4e77, 0x4afc, 0x007c, 0x027c, /* TRAPV, RTR, ILLEGAL, to SR */
@@ -875,6 +1057,8 @@ int main(void)
     test_bus_refusals();
     test_alu_flags();
     test_shifts_bits();
+    test_bclr();
+    test_sbcd();
     test_devices();
     test_unimplemented_faults();
     test_random_opcodes();

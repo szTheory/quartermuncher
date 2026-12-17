@@ -30,8 +30,10 @@ struct qm_machine {
     uint8_t ram[WORK_RAM_BYTES];
     qm_cpu cpu;
     uint32_t buttons;
+    uint32_t locked_coins; /* Coin buttons the retail cabinet rejects. */
     uint64_t cycles;
     uint64_t next_vblank;
+    uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
     unsigned step_cycles_left;
     qm_fault fault;
     qm_cps_b_read cps_b_read;
@@ -162,6 +164,7 @@ bool qm_machine_reset(qm_machine *machine)
     machine->reset = true;
     machine->cycles = 0;
     machine->buttons = 0;
+    machine->locked_coins = 0; /* Nothing is locked until the guest writes. */
     machine->fault = (qm_fault){0};
     machine->cps_b_read = (qm_cps_b_read){0};
     machine->pending_irq = false;
@@ -170,12 +173,12 @@ bool qm_machine_reset(qm_machine *machine)
     machine->next_vblank = retail_board(machine) ? CYCLES_PER_FRAME : FIRST_VBLANK;
     machine->vblank_scheduled = true;
     machine->step_cycles_left = 0;
+    machine->silent_clock = 0;
     memset(machine->ram, 0, sizeof(machine->ram));
     if (machine->cart->interactive || machine->cart->cps_startup)
         memset(&machine->video, 0, sizeof(machine->video));
     machine->video.authored_object = machine->cart->interactive;
-    if (machine->cart->interactive)
-        memset(&machine->sound, 0, sizeof(machine->sound));
+    memset(&machine->sound, 0, sizeof(machine->sound));
 
     machine->cpu.bus.code_limit = machine->cart->program_size;
     bool loaded = qm_cpu_reset(&machine->cpu);
@@ -231,25 +234,65 @@ static bool has_video(const qm_machine *machine)
     return machine->cart->interactive || machine->cart->cps_startup;
 }
 
-/* The player, system and DIP words with every control released and the
- * default switches. Retail play is not wired to the host buttons yet. */
-static bool released_input(uint32_t address, uint16_t *value)
+/* The player and system words for the held controls, active low. Any other
+ * address is left alone. */
+static bool cabinet_input(uint32_t address, uint32_t buttons, uint16_t *value)
 {
-    switch (address) {
+    if (address == 0x800000) { /* Players */
+        *value = (uint16_t)~(buttons & 0x7f7fu);
+        return true;
+    }
+    if (address != 0x800018) /* Coins and start */
+        return false;
+    unsigned system = 0xffu;
+    if ((buttons & QM_P1_COIN) != 0u)
+        system &= ~0x01u;
+    if ((buttons & QM_P2_COIN) != 0u)
+        system &= ~0x02u;
+    if ((buttons & QM_SERVICE) != 0u)
+        system &= ~0x04u;
+    if ((buttons & QM_P1_START) != 0u)
+        system &= ~0x10u;
+    if ((buttons & QM_P2_START) != 0u)
+        system &= ~0x20u;
+    *value = (uint16_t)((system << 8) | 0xffu);
+    return true;
+}
+
+/* The retail player, system and DIP words with the default switches. The
+ * player and system words also answer their odd byte. */
+static bool retail_input(const qm_machine *machine, uint32_t address, unsigned size,
+                         uint16_t *value)
+{
+    uint32_t base = address & ~UINT32_C(1);
+    uint16_t word;
+    switch (base) {
     case 0x800000: /* Players */
     case 0x800018: /* Coins and start */
+        word = 0xffff;
+        break;
     case 0x80001a: /* DIP A */
-        *value = 0xffff;
-        return true;
+        word = 0xffff;
+        break;
     case 0x80001c: /* DIP B */
-        *value = 0xf4ff;
-        return true;
+        word = 0xf4ff;
+        break;
     case 0x80001e: /* DIP C */
-        *value = 0x9fff;
-        return true;
+        word = 0x9fff;
+        break;
     default:
         return false;
     }
+    if (address != base && base != 0x800000 && base != 0x800018)
+        return false;
+    uint32_t buttons = 0;
+    buttons |= machine->buttons; /* mutate: retail-input */
+    buttons &= ~machine->locked_coins; /* mutate: coin-lockout */
+    cabinet_input(base, buttons, &word);
+    if (size == 1)
+        word = (uint16_t)((address & 1u) != 0u ? word & 0xffu : word >> 8);
+    *value = word;
+    return true;
 }
 
 /* Board devices answer data accesses outside program ROM and work RAM. The
@@ -264,31 +307,11 @@ static bool device_read(qm_machine *machine, uint32_t address, unsigned size, ui
         };
         return true;
     }
-    if (size == 2 && machine->cart->interactive && address == 0x800000) {
-        *value = (uint16_t)~(machine->buttons & 0x7f7fu);
+    if (size == 2 && machine->cart->interactive &&
+        cabinet_input(address, machine->buttons, value))
         return true;
-    }
-    if (size == 2 && machine->cart->interactive && address == 0x800018) {
-        unsigned system = 0xffu;
-        if ((machine->buttons & QM_P1_COIN) != 0u)
-            system &= ~0x01u;
-        if ((machine->buttons & QM_P2_COIN) != 0u)
-            system &= ~0x02u;
-        if ((machine->buttons & QM_SERVICE) != 0u)
-            system &= ~0x04u;
-        if ((machine->buttons & QM_P1_START) != 0u)
-            system &= ~0x10u;
-        if ((machine->buttons & QM_P2_START) != 0u)
-            system &= ~0x20u;
-        *value = (uint16_t)((system << 8) | 0xffu);
+    if (retail_board(machine) && retail_input(machine, address, size, value))
         return true;
-    }
-    uint16_t released;
-    if (retail_board(machine) && released_input(address, &released) &&
-        (size == 2 || (address & 1u) == 0u)) {
-        *value = size == 2 ? released : (uint16_t)(released >> 8);
-        return true;
-    }
     uint16_t word;
     if (has_video(machine) &&
         qm_video_read_ram_word(&machine->video, address & ~UINT32_C(1), &word)) {
@@ -308,7 +331,13 @@ static bool device_write(qm_machine *machine, uint32_t address, unsigned size, u
     } else if (machine->cart->cps_startup &&
                ((size == 1 && address >= 0x800030 && address <= 0x800037) ||
                 (size == 2 && address == 0x800030))) {
-        /* Coin outputs are cabinet bookkeeping and have no guest readback. */
+        /* Coin outputs have no guest readback. In the control byte at
+         * 0x800030, a coin is locked while its bit is 0. */
+        if (address == 0x800030) {
+            unsigned control = size == 2 ? (unsigned)value >> 8 : (unsigned)value;
+            machine->locked_coins = ((control & 0x04u) != 0u ? 0u : (uint32_t)QM_P1_COIN) |
+                                    ((control & 0x08u) != 0u ? 0u : (uint32_t)QM_P2_COIN);
+        }
     } else if (size == 2 && retail_board(machine) && address == 0x800180) {
         /* The sound latch is accepted and discarded: no sound is emulated. */
     } else if (!has_video(machine) ||
@@ -427,9 +456,12 @@ static void update_raster(qm_machine *machine)
     machine->pending_irq = true;
     if (machine->cart->interactive)
         qm_video_latch(&machine->video);
-    else if (retail_board(machine))
-        /* Draw before the interrupt handler can change the registers. */
-        qm_video_render(&machine->video, machine->cart->graphics, QM_FFIGHT_GRAPHICS_BYTES);
+    else if (retail_board(machine)) {
+        /* Draw before the interrupt handler can change the registers. The frame
+         * shows the sprite table copied at the previous vblank. */
+        qm_video_render(&machine->video, machine->cart->graphics, QM_FFIGHT_GRAPHICS_BYTES); /* sprite-render */
+        qm_video_latch(&machine->video); /* mutate: sprite-latch */
+    }
     uint64_t elapsed = machine->cycles - machine->next_vblank;
     uint64_t until_next = CYCLES_PER_FRAME - (elapsed % CYCLES_PER_FRAME);
     machine->vblank_scheduled = UINT64_MAX - machine->cycles >= until_next;
@@ -529,9 +561,15 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
     qm_run_result result = qm_machine_run_until(machine, end);
     if (result.state == QM_RUN_FAULT)
         return false;
-    /* Retail frames were drawn at vblank. */
-    if (machine->cart->interactive)
+    /* Retail frames were drawn at vblank. No retail sound is emulated: the frame
+     * carries its duration in zero samples, left clear since reset. */
+    if (machine->cart->interactive) {
         qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
+    } else {
+        machine->silent_clock += (uint64_t)CYCLES_PER_FRAME * QM_AUDIO_RATE;
+        machine->sound.pcm_count = (size_t)(machine->silent_clock / MAIN_CLOCK);
+        machine->silent_clock %= MAIN_CLOCK;
+    }
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
                         machine->sound.pcm, machine->sound.pcm_count};
     return true;

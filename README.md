@@ -14,7 +14,10 @@ For the Linux x86-64 libretro prerelease, see the
 [preview install guide](docs/preview-install.md). Its scope is the
 [authored interactive diagnostic](docs/interactive-diagnostic.md).
 
-With locally prepared owner media, the source also runs the Final Fight
-(World, set 1) attract sequence to its story introduction, silent and without
-play, and untested past 30 emulated seconds; see
+With locally prepared owner media, the source also runs Final Fight (World,
+set 1). Coin and Start reach character selection, where a fighter can be
+highlighted and confirmed. About one second after the confirm the guest stops
+and the screen goes blank, so there is no play past selection. There is no game
+sound, and behavior is untested past 30 emulated seconds. The controls were
+observed in an emulated Linux container with synthetic key events; see
 [retail admission](docs/retail-admission.md).

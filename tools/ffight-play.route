@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Scripted Final Fight (World, set 1) play route for tools/mame-reference.sh.
+# Press ranges are inclusive MAME apply frames. A value applied for frame f is
+# first seen by the guest after notifier f, so a native run to f*167680 cycles
+# uses the entry for frame f-1.
+press coin 750 759
+press start 820 829
+press right 900 905
+press b1 1000 1005
+press right 1500 1599
+press b1 1650 1655
+
+# mark NAME FRAME FIRST LAST: checkpoint frame and content match window.
+mark k1-credit 808 780 840
+mark k2-select 880 870 910
+mark k3-moved 950 910 1010
+mark k3c-confirm 1012 1003 1036
+mark k4-section 1482 1440 1520
+mark k5-walked 1610 1590 1640
+mark k6-attack 1657 1650 1670

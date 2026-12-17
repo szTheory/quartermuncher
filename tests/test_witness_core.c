@@ -1,0 +1,69 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* A stand-in core for the witness's retail audio controls. The content is
+ * "QMFF" and then the name of one audio behaviour: "silent" meets the retail
+ * rule, and each other name breaks exactly one part of it. */
+#include "libretro.h"
+
+#include <stdint.h>
+#include <string.h>
+
+enum { WIDTH = 384, HEIGHT = 224, MOST = 810 };
+
+static retro_video_refresh_t video;
+static retro_audio_sample_t sample;
+static retro_audio_sample_batch_t batch;
+static uint32_t pixels[WIDTH * HEIGHT];
+static int16_t pcm[2 * MOST];
+static char mode[16];
+static uint64_t calls;
+
+/* Frames of silence due after this many calls. */
+static uint64_t due(uint64_t count)
+{
+    return count * 167680 * 48000 / 10000000;
+}
+
+void retro_set_environment(retro_environment_t callback) { (void)callback; }
+void retro_set_video_refresh(retro_video_refresh_t callback) { video = callback; }
+void retro_set_audio_sample(retro_audio_sample_t callback) { sample = callback; }
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t callback) { batch = callback; }
+void retro_set_input_poll(retro_input_poll_t callback) { (void)callback; }
+void retro_set_input_state(retro_input_state_t callback) { (void)callback; }
+void retro_init(void) {}
+void retro_deinit(void) {}
+void retro_unload_game(void) {}
+
+bool retro_load_game(const struct retro_game_info *game)
+{
+    if (!game || !game->data || game->size < 4 || game->size - 4 >= sizeof(mode))
+        return false;
+    memset(mode, 0, sizeof(mode));
+    memcpy(mode, (const char *)game->data + 4, game->size - 4);
+    pixels[0] = UINT32_C(0xffffff); /* A reference needs a second colour. */
+    calls = 0;
+    return true;
+}
+
+void retro_run(void)
+{
+    ++calls;
+    size_t frames = (size_t)(due(calls) - due(calls - 1));
+    video(pixels, WIDTH, HEIGHT, WIDTH * sizeof(uint32_t));
+    pcm[0] = strcmp(mode, "loud") == 0;
+    if (strcmp(mode, "drift") == 0) {
+        batch(pcm, 804); /* A legal length whose sum falls behind. */
+    } else if (strcmp(mode, "uneven") == 0) {
+        /* Illegal lengths with the right sum after an even number of calls. */
+        batch(pcm, calls % 2 ? frames - 2 : frames + 2);
+    } else if (strcmp(mode, "bunched") == 0) {
+        /* The right batches, none on odd calls and two on even ones. */
+        if (calls % 2 == 0) {
+            batch(pcm, (size_t)(due(calls - 1) - due(calls - 2)));
+            batch(pcm, frames);
+        }
+    } else {
+        batch(pcm, frames);
+    }
+    if (strcmp(mode, "sample") == 0)
+        sample(0, 0);
+}

@@ -9,6 +9,7 @@
 enum {
     BUFFERED_PCM_FRAMES = 806,
     FRAME_CYCLES = 167680,
+    MAIN_CLOCK = 10000000,
     PROGRESS_CYCLE = 285056000, /* Frame 1700. */
     PALETTE_RETURN_CYCLE = 1232310,
     PALETTE_RETURN_PC = 0x05e878
@@ -29,6 +30,7 @@ static bool stopped;
 static bool retail;
 static bool progress_logged;
 static uint64_t retail_cycles;
+static uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
 
 void retro_set_environment(retro_environment_t callback)
 {
@@ -64,6 +66,7 @@ void retro_unload_game(void)
     retail = false;
     progress_logged = false;
     retail_cycles = 0;
+    silent_clock = 0;
 }
 
 void retro_deinit(void)
@@ -169,6 +172,7 @@ void retro_reset(void)
         first_frame = false;
         progress_logged = false;
         retail_cycles = 0;
+        silent_clock = 0;
     }
 }
 
@@ -192,8 +196,7 @@ static uint32_t sample_input(void)
             if (input_state(port, RETRO_DEVICE_JOYPAD, 0, binds[i]))
                 buttons |= UINT32_C(1) << (8 * port + i);
         }
-        if (input_state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT))
-            buttons |= UINT32_C(1) << (16 + 2 * port);
+        if (input_state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) buttons |= UINT32_C(1) << (16 + 2 * port); /* mutate: adapter-coin */
         if (input_state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START))
             buttons |= UINT32_C(1) << (17 + 2 * port);
     }
@@ -216,6 +219,17 @@ static void send_audio(const qm_frame *frame)
         for (size_t i = 0; i < frame->pcm_count; ++i)
             audio(frame->pcm[i], frame->pcm[i]);
     }
+}
+
+/* The silence a retail call carries. It is counted on every call, so it goes on
+ * without a gap when the guest stops and the frontend keeps its pace. */
+static qm_frame next_silence(void)
+{
+    static const int16_t zero[BUFFERED_PCM_FRAMES];
+    silent_clock += (uint64_t)FRAME_CYCLES * QM_AUDIO_RATE;
+    size_t count = (size_t)(silent_clock / MAIN_CLOCK);
+    silent_clock %= MAIN_CLOCK;
+    return (qm_frame){.pcm = zero, .pcm_count = count};
 }
 
 static void log_guest_stop(qm_fault fault)
@@ -257,6 +271,9 @@ void retro_run(void)
     qm_frame frame;
     size_t pitch = QM_VIDEO_WIDTH * sizeof(uint32_t);
     uint32_t buttons = machine ? sample_input() : 0;
+    qm_frame quiet = {0};
+    if (retail)
+        quiet = next_silence();
     if (!machine || stopped || !(retail ? run_retail_frame(buttons, &frame)
                                         : qm_machine_run_frame(machine, buttons, &frame))) {
         if (machine && !stopped)
@@ -264,14 +281,13 @@ void retro_run(void)
         stopped = true;
         if (video)
             video(blank_frame, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
+        if (retail)
+            send_audio(&quiet);
         return;
     }
-    if (video)
-        video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
-    if (retail)
-        return; /* The retail board has no emulated sound. */
-    send_audio(&frame);
-    if (logger && !first_frame)
+    if (video) video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch); /* mutate: frame-video */
+    send_audio(&frame); /* mutate: retail-audio */
+    if (!retail && logger && !first_frame)
         logger(RETRO_LOG_INFO, "QuarterMuncher completed guest frame at cycle %llu\n",
                (unsigned long long)frame.cycles);
     first_frame = true;

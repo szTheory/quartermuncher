@@ -17,6 +17,7 @@ enum {
     FRAME_BYTES = PIXELS * 4,
     FRAME_LIMIT = 1789,
     CONTENT_LIMIT = 0x350008, /* The prepared bundle is the largest content. */
+    PRESS_LIMIT = 64,
     REFUSED = 2
 };
 
@@ -24,6 +25,21 @@ static uint32_t screen[PIXELS];
 static bool have_video;
 static bool bad_video;
 static bool guest_stopped;
+
+/* Retail content must deliver one batch of silence per call, at the frame
+ * rate of 167680 cycles of a 10 MHz clock and 48000 samples per second. */
+static bool retail_content;
+static unsigned call_batches;
+static uint64_t audio_samples;
+static bool bad_audio;
+
+/* The scripted presses of a route and the retro_run call being made. */
+static struct {
+    unsigned id;
+    unsigned long first, last;
+} presses[PRESS_LIMIT];
+static size_t press_count;
+static unsigned long run_call;
 
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
@@ -66,7 +82,13 @@ static void on_video(const void *data, unsigned width, unsigned height, size_t p
 
 static size_t on_audio(const int16_t *samples, size_t frames)
 {
-    (void)samples;
+    if (retail_content) {
+        ++call_batches;
+        bad_audio = bad_audio || (frames != 804 && frames != 805);
+        for (size_t i = 0; !bad_audio && i < 2 * frames; ++i)
+            bad_audio = samples[i] != 0;
+        audio_samples += frames;
+    }
     return frames;
 }
 
@@ -74,16 +96,22 @@ static void on_sample(int16_t left, int16_t right)
 {
     (void)left;
     (void)right;
+    bad_audio = true; /* Retail audio comes in batches. */
 }
 
 static void on_poll(void) {}
 
+/* A route frame is first seen by the guest one call later: call N uses the
+ * entry for frame N-1. */
 static int16_t on_input(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-    (void)port;
-    (void)device;
-    (void)index;
-    (void)id;
+    if (port != 0 || device != RETRO_DEVICE_JOYPAD || index != 0)
+        return 0;
+    for (size_t i = 0; i < press_count; ++i) {
+        if (presses[i].id == id && run_call > presses[i].first &&
+            run_call - 1 <= presses[i].last)
+            return 1;
+    }
     return 0;
 }
 
@@ -162,6 +190,61 @@ static int refuse(const char *reason)
     return REFUSED;
 }
 
+/* One "press CONTROL FIRST LAST" line, split in place. */
+static bool parse_press(char *line)
+{
+    static const struct {
+        const char *name;
+        unsigned id;
+    } controls[] = {
+        {"coin", RETRO_DEVICE_ID_JOYPAD_SELECT}, {"start", RETRO_DEVICE_ID_JOYPAD_START},
+        {"b1", RETRO_DEVICE_ID_JOYPAD_B},        {"b2", RETRO_DEVICE_ID_JOYPAD_A},
+        {"up", RETRO_DEVICE_ID_JOYPAD_UP},       {"down", RETRO_DEVICE_ID_JOYPAD_DOWN},
+        {"left", RETRO_DEVICE_ID_JOYPAD_LEFT},   {"right", RETRO_DEVICE_ID_JOYPAD_RIGHT}
+    };
+    const char *word[5];
+    size_t words = 0;
+    for (char *next = strtok(line, " \t\r\n"); next && words < 5; next = strtok(NULL, " \t\r\n"))
+        word[words++] = next;
+    unsigned long first, last;
+    if (words != 4 || strcmp(word[0], "press") != 0 || press_count == PRESS_LIMIT ||
+        !parse_count(word[2], &first) || !parse_count(word[3], &last) || first < 1 ||
+        first > last || last > FRAME_LIMIT)
+        return false;
+    for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+        if (strcmp(word[1], controls[i].name) != 0)
+            continue;
+        presses[press_count].id = controls[i].id;
+        presses[press_count].first = first;
+        presses[press_count].last = last;
+        ++press_count;
+        return true;
+    }
+    return false;
+}
+
+/* Comments, blank lines and mark lines carry no input. */
+static bool read_route(const char *path)
+{
+    FILE *stream = fopen(path, "r");
+    if (!stream)
+        return false;
+    char line[256];
+    bool ok = true;
+    while (ok && fgets(line, sizeof(line), stream)) {
+        if (!strchr(line, '\n') && !feof(stream))
+            ok = false; /* The line does not fit. */
+        else if (line[0] != '#' && strncmp(line, "mark ", 5) != 0 &&
+                 line[strspn(line, " \t\r\n")] != '\0')
+            ok = parse_press(line);
+    }
+    if (ferror(stream))
+        ok = false;
+    if (fclose(stream) != 0)
+        ok = false;
+    return ok;
+}
+
 static int load(struct abi *api, const char *core, const char *content)
 {
     if (!link_core(api, core))
@@ -177,6 +260,7 @@ static int load(struct abi *api, const char *core, const char *content)
     api->set_input_poll(on_poll);
     api->set_input_state(on_input);
     api->init();
+    retail_content = size >= 4 && memcmp(bytes, "QMFF", 4) == 0;
     struct retro_game_info game = {.path = content, .data = bytes, .size = size};
     bool loaded = api->load_game(&game);
     free(bytes);
@@ -185,6 +269,32 @@ static int load(struct abi *api, const char *core, const char *content)
         return refuse("the core refused the content");
     }
     return 0;
+}
+
+/* One retro_run call, numbered from 1. */
+static void run_frame(const struct abi *api, unsigned long frame)
+{
+    run_call = frame;
+    call_batches = 0;
+    api->run();
+    bad_audio = bad_audio || (retail_content && call_batches != 1);
+}
+
+/* Whether retail audio was silent and complete after this many calls. */
+static bool audio_ok(unsigned long frames)
+{
+    if (!retail_content ||
+        (!bad_audio && audio_samples == (uint64_t)frames * 167680 * 48000 / 10000000))
+        return true;
+    printf("witness audio not silent and complete samples=%llu\n",
+           (unsigned long long)audio_samples);
+    return false;
+}
+
+static void report_audio(void)
+{
+    if (retail_content)
+        printf("audio silent samples=%llu\n", (unsigned long long)audio_samples);
 }
 
 static void unload(const struct abi *api)
@@ -220,14 +330,17 @@ static int capture(const char *core, const char *content, const char *frame_text
     if (status != 0)
         return status;
     for (unsigned long frame = 1; frame <= target; ++frame)
-        api.run();
+        run_frame(&api, frame);
     bool ok = have_video && !bad_video && !guest_stopped && write_capture(output);
     unload(&api);
+    if (!audio_ok(target))
+        return EXIT_FAILURE;
     if (!ok) {
         puts("capture failed");
         return EXIT_FAILURE;
     }
     printf("captured frame=%lu\n", target);
+    report_audio();
     return EXIT_SUCCESS;
 }
 
@@ -265,7 +378,7 @@ static int match(const char *core, const char *content, char **argv)
     unsigned long matched = 0, later_distinct = 0, best_frame = first;
     size_t best_count = PIXELS;
     for (unsigned long frame = 1; frame <= total; ++frame) {
-        api.run();
+        run_frame(&api, frame);
         size_t differing = 0;
         for (size_t i = 0; i < PIXELS; ++i)
             differing += (screen[i] & UINT32_C(0xffffff)) != reference[i];
@@ -283,8 +396,11 @@ static int match(const char *core, const char *content, char **argv)
         }
     }
     unload(&api);
+    if (!audio_ok(total))
+        return EXIT_FAILURE;
     if (matched != 0 && !guest_stopped && !bad_video && later_distinct >= min_distinct) {
         printf("witness matched frame=%lu later_distinct=%lu\n", matched, later_distinct);
+        report_audio();
         return EXIT_SUCCESS;
     }
     printf("witness not matched best_frame=%lu differing_pixels=%zu\n", best_frame, best_count);
@@ -293,11 +409,20 @@ static int match(const char *core, const char *content, char **argv)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 5 && strcmp(argv[3], "--route") == 0) {
+        if (!read_route(argv[4]))
+            return refuse("bad route file");
+        argv[4] = argv[2];
+        argv[3] = argv[1];
+        argv += 2;
+        argc -= 2;
+    }
     if (argc == 6 && strcmp(argv[3], "--capture") == 0)
         return capture(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 9 && strcmp(argv[3], "--match") == 0)
         return match(argv[1], argv[2], argv + 4);
-    fputs("usage: qm-witness CORE CONTENT --capture FRAME OUT\n"
-          "       qm-witness CORE CONTENT --match REF FIRST LAST TOTAL MIN_DISTINCT\n", stderr);
+    fputs("usage: qm-witness CORE CONTENT [--route FILE] --capture FRAME OUT\n"
+          "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n",
+          stderr);
     return REFUSED;
 }

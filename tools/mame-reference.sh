@@ -1,11 +1,42 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 set -eu
-if [ "$#" -ne 4 ]; then
-    printf '%s\n' 'usage: tools/mame-reference.sh MAME ROM_DIRECTORY NEW_OUTPUT_DIRECTORY FRAMES' >&2
+if [ "$#" -ne 4 ] && [ "$#" -ne 5 ]; then
+    printf '%s\n' 'usage: tools/mame-reference.sh MAME ROM_DIRECTORY NEW_OUTPUT_DIRECTORY FRAMES [ROUTE]' >&2
     exit 2
 fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+# A route holds "press CONTROL FIRST LAST" and "mark NAME FRAME FIRST LAST"
+# lines, blank lines and # comments. It is read before any directory change.
+route=
+if [ "$#" -eq 5 ]; then
+    if ! { [ -f "$5" ] && [ -r "$5" ] && route=$(LC_ALL=C awk '
+        function frame(s) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= 1789 }
+        /^#/ || NF == 0 { next }
+        $1 == "press" && NF == 4 && $2 ~ /^(coin|start|up|down|left|right|b1|b2)$/ &&
+            frame($3) && frame($4) && $3 + 0 <= $4 + 0 {
+            print "press", $2, $3 + 0, $4 + 0
+            next
+        }
+        $1 == "mark" && NF == 5 && $2 ~ /^[a-z0-9-]+$/ && !($2 in names) &&
+            frame($3) && frame($4) && frame($5) && $4 + 0 <= $3 + 0 && $3 + 0 <= $5 + 0 {
+            names[$2] = 1
+            marks++
+            print "mark", $2, $3 + 0, $4 + 0, $5 + 0
+            next
+        }
+        { bad = 1; exit }
+        END { if (bad || !marks) exit 1 }
+    ' < "$5"); }; then
+        printf '%s\n' 'Refused: bad route file.' >&2
+        exit 2
+    fi
+fi
+if [ -d "$3" ] && [ -n "$(ls -A -- "$3")" ]; then
+    printf '%s\n' 'Refused: the output directory is not empty.' >&2
+    exit 2
+fi
 expected=3d0509c9a5d6c6a46b7bd03eac204f1887698c208a1ac87065c1490e40c0abfb
 mame=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
 roms=$(CDPATH='' cd -- "$2" && pwd)
@@ -20,13 +51,16 @@ if [ "$actual" != "$expected" ]; then
 fi
 mkdir -p -- "$3"
 cd -- "$3"
-if [ -n "$(ls -A)" ]; then
-    printf '%s\n' 'Refused: the output directory is not empty.' >&2
-    exit 2
+
+frames=$4
+presses=
+if [ -n "$route" ]; then
+    presses=$(printf '%s\n' "$route" | awk '$1 == "press" { printf "%s:%s-%s,", $2, $3, $4 }')
+    frames=$frames$(printf '%s\n' "$route" | awk '$1 == "mark" { printf ",%s", $3 }')
 fi
 
 status=0
-QM_REF_FRAMES=$4 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+QM_REF_ROUTE=$presses QM_REF_FRAMES=$frames SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
     timeout -k 1s 110s "$mame" ffight -rompath "$roms" \
     -noreadconfig -nowriteconfig -noautosave -nocheat -noplugins \
     -video none -sound none -nothrottle -seconds_to_run 31 \
@@ -38,5 +72,33 @@ if [ "$status" -ne 0 ] || grep -q 'LUA ERROR' mame.log || ! grep -qx 'reference 
     printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
     exit 1
 fi
+# The run must be the exact set at the reference settings. The S224B PLD dump is
+# the one expected checksum warning.
+if ! grep -qx 'DSWA/B/C=ff f4 9f IN0=ff IN1=ffff' mame.log; then
+    printf '%s\n' 'Refused: unexpected DIP or input state.' >&2
+    exit 1
+fi
+if grep -E ' (WRONG CHECKSUMS|WRONG LENGTH|NOT FOUND)' mame.log | grep -qv '^s224b\.1a '; then
+    printf '%s\n' 'Refused: unexpected ROM warning. See mame.log in the output directory.' >&2
+    exit 1
+fi
 grep '^DSWA' mame.log
+if [ -n "$presses" ]; then
+    expected_inputs=$(printf '%s\n' "$route" | awk '$1 == "press" { n++ } END { print n + 0 }')
+    if [ ! -f inputs.txt ] || [ "$(wc -l < inputs.txt)" -ne "$expected_inputs" ]; then
+        printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
+        exit 1
+    fi
+    if grep -q '^unseen ' inputs.txt; then
+        awk '$1 == "unseen" { print "input unseen: " $2 " " $3 }' inputs.txt
+        exit 1
+    fi
+fi
+if [ -n "$route" ]; then
+    printf '%s\n' "$route" | while read -r kind name frame first last; do
+        [ "$kind" = mark ] || continue
+        cp "frame-$frame.bgra" "$name.bgra"
+        printf '%s %s\n' "$first" "$last" > "$name.window"
+    done
+fi
 printf '%s\n' 'reference complete'

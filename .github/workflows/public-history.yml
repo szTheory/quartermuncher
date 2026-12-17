@@ -28,6 +28,11 @@ jobs:
         env:
           QM_CHECK_SANITIZE: "1"
         run: tools/check.sh
+      - name: Analyze the canonical source gate with clang
+        env:
+          CC: clang
+          QM_CHECK_ANALYZE: "1"
+        run: tools/check.sh
       - name: Run canonical source gate
         env:
           QM_CHECK_PREVIEW_DIR: ${{ github.event_name == 'workflow_dispatch' && 'dist' || '' }}

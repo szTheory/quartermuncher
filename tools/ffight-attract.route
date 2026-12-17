@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Released v0.8 attract checkpoints for Final Fight (World, set 1), no inputs.
+# tools/retail-witness.sh and tools/qualify-preview.sh read the files written
+# for these names.
+# mark NAME FRAME FIRST LAST: checkpoint frame and content match window.
+mark c0-ramtest 9 1 65
+mark c1-warning 400 119 720
+mark witness 955 895 1025
+mark c2-page2 1215 1155 1285
