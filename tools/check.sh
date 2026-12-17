@@ -144,6 +144,30 @@ if (./test-mutant) > mutant.log 2>&1; then
 fi
 printf 'mutant sprite-latch caught\n'
 
+# The speed floor times an optimised authored run. Sanitizer and analyzer builds
+# have no rate worth judging.
+if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
+    printf 'speed floor skipped\n'
+else
+    "$compiler" "$@" -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" \
+        "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/tests/test_speed.c" -o test-speed
+    ./test-speed
+    # Plant: a stall in every rendered frame must miss the floor.
+    test "$(grep -c 'sprite-render' "$source_root/src/qm_machine.c")" -eq 1
+    awk '{ print } /sprite-render/ { print "        void qm_test_stall(void); qm_test_stall();" }' \
+        "$source_root/src/qm_machine.c" > mutant.c
+    "$compiler" "$@" -Wno-error -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" mutant.c \
+        "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/tests/test_speed.c" -o test-mutant > mutant.log 2>&1 ||
+        { cat mutant.log; printf 'mutant speed-floor did not compile\n' >&2; exit 1; }
+    status=0
+    (./test-mutant) > mutant.log 2>&1 || status=$?
+    test "$status" -eq 1 && grep -q '^speed floor missed' mutant.log ||
+        { cat mutant.log; printf 'mutant speed-floor survived\n' >&2; exit 1; }
+    printf 'mutant speed-floor caught\n'
+fi
+
 "$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1.c" -o test-phase1
 "$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
 ./test-phase1
@@ -190,7 +214,7 @@ if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
         "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c" \
         "$source_root/tests/test_cpu.c" "$source_root/src/qm_libretro.c" "$source_root/tools/qm-witness.c" \
         "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c" \
-        "$source_root/tests/test_witness_core.c"
+        "$source_root/tests/test_witness_core.c" "$source_root/tests/test_speed.c"
 fi
 
 if [ -n "$preview_output" ]; then
