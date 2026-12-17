@@ -42,8 +42,9 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
-      - name: Require every gate at this revision
+      - name: Require main and every gate at this revision
         env:
+          RELEASE_REF: ${{ github.ref }}
           LINUX_RESULT: ${{ needs.linux.result }}
           PLATFORMS_RESULT: ${{ needs.platforms.result }}
           LINUX_SHA: ${{ needs.linux.outputs.linux_sha }}

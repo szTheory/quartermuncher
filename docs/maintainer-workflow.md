@@ -7,7 +7,9 @@ they become available.
 
 The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. Require the Actions job when
-configuring branch protection (its aggregate check is `required`). Review staged content and package contents as
+configuring branch protection (its aggregate check is `required`). The index
+check also rejects `/Users/<name>` and `/home/<name>` paths in tracked text
+files. Review staged content and package contents as
 well, since a path check cannot recognize private material copied to an
 ordinary source file or log. Use explicit package inputs.
 
@@ -18,8 +20,8 @@ For a separately provisioned Final Fight set, see
 
 ## Platforms
 
-Pull requests and pushes to `main` run on Linux only. A passing pull request
-says nothing about macOS or Windows.
+Pull requests and pushes to `main` run on Linux only, including the packaged
+RetroArch smoke. A passing pull request says nothing about macOS or Windows.
 
 The `Platforms` workflow runs the gate on macOS (arm64 Apple clang: normal,
 sanitizer and analyzer) and on Windows (MSYS2 UCRT64 GCC: normal only, since
@@ -31,8 +33,8 @@ so preparing a bundle from a real set is unchecked on Windows.
 
 ## Release
 
-The manual `Public history` run qualifies the Linux x86-64 preview on Ubuntu.
-It runs the canonical gate, then builds and extracts the explicit release
+The `Public history` run qualifies the Linux x86-64 preview on Ubuntu. Only a
+manual or release run retains the bundle. It runs the canonical gate, then builds and extracts the explicit release
 bundle, checks the installed module and runs RetroArch against that exact
 module. On an x86-64 Linux system with RetroArch, Xvfb and xauth installed,
 use `QM_CHECK_PREVIEW_DIR=dist tools/check.sh` for the same gate. A checkout
@@ -40,9 +42,11 @@ with uncommitted changes can run the local package checks. Its build receipt
 records that the revision identifies the base checkout.
 
 To release, set `display_version`, then dispatch the `Release` workflow from
-`main` with the tag `v<display_version>`. It runs that Linux qualification and
+`main` with the tag `v<display_version>`. The publish job refuses any other
+ref. The workflow runs that Linux qualification and
 both platform gates at the dispatched revision, and its publish job fails if
 any of them failed, was skipped or ran another revision. It attaches the
 retained archive and detached checksum to a draft release. Set `publish` to
 publish at once. The canonical gate fails if the publish job stops depending on
-these gates. Do not create releases by hand.
+these gates or if a gate workflow uses `continue-on-error`. Do not create
+releases by hand.

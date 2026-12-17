@@ -11,6 +11,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$work"
+"$source_root/tools/check-public-tree-control.sh" "$work/public-tree"
 
 compiler=${CC:-cc}
 set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror

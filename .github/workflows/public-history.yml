@@ -27,7 +27,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install the preview test frontend
-        if: github.event_name == 'workflow_dispatch'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends retroarch xvfb xauth libgl1-mesa-dri
@@ -40,9 +39,9 @@ jobs:
           CC: clang
           QM_CHECK_ANALYZE: "1"
         run: tools/check.sh
-      - name: Run canonical source gate
+      - name: Run canonical source gate and packaged smoke
         env:
-          QM_CHECK_PREVIEW_DIR: ${{ github.event_name == 'workflow_dispatch' && 'dist' || '' }}
+          QM_CHECK_PREVIEW_DIR: dist
         run: tools/check.sh
       - name: Retain qualified bundle
         if: github.event_name == 'workflow_dispatch'

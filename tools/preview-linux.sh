@@ -14,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 stage="$work/stage"
 installed="$work/installed preview"
-mkdir -p "$stage" "$installed" "$work/config"
+mkdir -p "$stage" "$installed" "$work/config" "$work/home"
 compiler=${CC:-cc}
 archive=quartermuncher-linux-x86_64-preview.tar.gz
 
@@ -103,9 +103,12 @@ session=
 if command -v dbus-run-session > /dev/null 2>&1; then
     session='dbus-run-session --'
 fi
+# The launches, including the qualification below, must not read the caller's
+# RetroArch configuration.
+unset XDG_CONFIG_HOME
 for trial in 1 2; do
     # shellcheck disable=SC2086 # session is empty or two fixed words.
-    if ! timeout 30s xvfb-run -a $session retroarch --config "$work/config/retroarch.cfg" \
+    if ! HOME=$work/home timeout 30s xvfb-run -a $session retroarch --config "$work/config/retroarch.cfg" \
         -L "$core" "$fixture" --max-frames=4 --verbose > "$work/retroarch.log" 2>&1; then
         tail -80 "$work/retroarch.log" >&2
         exit 1
