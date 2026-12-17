@@ -70,6 +70,7 @@ expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
 ./test-consumer
 "$compiler" "$@" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase2.c" -o test-interactive
 ./test-interactive
+"$source_root/tools/retail-witness.sh" --authored
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
