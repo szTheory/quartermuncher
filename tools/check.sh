@@ -95,6 +95,31 @@ grep -q '^usage:' checkpoint-diagnostic
 printf '%s\n' 'checkpoint usage refused'
 "$source_root/tools/retail-witness.sh" --authored
 
+# Reference recipe refusals need neither ROMs nor MAME. An authored file stands
+# in for MAME, so every committed route parses up to the digest refusal.
+printf 'authored, not MAME\n' > authored-mame
+expect_recipe_refusal()
+{
+    expected=$1
+    shift
+    status=0
+    "$source_root/tools/mame-reference.sh" "$work/authored-mame" "$work" "$@" > recipe-diagnostic 2>&1 || status=$?
+    test "$status" -eq 2 && test "$(cat recipe-diagnostic)" = "$expected" ||
+        { cat recipe-diagnostic >&2; return 1; }
+}
+for bad in 'press jump 10 20' 'press coin 10 1790' 'press coin 20 10'; do
+    printf '%s\nmark authored 5 1 9\n' "$bad" > bad.route
+    expect_recipe_refusal 'Refused: bad route file.' "$work/recipe-out" 1 "$work/bad.route"
+done
+mkdir recipe-used
+: > recipe-used/kept
+expect_recipe_refusal 'Refused: the output directory is not empty.' "$work/recipe-used" 1
+for route in "$source_root"/tools/*.route; do
+    expect_recipe_refusal 'Refused: not the pinned MAME executable.' "$work/recipe-out" 1 "$route"
+done
+test ! -e recipe-out
+printf '%s\n' 'reference recipe refusals passed'
+
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
         "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
