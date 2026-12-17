@@ -52,7 +52,11 @@ compile()
         -I"$root/include" -I"$root/src" -I"$root/vendor/libretro" "$@"
 }
 
-# QM_WITNESS_CORE names a prebuilt core to judge instead of the checkout.
+# QM_WITNESS_CORE names a prebuilt core to judge instead of the checkout. The
+# authored controls judge this checkout, whatever the caller's environment holds.
+if [ "$1" = --authored ]; then
+    unset QM_WITNESS_CORE
+fi
 core=${QM_WITNESS_CORE:-$work/core.so}
 
 build_harness()
@@ -61,6 +65,8 @@ build_harness()
         compile -fPIC -shared "$root/src/qm_cpu.c" "$root/src/qm_machine.c" \
             "$root/src/qm_media.c" "$root/src/qm_video.c" "$root/src/qm_sound.c" \
             "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" -o "$core"
+    else
+        printf '%s\n' 'judging the prebuilt core named by QM_WITNESS_CORE' >&2
     fi
     compile "$root/tools/qm-witness.c" -ldl -o "$work/qm-witness"
 }

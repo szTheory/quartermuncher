@@ -153,7 +153,8 @@ status=0
 test "$status" -eq 2
 grep -q '^usage:' checkpoint-diagnostic
 printf '%s\n' 'checkpoint usage refused'
-"$source_root/tools/retail-witness.sh" --authored
+# An inherited prebuilt core must not stand in for the checkout.
+QM_WITNESS_CORE="$work/inherited-core.so" "$source_root/tools/retail-witness.sh" --authored
 
 # Reference recipe refusals need neither ROMs nor MAME. An authored file stands
 # in for MAME, so every committed route parses up to the digest refusal.
