@@ -186,7 +186,8 @@ if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
         "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
         "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c" \
         "$source_root/tests/test_cpu.c" "$source_root/src/qm_libretro.c" "$source_root/tools/qm-witness.c" \
-        "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c"
+        "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c" \
+        "$source_root/tests/test_witness_core.c"
 fi
 
 if [ -n "$preview_output" ]; then

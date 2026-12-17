@@ -274,6 +274,26 @@ case $1 in
     printf '%s\n' 'press coin 10 1790' > "$work/late.route"
     expect 2 'route frame cap refused' "$content" --route "$work/late.route" \
         --capture 5 "$work/refused.bgra"
+
+    # The retail audio rule needs retail content, so a stand-in core serves it.
+    # It must pass when silent and complete and fail each way of breaking that.
+    core=$work/audio-core.so
+    compile -fPIC -shared "$root/tests/test_witness_core.c" -o "$core"
+    printf 'QMFFsilent' > "$work/silent.qmff"
+    witness "$work/silent.qmff" --capture 6 "$work/silent.bgra" > "$work/control.log"
+    grep -qx 'audio silent samples=4829' "$work/control.log"
+    witness "$work/silent.qmff" --match "$work/silent.bgra" 1 1 6 0 > "$work/control.log"
+    grep -qx 'audio silent samples=4829' "$work/control.log"
+    printf '%s\n' 'retail audio accepted'
+    for fault in loud uneven bunched drift sample; do
+        printf 'QMFF%s' "$fault" > "$work/$fault.qmff"
+        expect 1 "retail audio refused: $fault" "$work/$fault.qmff" \
+            --capture 6 "$work/refused.bgra"
+        grep -q '^witness audio not silent and complete ' "$work/control.log"
+    done
+    expect 1 'retail audio refused in a match' "$work/loud.qmff" \
+        --match "$work/silent.bgra" 1 1 6 0
+    grep -q '^witness audio not silent and complete ' "$work/control.log"
     ;;
 --witness-negatives)
     cp "$3/witness.bgra" "$work/witness.bgra"
