@@ -49,7 +49,7 @@ typedef enum {
     OP_MOVE, OP_MOVEA, OP_CLR, OP_TST, OP_SCC,
     OP_MOVE_FROM_SR, OP_MOVE_CCR, OP_MOVE_SR, OP_ANDI_CCR, OP_ORI_CCR,
     OP_NOT, OP_AND, OP_OR, OP_EOR, OP_ADD, OP_SUB, OP_CMP,
-    OP_ADDA, OP_SUBA, OP_CMPA, OP_BTST, OP_SHIFT, OP_SWAP, OP_EXT
+    OP_ADDA, OP_SUBA, OP_CMPA, OP_BTST, OP_BCLR, OP_SBCD, OP_SHIFT, OP_SWAP, OP_EXT
 } operation;
 
 /* The type field of a shift or rotate. Arithmetic shifts are not accepted. */
@@ -195,6 +195,29 @@ static uint32_t shift(qm_cpu *cpu, uint32_t value, unsigned size, unsigned type,
         cpu->sr |= SR_CARRY;
     cpu->sr = (uint16_t)((cpu->sr & ~SR_EXTEND) | (extend ? SR_EXTEND : 0));
     return value;
+}
+
+/* Packed decimal destination - source - X. X and C are the decimal borrow, a
+ * nonzero result clears Z and a zero one leaves it. N takes bit 7 and V is
+ * cleared; the manual leaves both undefined, as it does invalid digits. */
+static uint32_t subtract_decimal(qm_cpu *cpu, uint32_t destination, uint32_t source)
+{
+    unsigned extend = (cpu->sr & SR_EXTEND) != 0u;
+    unsigned low = (destination & 15u) + 10u - (source & 15u) - extend;
+    unsigned low_borrow = low < 10u;
+    low -= low_borrow ? 0u : 10u;
+    unsigned high = ((destination >> 4) & 15u) + 10u - ((source >> 4) & 15u) - low_borrow;
+    unsigned borrow = high < 10u;
+    high -= borrow ? 0u : 10u;
+    uint32_t result = ((high << 4) + low) & 0xffu;
+    cpu->sr &= (uint16_t)~(SR_EXTEND | SR_NEGATIVE | SR_OVERFLOW | SR_CARRY);
+    if (result != 0u)
+        cpu->sr &= (uint16_t)~SR_ZERO;
+    if ((result & 0x80u) != 0u)
+        cpu->sr |= SR_NEGATIVE;
+    if (borrow != 0u)
+        cpu->sr |= SR_CARRY | SR_EXTEND;
+    return result;
 }
 
 static bool condition_true(const qm_cpu *cpu, unsigned condition)
@@ -529,9 +552,35 @@ static unsigned decode_bit_test(qm_cpu_instruction *in, uint16_t opcode, bool im
     return (immediate ? 8u : 4u) + ea_cycles(mode, size);
 }
 
-/* Line 0: immediate operations and BTST. */
-static unsigned decode_immediate(qm_cpu_instruction *in, uint16_t opcode)
+/* BCLR reads and writes the operand BTST only reads. On a data register the
+ * tables print a maximum; bits 0 to 15 are taken to cost two cycles less. */
+static unsigned decode_bit_clear(qm_cpu *cpu, uint16_t opcode, bool immediate)
 {
+    qm_cpu_instruction *in = &cpu->step;
+    unsigned mode = source_mode(opcode);
+    if (!allowed(mode, DATA_ALTERABLE))
+        return 0;
+    unsigned size = mode == EA_DN ? 4 : 1;
+    unsigned reg = (opcode >> 9) & 7u;
+    operands(in, OP_BCLR, size, EA_NONE, reg, mode, opcode & 7u);
+    in->condition = immediate;
+    in->words = (uint8_t)(in->words + immediate);
+    if (mode != EA_DN)
+        return (immediate ? 12u : 8u) + ea_cycles(mode, size);
+    uint32_t bit = cpu->data[reg];
+    if (immediate) {
+        uint16_t word;
+        if (!fetch(cpu, cpu->pc + 2, 1, &word))
+            return 0;
+        bit = word;
+    }
+    return (immediate ? 12u : 8u) + ((bit & 31u) < 16u ? 0u : 2u);
+}
+
+/* Line 0: immediate operations, BTST and BCLR. */
+static unsigned decode_immediate(qm_cpu *cpu, uint16_t opcode)
+{
+    qm_cpu_instruction *in = &cpu->step;
     if (opcode == 0x003cu || opcode == 0x023cu) {
         operands(in, opcode == 0x003cu ? OP_ORI_CCR : OP_ANDI_CCR, 2,
                  EA_IMM, 0, EA_NONE, 0);
@@ -541,6 +590,10 @@ static unsigned decode_immediate(qm_cpu_instruction *in, uint16_t opcode)
         return decode_bit_test(in, opcode, false);
     if ((opcode & 0xffc0u) == 0x0800u)
         return decode_bit_test(in, opcode, true);
+    if ((opcode & 0xf1c0u) == 0x0180u)
+        return decode_bit_clear(cpu, opcode, false);
+    if ((opcode & 0xffc0u) == 0x0880u)
+        return decode_bit_clear(cpu, opcode, true);
 
     operation op;
     switch (opcode >> 8) {
@@ -789,6 +842,14 @@ static unsigned decode_address(qm_cpu_instruction *in, uint16_t opcode)
     return base + ea_cycles(mode, size);
 }
 
+/* SBCD: between data registers, or between bytes by predecrement. */
+static unsigned decode_decimal(qm_cpu_instruction *in, uint16_t opcode)
+{
+    unsigned mode = (opcode & 0x0008u) != 0u ? EA_PREDEC : EA_DN;
+    operands(in, OP_SBCD, 1, mode, opcode & 7u, mode, (opcode >> 9) & 7u);
+    return mode == EA_DN ? 6 : 18;
+}
+
 /* Lines 8, 9, B, C and D: OR, SUB, CMP and EOR, AND, and ADD between a data
  * register and an effective address. */
 static unsigned decode_binary(qm_cpu_instruction *in, uint16_t opcode)
@@ -798,6 +859,9 @@ static unsigned decode_binary(qm_cpu_instruction *in, uint16_t opcode)
     unsigned mode = source_mode(opcode);
     unsigned reg = opcode & 7u, data = (opcode >> 9) & 7u;
     bool logical = line == 0x8u || line == 0xcu;
+    /* SBCD takes the register modes that OR Dn,<ea> cannot. */
+    if ((opcode & 0xf1f0u) == 0x8100u)
+        return decode_decimal(in, opcode);
     if ((opmode & 3u) == 3u) /* Multiply and divide are not accepted. */
         return logical ? 0 : decode_address(in, opcode);
 
@@ -825,14 +889,14 @@ static unsigned decode_binary(qm_cpu_instruction *in, uint16_t opcode)
     return (size == 4 ? 12u : 8u) + ea_cycles(mode, size);
 }
 
-/* LSL, LSR, ROR, ROXL and ROXR, on a data register or one bit of a word. */
+/* LSL, LSR, ROL, ROR, ROXL and ROXR, on a data register or one bit of a word. */
 static unsigned decode_shift(qm_cpu *cpu, uint16_t opcode)
 {
     qm_cpu_instruction *in = &cpu->step;
     bool memory = (opcode & 0x00c0u) == 0x00c0u;
     unsigned type = memory ? (opcode >> 9) & 7u : (opcode >> 3) & 3u;
     bool left = (opcode & 0x0100u) != 0u;
-    if (type != SHIFT_LOGICAL && type != SHIFT_EXTENDED && (type != SHIFT_ROTATE || left))
+    if (type != SHIFT_LOGICAL && type != SHIFT_EXTENDED && type != SHIFT_ROTATE)
         return 0;
     unsigned field = (opcode >> 9) & 7u;
     unsigned size, count, cycles;
@@ -862,7 +926,7 @@ static unsigned decode_instruction(qm_cpu *cpu, uint16_t opcode)
     qm_cpu_instruction *in = &cpu->step;
     switch (opcode >> 12) {
     case 0x0:
-        return decode_immediate(in, opcode);
+        return decode_immediate(cpu, opcode);
     case 0x1:
     case 0x2:
     case 0x3:
@@ -992,14 +1056,21 @@ static bool operate(qm_cpu *cpu, extension *ext)
             return false;
         set_status(cpu, value);
         return true;
-    case OP_BTST: {
+    case OP_BTST:
+    case OP_BCLR: {
         uint32_t bit = in->condition != 0 ? next_word(ext) : cpu->data[in->source_reg];
         operand tested = resolve(cpu, in->target, in->target_reg, size, ext);
         if (!load(cpu, tested, size, &old))
             return false;
+        uint32_t mask = UINT32_C(1) << (bit & (8u * size - 1u));
+        uint16_t before = cpu->sr;
         cpu->sr &= (uint16_t)~SR_ZERO;
-        if (((old >> (bit & (8u * size - 1u))) & 1u) == 0u)
+        if ((old & mask) == 0u)
             cpu->sr |= SR_ZERO;
+        if (in->operation == OP_BCLR && !store(cpu, tested, size, old & ~mask)) {
+            cpu->sr = before; /* A failed write changes no flags. */
+            return false;
+        }
         complete(cpu, tested, size);
         return true;
     }
@@ -1029,6 +1100,7 @@ static bool operate(qm_cpu *cpu, extension *ext)
     case OP_EOR:
     case OP_ADD:
     case OP_SUB:
+    case OP_SBCD:
     case OP_SHIFT:
         if (!load(cpu, target, size, &old))
             return false;
@@ -1036,6 +1108,8 @@ static bool operate(qm_cpu *cpu, extension *ext)
             value = add(cpu, old, value, size);
         } else if (in->operation == OP_SUB) {
             value = subtract(cpu, old, value, size);
+        } else if (in->operation == OP_SBCD) {
+            value = subtract_decimal(cpu, old, value);
         } else if (in->operation == OP_SHIFT) {
             value = shift(cpu, old, size, in->condition, in->quick);
         } else {
@@ -1207,6 +1281,8 @@ void qm_cpu_finish(qm_cpu *cpu)
     case OP_SUBA:
     case OP_CMPA:
     case OP_BTST:
+    case OP_BCLR:
+    case OP_SBCD:
     case OP_SHIFT:
     case OP_SWAP:
     case OP_EXT:

@@ -861,6 +861,7 @@ static void test_devices(void)
 /* BCLR in memory clears one bit of a byte, numbered modulo 8. */
 static void test_bclr(void)
 {
+    enum { SHORT_AT = 0x7000 }; /* Reachable by (xxx).W without sign extension. */
     static const struct {
         uint16_t words[4];
         uint8_t count;
@@ -872,14 +873,14 @@ static void test_bclr(void)
         {{0x03a0}, 1, 1, 0, 14},                        /* D1,-(A0) */
         {{0x03a8, 0x0004}, 2, -4, -4, 16},              /* D1,(d16,A0) */
         {{0x03b0, 0x9004}, 2, -4, -4, 18},              /* D1,(4,A0,A1.W) */
-        {{0x03b8, DATA_AT}, 2, 0, 0, 16},               /* D1,(xxx).W */
+        {{0x03b8, SHORT_AT}, 2, 0, 0, 16},              /* D1,(xxx).W */
         {{0x03b9, 0x0000, DATA_AT}, 3, 0, 0, 20},       /* D1,(xxx).L */
         {{0x0890, 9}, 2, 0, 0, 16},                     /* #9,(A0) */
         {{0x0898, 9}, 2, 0, 1, 16},
         {{0x08a0, 9}, 2, 1, 0, 18},
         {{0x08a8, 9, 0x0004}, 3, -4, -4, 20},
         {{0x08b0, 9, 0x9004}, 3, -4, -4, 22},
-        {{0x08b8, 9, DATA_AT}, 3, 0, 0, 20},
+        {{0x08b8, 9, SHORT_AT}, 3, 0, 0, 20},
         {{0x08b9, 9, 0x0000, DATA_AT}, 4, 0, 0, 24}
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -889,10 +890,11 @@ static void test_bclr(void)
             cpu.sr = 0x2700 | FLAG_X | FLAG_N | FLAG_V | FLAG_C;
             cpu.data[1] = 9;
             cpu.address[0] = DATA_AT + (uint32_t)cases[i].operand;
-            poke(DATA_AT, 1, set ? 0xff : 0xfd);
+            uint32_t at = (cases[i].words[0] & 0x3fu) == 0x38u ? SHORT_AT : DATA_AT;
+            poke(at, 1, set ? 0xff : 0xfd);
             unsigned cycles = run(&cpu, cases[i].words, cases[i].count);
             unsigned expected = FLAG_X | FLAG_N | FLAG_V | FLAG_C | (set ? 0 : FLAG_Z);
-            if (cycles != cases[i].cycles || peek(DATA_AT, 1) != 0xfd ||
+            if (cycles != cases[i].cycles || peek(at, 1) != 0xfd ||
                 cpu.sr != (0x2700 | expected) || cpu.pc != CODE_AT + 2u * cases[i].count ||
                 cpu.address[0] != DATA_AT + (uint32_t)cases[i].after) {
                 fprintf(stderr, "bclr %04x: cycles=%u SR=%04x\n",
