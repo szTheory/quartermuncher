@@ -1,0 +1,226 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The retail input and video path through the libretro adapter, on authored
+ * content. The adapter object is built with its retail bundle loader renamed to
+ * qm_test_load_retail, which installs one of the programs below. Each program
+ * shows one guest input word as the background colour. */
+#include "libretro.h"
+#include "qm_ffight.h"
+
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+qm_ffight_result qm_test_load_retail(qm_machine *machine, const void *data, size_t size);
+
+enum { PLAYERS_WORD = 0x0000, SYSTEM_WORD = 0x0018, NO_LOCKOUT_WRITE = -1 };
+
+static unsigned input_word; /* Low half of the address the program reads. */
+static int lockout_write;   /* Word stored at 0x800030 first, if any. */
+static bool stopping;       /* The program ends in an illegal instruction. */
+
+static size_t put_words(uint8_t *program, size_t at, const uint16_t *words, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        program[at++] = (uint8_t)(words[i] >> 8);
+        program[at++] = (uint8_t)words[i];
+    }
+    return at;
+}
+
+#define PUT(...) do { \
+        static const uint16_t words_[] = {__VA_ARGS__}; \
+        at = put_words(cart->program, at, words_, sizeof(words_) / sizeof(words_[0])); \
+    } while (0)
+
+qm_ffight_result qm_test_load_retail(qm_machine *machine, const void *data, size_t size)
+{
+    (void)data;
+    (void)size;
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    if (!cart)
+        return QM_FFIGHT_MEMORY;
+    size_t at = 0;
+    PUT(0x00ff, 0x8000, 0x0000, 0x0008); /* Stack and entry. */
+    PUT(0x33fc, 0x0020, 0x0080, 0x016a); /* Copy palette page 5 only. */
+    if (lockout_write != NO_LOCKOUT_WRITE) {
+        const uint16_t store[] = {0x33fc, (uint16_t)lockout_write, 0x0080, 0x0030};
+        at = put_words(cart->program, at, store, 4);
+    }
+    const uint16_t read[] = {0x3039, 0x0080, (uint16_t)input_word}; /* Loop. */
+    at = put_words(cart->program, at, read, 3);
+    PUT(0x33c0, 0x0090, 0xc3fe);         /* The background entry of page 5. */
+    PUT(0x33fc, 0x90c0, 0x0080, 0x010a); /* Copy the palette. */
+    if (stopping)
+        PUT(0x4afc);                     /* ILLEGAL. */
+    else
+        PUT(0x60ea);                     /* Back to the read. */
+    cart->program_size = 0x100;
+    cart->cps_startup = true;
+    cart->cps_b_04 = true;
+    qm_machine_install_cart(machine, cart);
+    return QM_FFIGHT_OK;
+}
+
+static unsigned pad[2];
+static unsigned videos;
+static unsigned polls;
+static unsigned errors;
+static uint32_t pixel;
+static bool blank;
+static char error_log[256];
+
+static void on_log(enum retro_log_level level, const char *format, ...)
+{
+    if (level != RETRO_LOG_ERROR)
+        return;
+    ++errors;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(error_log, sizeof(error_log), format, args);
+    va_end(args);
+}
+
+static bool frontend(unsigned command, void *data)
+{
+    if (command == RETRO_ENVIRONMENT_GET_LOG_INTERFACE) {
+        ((struct retro_log_callback *)data)->log = on_log;
+        return true;
+    }
+    return command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT ||
+           command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS;
+}
+
+static void on_video(const void *data, unsigned width, unsigned height, size_t pitch)
+{
+    assert(data && width == 384 && height == 224 && pitch == width * sizeof(uint32_t));
+    const uint32_t *pixels = data;
+    pixel = pixels[0];
+    blank = true;
+    for (size_t i = 0; i < (size_t)width * height; ++i)
+        blank = blank && pixels[i] == 0;
+    ++videos;
+}
+
+static void on_poll(void) { ++polls; }
+
+static int16_t on_input(unsigned port, unsigned device, unsigned index, unsigned id)
+{
+    assert(port < 2 && device == RETRO_DEVICE_JOYPAD && index == 0 && id < 16);
+    return (pad[port] & (1u << id)) != 0u;
+}
+
+static void load(unsigned word, int lockout, bool stop)
+{
+    input_word = word;
+    lockout_write = lockout;
+    stopping = stop;
+    struct retro_game_info game = {.data = qm_ffight_bundle_header,
+                                   .size = QM_FFIGHT_BUNDLE_HEADER_SIZE};
+    assert(retro_load_game(&game));
+}
+
+/* One frame with one control held, or none when the mask is zero. */
+static void step(unsigned port, unsigned mask)
+{
+    unsigned total = videos + 1;
+    unsigned polled = polls + 1;
+    pad[0] = pad[1] = 0;
+    pad[port] = mask;
+    retro_run();
+    assert(videos == total && polls == polled);
+}
+
+/* The colour the palette copy makes of one guest word: a brightness nibble
+ * scales the red, green and blue nibbles. */
+static uint32_t colour(uint16_t word)
+{
+    uint32_t gain = 15u + 2u * (uint32_t)(word >> 12);
+    uint32_t red = ((word >> 8) & 15u) * 17u * gain / 45u;
+    uint32_t green = ((word >> 4) & 15u) * 17u * gain / 45u;
+    uint32_t blue = (word & 15u) * 17u * gain / 45u;
+    return (red << 16) | (green << 8) | blue;
+}
+
+typedef struct {
+    unsigned port;
+    unsigned id;
+    uint16_t word; /* The guest word while only this control is held. */
+} control;
+
+static const control player_controls[] = {
+    {0, RETRO_DEVICE_ID_JOYPAD_RIGHT, 0xfffe}, {0, RETRO_DEVICE_ID_JOYPAD_LEFT, 0xfffd},
+    {0, RETRO_DEVICE_ID_JOYPAD_DOWN, 0xfffb},  {0, RETRO_DEVICE_ID_JOYPAD_UP, 0xfff7},
+    {0, RETRO_DEVICE_ID_JOYPAD_B, 0xffef},     {0, RETRO_DEVICE_ID_JOYPAD_A, 0xffdf},
+    {0, RETRO_DEVICE_ID_JOYPAD_Y, 0xffbf},
+    {1, RETRO_DEVICE_ID_JOYPAD_RIGHT, 0xfeff}, {1, RETRO_DEVICE_ID_JOYPAD_LEFT, 0xfdff},
+    {1, RETRO_DEVICE_ID_JOYPAD_DOWN, 0xfbff},  {1, RETRO_DEVICE_ID_JOYPAD_UP, 0xf7ff},
+    {1, RETRO_DEVICE_ID_JOYPAD_B, 0xefff},     {1, RETRO_DEVICE_ID_JOYPAD_A, 0xdfff},
+    {1, RETRO_DEVICE_ID_JOYPAD_Y, 0xbfff}
+};
+
+static const control system_controls[] = {
+    {0, RETRO_DEVICE_ID_JOYPAD_SELECT, 0xfeff}, {1, RETRO_DEVICE_ID_JOYPAD_SELECT, 0xfdff},
+    {0, RETRO_DEVICE_ID_JOYPAD_START, 0xefff},  {1, RETRO_DEVICE_ID_JOYPAD_START, 0xdfff}
+};
+
+static void check_controls(unsigned word, const control *controls, size_t count)
+{
+    load(word, NO_LOCKOUT_WRITE, false);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        step(0, 0);
+        assert(pixel == 0xffffff);
+        for (size_t i = 0; i < count; ++i) {
+            step(controls[i].port, 1u << controls[i].id);
+            assert(pixel == colour(controls[i].word));
+            step(controls[i].port, 0);
+            assert(pixel == 0xffffff);
+        }
+        retro_reset();
+    }
+}
+
+int main(void)
+{
+    retro_set_environment(frontend);
+    retro_set_video_refresh(on_video);
+    retro_set_input_poll(on_poll);
+    retro_set_input_state(on_input);
+    retro_init();
+
+    check_controls(PLAYERS_WORD, player_controls,
+                   sizeof(player_controls) / sizeof(player_controls[0]));
+    check_controls(SYSTEM_WORD, system_controls,
+                   sizeof(system_controls) / sizeof(system_controls[0]));
+
+    const unsigned coin = 1u << RETRO_DEVICE_ID_JOYPAD_SELECT;
+    const unsigned start = 1u << RETRO_DEVICE_ID_JOYPAD_START;
+
+    load(SYSTEM_WORD, 0x0000, false); /* Both coins locked. */
+    step(0, coin);
+    assert(pixel == 0xffffff);
+    step(1, coin);
+    assert(pixel == 0xffffff);
+    step(0, start);
+    assert(pixel == colour(0xefff));
+
+    load(SYSTEM_WORD, 0x0400, false); /* Coin 1 open, coin 2 locked. */
+    step(0, coin);
+    assert(pixel == colour(0xfeff));
+    step(1, coin);
+    assert(pixel == 0xffffff);
+
+    assert(errors == 0);
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, true);
+    step(0, 0);
+    assert(blank && errors == 1);
+    assert(strstr(error_log, "QuarterMuncher guest stopped at cycle ") == error_log);
+    assert(strchr(error_log, '/') == NULL);
+    step(0, 0);
+    assert(blank && errors == 1);
+
+    retro_deinit();
+    puts("authored retail controls, coin lockout, video and guest stop passed");
+    return EXIT_SUCCESS;
+}

@@ -192,8 +192,7 @@ static uint32_t sample_input(void)
             if (input_state(port, RETRO_DEVICE_JOYPAD, 0, binds[i]))
                 buttons |= UINT32_C(1) << (8 * port + i);
         }
-        if (input_state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT))
-            buttons |= UINT32_C(1) << (16 + 2 * port);
+        if (input_state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT)) buttons |= UINT32_C(1) << (16 + 2 * port); /* mutate: adapter-coin */
         if (input_state(port, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START))
             buttons |= UINT32_C(1) << (17 + 2 * port);
     }
@@ -266,8 +265,7 @@ void retro_run(void)
             video(blank_frame, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
         return;
     }
-    if (video)
-        video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
+    if (video) video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch); /* mutate: frame-video */
     if (retail)
         return; /* The retail board has no emulated sound. */
     send_audio(&frame);

@@ -21,18 +21,65 @@ set -- "$@" -I"$source_root/include"
 "$compiler" "$@" -I"$source_root/tests" -fsyntax-only "$source_root/tools/write-preview-fixture.c"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/tests/test_installed_core.c"
 "$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_ffight.c"
+
+# The retail input and video path through the adapter runs first, so a broken
+# mapping is reported by this test. Only this build renames the bundle loader.
+retail_loader=-Dqm_machine_load_ffight_bundle=qm_test_load_retail
+"$compiler" "$@" "$retail_loader" -I"$source_root/src" -I"$source_root/vendor/libretro" -c "$source_root/src/qm_libretro.c" -o retail-libretro.o
+"$compiler" "$@" -I"$source_root/src" -I"$source_root/vendor/libretro" -c "$source_root/tests/test_retail_libretro.c" -o retail-test.o
+"$compiler" "$@" retail-libretro.o retail-test.o qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o -o test-retail-libretro
+./test-retail-libretro
+
+# The shared core through dlopen, built with the same flags as the tests.
+"$compiler" "$@" -fPIC -shared -I"$source_root/src" -I"$source_root/vendor/libretro" \
+    "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" \
+    "$source_root/src/qm_sound.c" "$source_root/src/qm_ffight.c" "$source_root/src/qm_libretro.c" -o authored-core.so
+"$compiler" "$@" -I"$source_root/tests" "$source_root/tools/write-preview-fixture.c" -o write-fixture
+./write-fixture authored.qmd
+"$compiler" "$@" -I"$source_root/vendor/libretro" "$source_root/tests/test_installed_core.c" -ldl -o test-installed
+version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$source_root/packaging/quartermuncher_libretro.info")
+./test-installed "$work/authored-core.so" authored.qmd "$version"
+
 "$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_ffight.c" -o test-ffight
 "$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-ffight.c" -o verify-ffight
 "$compiler" "$@" -I"$source_root/src" qm_video.o "$source_root/tests/test_video.c" -o test-video
 ./test-video
 "$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_cpu.c" -o test-cpu
 ./test-cpu
-# Mutation control: without the marked line, test-cpu must fail. Warnings are
-# not errors here, so a value the line leaves unused cannot stand in for it.
-for mutant in stack-swap zero-flag; do
-    test "$(grep -c "mutate: $mutant" "$source_root/src/qm_cpu.c")" -eq 1
-    sed "/mutate: $mutant/d" "$source_root/src/qm_cpu.c" > mutant.c
-    "$compiler" "$@" -Wno-error -I"$source_root/src" mutant.c qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_cpu.c" -o test-mutant > mutant.log 2>&1 ||
+# Mutation control: without the marked line, the named test must fail. Warnings
+# are not errors here, so a value the line leaves unused cannot stand in for it.
+for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
+    retail-input:qm_machine:retail coin-lockout:qm_machine:retail \
+    adapter-coin:qm_libretro:retail frame-video:qm_libretro:retail; do
+    mutant=${case%%:*}
+    test_name=${case##*:}
+    unit=${case#*:}
+    unit=${unit%:*}
+    test "$(grep -c "mutate: $mutant" "$source_root/src/$unit.c")" -eq 1
+    sed "/mutate: $mutant/d" "$source_root/src/$unit.c" > mutant.c
+    define=
+    if [ "$unit" = qm_libretro ]; then
+        define=$retail_loader
+    fi
+    # test-cpu links as source; the retail test links its prebuilt objects.
+    if [ "$test_name" = cpu ]; then
+        set_test=$source_root/tests/test_cpu.c
+    else
+        set_test=retail-test.o
+    fi
+    adapter=retail-libretro.o
+    ffight=qm_ffight.o
+    cpu=qm_cpu.o
+    machine=qm_machine.o
+    case $unit in
+        qm_cpu) cpu=mutant.o ;;
+        qm_machine) machine=mutant.o ;;
+        qm_libretro) adapter=mutant.o ;;
+    esac
+    test "$test_name" = retail || { adapter=; ffight=; }
+    { "$compiler" "$@" -Wno-error ${define:+"$define"} -I"$source_root/src" -I"$source_root/vendor/libretro" -c mutant.c -o mutant.o &&
+        "$compiler" "$@" -Wno-error -I"$source_root/src" ${adapter:+"$adapter"} ${ffight:+"$ffight"} \
+            "$cpu" "$machine" qm_media.o qm_video.o qm_sound.o "$set_test" -o test-mutant; } > mutant.log 2>&1 ||
         { cat mutant.log; printf 'mutant %s did not compile\n' "$mutant" >&2; exit 1; }
     if (./test-mutant) > mutant.log 2>&1; then
         printf 'mutant %s survived\n' "$mutant" >&2
@@ -121,10 +168,11 @@ test ! -e recipe-out
 printf '%s\n' 'reference recipe refusals passed'
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
-    "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
+    "$compiler" "$@" -I"$source_root/src" -I"$source_root/vendor/libretro" --analyze -Xanalyzer -analyzer-werror \
         "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
         "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c" \
-        "$source_root/tests/test_cpu.c"
+        "$source_root/tests/test_cpu.c" "$source_root/src/qm_libretro.c" "$source_root/tools/qm-witness.c" \
+        "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c"
 fi
 
 if [ -n "$preview_output" ]; then
