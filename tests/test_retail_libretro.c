@@ -2,8 +2,10 @@
 /* The retail input and video path through the libretro adapter, on authored
  * content. The adapter object is built with its retail bundle loader renamed to
  * qm_test_load_retail, which installs one of the programs below. Each program
- * shows one guest input word as the background colour. */
+ * shows one guest input word as the background colour. Retail frames also carry
+ * silence at the frame rate. */
 #include "libretro.h"
+#include "phase2_fixture.h"
 #include "qm_ffight.h"
 
 #include <assert.h>
@@ -70,6 +72,20 @@ static unsigned errors;
 static uint32_t pixel;
 static bool blank;
 static char error_log[256];
+static unsigned batches;
+static uint64_t frames_run; /* Since the last load or reset. */
+static uint64_t samples_run;
+static bool nonzero_pcm;
+static size_t batch_size;
+
+static size_t on_audio(const int16_t *samples, size_t frames)
+{
+    for (size_t i = 0; i < 2 * frames; ++i)
+        nonzero_pcm = nonzero_pcm || samples[i] != 0;
+    batch_size = frames;
+    ++batches;
+    return frames;
+}
 
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
@@ -119,6 +135,13 @@ static void load(unsigned word, int lockout, bool stop)
     struct retro_game_info game = {.data = qm_ffight_bundle_header,
                                    .size = QM_FFIGHT_BUNDLE_HEADER_SIZE};
     assert(retro_load_game(&game));
+    frames_run = samples_run = 0;
+}
+
+static void reset(void)
+{
+    retro_reset();
+    frames_run = samples_run = 0;
 }
 
 /* One frame with one control held, or none when the mask is zero. */
@@ -128,8 +151,13 @@ static void step(unsigned port, unsigned mask)
     unsigned polled = polls + 1;
     pad[0] = pad[1] = 0;
     pad[port] = mask;
+    unsigned batch = batches + 1;
+    nonzero_pcm = false;
     retro_run();
-    assert(videos == total && polls == polled);
+    assert(videos == total && polls == polled && batches == batch);
+    assert(!nonzero_pcm && (batch_size == 804 || batch_size == 805));
+    samples_run += batch_size;
+    assert(samples_run == ++frames_run * 167680 * 48000 / 10000000);
 }
 
 /* The colour the palette copy makes of one guest word: a brightness nibble
@@ -177,14 +205,48 @@ static void check_controls(unsigned word, const control *controls, size_t count)
             step(controls[i].port, 0);
             assert(pixel == 0xffffff);
         }
-        retro_reset();
+        reset();
     }
+}
+
+/* One batch per call with the exact total, over several hundred frames and
+ * again after a reset. */
+static void check_silence(void)
+{
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (unsigned i = 0; i < 400; ++i)
+            step(0, 0);
+        reset();
+    }
+}
+
+/* Play the authored diagnostic until it sounds, then load retail content. */
+static void check_silence_after_diagnostic(void)
+{
+    uint8_t *fixture = phase2_fixture_make(0);
+    assert(fixture);
+    struct retro_game_info game = {.data = fixture, .size = PHASE2_BYTES};
+    assert(retro_load_game(&game));
+    free(fixture);
+    bool sounded = false;
+    for (unsigned i = 0; i < 3; ++i) {
+        pad[0] = 1u << (i < 2 ? RETRO_DEVICE_ID_JOYPAD_SELECT : RETRO_DEVICE_ID_JOYPAD_START);
+        nonzero_pcm = false;
+        retro_run();
+        sounded = sounded || nonzero_pcm;
+    }
+    assert(sounded);
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
+    step(0, 0);
+    step(0, 0);
 }
 
 int main(void)
 {
     retro_set_environment(frontend);
     retro_set_video_refresh(on_video);
+    retro_set_audio_sample_batch(on_audio);
     retro_set_input_poll(on_poll);
     retro_set_input_state(on_input);
     retro_init();
@@ -211,16 +273,26 @@ int main(void)
     step(1, coin);
     assert(pixel == 0xffffff);
 
+    check_silence();
+    check_silence_after_diagnostic();
+
+    /* The silence continues, without a gap in the total, after a guest stop and
+     * through a reset back into it. */
     assert(errors == 0);
     load(PLAYERS_WORD, NO_LOCKOUT_WRITE, true);
     step(0, 0);
     assert(blank && errors == 1);
     assert(strstr(error_log, "QuarterMuncher guest stopped at cycle ") == error_log);
     assert(strchr(error_log, '/') == NULL);
-    step(0, 0);
+    for (unsigned i = 0; i < 400; ++i)
+        step(0, 0);
     assert(blank && errors == 1);
+    reset();
+    for (unsigned i = 0; i < 8; ++i)
+        step(0, 0);
+    assert(blank && errors == 2);
 
     retro_deinit();
-    puts("authored retail controls, coin lockout, video and guest stop passed");
+    puts("authored retail controls, coin lockout, video, silence and guest stop passed");
     return EXIT_SUCCESS;
 }
