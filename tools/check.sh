@@ -25,6 +25,8 @@ set -- "$@" -I"$source_root/include"
 "$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-ffight.c" -o verify-ffight
 "$compiler" "$@" -I"$source_root/src" qm_video.o "$source_root/tests/test_video.c" -o test-video
 ./test-video
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_cpu.c" -o test-cpu
+./test-cpu
 expect_refusal()
 {
     expected=$1
@@ -83,7 +85,8 @@ printf '%s\n' 'checkpoint usage refused'
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
         "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
-        "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c"
+        "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c" \
+        "$source_root/tests/test_cpu.c"
 fi
 
 if [ -n "$preview_output" ]; then

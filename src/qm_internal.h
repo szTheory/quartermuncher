@@ -2,6 +2,7 @@
 #ifndef QM_INTERNAL_H
 #define QM_INTERNAL_H
 
+#include "qm_cpu.h"
 #include "qm_machine.h"
 #include "qm_sound.h"
 
@@ -36,6 +37,8 @@ typedef struct {
 } qm_cpu_state;
 
 qm_cpu_state qm_machine_cpu_state(const qm_machine *machine);
+/* The machine's guest bus, for authored controls. It borrows the machine. */
+qm_cpu_bus qm_machine_bus(const qm_machine *machine);
 
 /* Guest word accesses to the board identification register since cold reset. */
 typedef struct {

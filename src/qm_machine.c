@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "qm_internal.h"
-#include "qm_cpu.h"
 #include "qm_video.h"
 
 #include <assert.h>
@@ -214,6 +213,11 @@ qm_cpu_state qm_machine_cpu_state(const qm_machine *machine)
     memcpy(state.address, machine->cpu.address, sizeof(state.address));
     memcpy(state.data, machine->cpu.data, sizeof(state.data));
     return state;
+}
+
+qm_cpu_bus qm_machine_bus(const qm_machine *machine)
+{
+    return machine->cpu.bus;
 }
 
 qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine)
