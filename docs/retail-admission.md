@@ -124,8 +124,20 @@ EOF
 Record the core's admission line, any palette RAM self-test return, the
 "retail guest still running" line near the end of the run and any guest
 fault. The core draws the frames the guest renders: self-test screens, the
-warning notice and then the story introduction. It provides no PCM for this
-set and ignores controls.
+warning notice and then the story introduction. For this set it delivers
+silent PCM and no game sound.
+
+A scripted harness that drives the core through the libretro interface gave
+it a coin, Start, a direction and button 1. These reached and confirmed
+character selection. The guest stops about one second after the confirm, and
+character selection left alone times out into the same stop. To repeat a
+checkpoint, pass the play route to the witness with the private reference
+described below:
+
+```sh
+tools/retail-witness.sh --route tools/ffight-play.route \
+    "$private_dir/ffight.qmff" "$play_reference_dir" k2-select 1001 1
+```
 
 The installed core runs until you quit. Test runs are bounded at 30 emulated
 seconds and 120 host seconds per process, and behavior is

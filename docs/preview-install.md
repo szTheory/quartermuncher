@@ -74,27 +74,44 @@ the warning notice from about 2 seconds and the story introduction from about
 12 seconds. Its first complete page appears at about 16 seconds. The title
 screen was not observed within the tested window.
 
+A scripted harness that drives the core through the libretro interface gave
+it these inputs: a coin (RetroPad Select), Start, a direction and button 1
+(RetroPad B). Coin and Start reached character selection, the direction moved
+the highlight and button 1 confirmed the fighter. Without a coin or without
+Start, selection was not reached. One highlight move and one fighter were
+tried.
+
+About one second after the confirm, the guest stops and the screen goes
+blank. Character selection left alone times out into the same stop.
+
 The core runs until you quit. Behavior is untested past 30 emulated seconds.
 A guest fault stops the guest and is reported in the RetroArch log.
 
 ## What is not qualified
 
-- Audio is silent for Final Fight. No sound hardware is emulated for it.
-- Retail content ignores your controls. Play is unqualified.
+- Final Fight has no game sound. No sound hardware is emulated for it. The
+  core delivers silent samples so that the frontend can pace itself. Pacing
+  was measured in an emulated Linux container, not on a desktop.
+- Play past character selection is unqualified.
 - Save states are unsupported.
 - ES-DE integration, physical Steam Deck play and other operating systems
   are unqualified.
-- Sprites, tile priority masks, rowscroll, flip screen and stars are not
-  drawn.
+- Sprites are drawn. They have been compared with reference pixels from the
+  game only at the declared checkpoints up to character selection. Sprite
+  priority, block sprites and vertical flip have tests with authored data
+  only.
+- Rowscroll, flip screen and stars are not drawn.
 - Scroll3 is drawn and has authored tests. It has not been compared
   separately with reference pixels from the game.
-- MULU, MULS, DIVU, DIVS and BCD instructions are unimplemented and stop the
-  guest. STOP works only in its supervisor form. Arithmetic shifts, ROL,
-  EORI, NEG, LINK and other forms not seen in the tested window also stop it.
+- MULU, MULS, DIVU, DIVS, ABCD and NBCD are unimplemented and stop the
+  guest. STOP works only in its supervisor form. Arithmetic shifts, EORI,
+  NEG, LINK and other forms not seen in the tested window also stop it.
 
 ## Known differences from the reference
 
-The acceptance check compares one declared story page, not every frame. In a
+The acceptance check compares one declared story page, not every frame. The
+counts below were measured on 0.1.0-preview.2, which did not draw sprites,
+and have not been measured again. In a
 native build compared with pinned MAME over 1789 frames, pixels differed on
 350 frames, graphics RAM on 53 and work RAM on 1077. 68 frames showed a
 picture that no reference frame showed, and 65 reference frames showed a

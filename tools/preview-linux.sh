@@ -48,7 +48,8 @@ fi
         'Scope: authored diagnostic on Linux x86-64 RetroArch' \
         'Scope: Final Fight (World, set 1) attract witness with locally prepared owner media' \
         'Behavior is untested past 30 emulated seconds' \
-        'Unqualified: play, audio, sprites, tile priority, rowscroll, flip screen, stars' \
+        'Scope: Final Fight retail sprites compared with the reference only at declared checkpoints up to character selection' \
+        'Unqualified: game sound, play past character selection, tile priority, rowscroll, flip screen, stars' \
         'Unqualified: ES-DE dispatch and physical Deck play' \
         'No scroll layer is deferred; scroll3 is not compared separately with retail reference pixels'
 } > "$stage/BUILD.txt"
