@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "phase2_fixture.h"
 #include "qm_ffight.h"
 #include "qm_video.h"
 
@@ -434,6 +435,17 @@ static void put_words(uint8_t *program, size_t offset, const uint16_t *words, si
         put_word(program, offset + 2 * i, words[i]);
 }
 
+/* Frame number `frames` since reset is silent, and the samples so far match the
+ * elapsed machine time. */
+static void expect_silence(const qm_frame *frame, uint64_t frames, uint64_t *samples)
+{
+    assert(frame->pcm_count == 804 || frame->pcm_count == 805);
+    for (size_t i = 0; i < frame->pcm_count; ++i)
+        assert(frame->pcm[i] == 0);
+    *samples += frame->pcm_count;
+    assert(*samples == frames * 167680 * QM_AUDIO_RATE / 10000000);
+}
+
 static void test_retail_frame(void)
 {
     enum { FRAME = 167680 };
@@ -473,13 +485,22 @@ static void test_retail_frame(void)
     /* A partial earlier run does not shift the frame boundary. */
     qm_frame frame;
     assert(qm_machine_run_frame(machine, 0, &frame));
-    assert(frame.cycles == FRAME && frame.pcm_count == 0);
+    assert(frame.cycles == FRAME);
+    uint64_t samples = 0;
+    expect_silence(&frame, 1, &samples);
     assert(frame.pixels[0] == 0x0000ff && frame.pixels[7] == 0x0000ff && frame.pixels[8] == 0);
     assert(qm_machine_run_frame(machine, 0, &frame));
     assert(frame.cycles == 2 * FRAME && frame.pixels[0] == 0);
-    for (unsigned i = 3; i <= 120; ++i)
+    expect_silence(&frame, 2, &samples);
+    for (unsigned i = 3; i <= 120; ++i) {
         assert(qm_machine_run_frame(machine, 0, &frame));
+        expect_silence(&frame, i, &samples);
+    }
     assert(frame.cycles == 120u * FRAME && frame.cycles > 10000000);
+
+    /* Reset drops the remainder: without it the next frame would have 805. */
+    assert(qm_machine_reset(machine));
+    assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count == 804);
 
     /* The word operand is sign-extended, out of this program. */
     put_word(cart->program, 0x3a, 0x8000);
@@ -548,9 +569,41 @@ static void test_sprite_latch(void)
     qm_machine_destroy(machine);
 }
 
+/* A retail cartridge never plays what a diagnostic left on the same machine. */
+static void test_silence_after_diagnostic(void)
+{
+    static const uint16_t program[] = {0x00ff, 0x8000, 0x0000, 0x0008, 0x60fe};
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(0);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    free(fixture);
+    assert(qm_machine_reset(machine));
+    qm_frame frame;
+    assert(qm_machine_run_frame(machine, QM_P1_COIN, &frame));
+    assert(qm_machine_run_frame(machine, QM_P1_START, &frame));
+    bool sounded = false;
+    for (size_t i = 0; i < frame.pcm_count; ++i)
+        sounded = sounded || frame.pcm[i] != 0;
+    assert(sounded);
+
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    assert(cart);
+    put_words(cart->program, 0, program, sizeof(program) / sizeof(program[0]));
+    cart->program_size = 0x100;
+    cart->cps_startup = true;
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    uint64_t samples = 0;
+    expect_silence(&frame, 1, &samples);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     test_retail_frame();
+    test_silence_after_diagnostic();
     test_sprite_latch();
     test_startup_devices();
     test_graphics_loop();

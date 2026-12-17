@@ -810,7 +810,7 @@ static void test_devices(void)
     qm_frame frame;
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
         assert(qm_machine_run_frame(machine, inputs[i].buttons, &frame));
-        assert(frame.pcm_count == 0);
+        assert(frame.pcm_count == 804 || frame.pcm_count == 805);
         expect_inputs(bus, inputs[i].players, inputs[i].system);
     }
     assert(qm_machine_run_frame(machine, UINT32_MAX, &frame));
@@ -843,7 +843,7 @@ static void test_devices(void)
 
     /* The sound latch is accepted and discarded. */
     put(bus, 0x800180, 2, 0x12);
-    assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count == 0);
+    assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count >= 804);
     uint32_t value = 0;
     static const uint32_t unreadable[] = {0x800030, 0x800180, 0x800002, 0x800020};
     for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i)
