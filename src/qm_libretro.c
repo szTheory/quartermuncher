@@ -83,7 +83,7 @@ void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
         .library_name = "QuarterMuncher",
-        .library_version = "0.1.0-preview.2",
+        .library_version = "0.1.0-preview.3",
         .valid_extensions = "qmd|qmff",
         .need_fullpath = false,
         .block_extract = true

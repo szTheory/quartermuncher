@@ -1,11 +1,28 @@
-# QuarterMuncher Linux preview
+# QuarterMuncher 0.1.0-preview.3 for Linux
 
-Use this package with Linux x86-64 RetroArch. It holds the core, its info
-file and an authored diagnostic. It holds no game media.
+- Final Fight (World, set 1) is the only commercial set.
+- The supported route is coin, Start, fighter selection, then movement and
+  attack in the first section.
+- There is no game sound.
+
+The package holds the core, its info file and an authored diagnostic. It
+holds no game media.
+
+## What you need
+
+- Linux x86-64.
+- RetroArch. The tested one is 1.18.0 from Ubuntu 24.04. Flatpak, Snap and
+  Steam builds are not tried.
+- A C compiler and git.
+- Your own twelve loose runtime files for Final Fight (World, set 1).
+
+Run the command blocks below in order, in one shell. The only lines to edit
+are the two paths in the first Final Fight step.
 
 ## Check the download
 
-Put the archive and its detached checksum in the same directory, then run:
+Put the archive and its detached checksum in the same directory, then run
+this from that directory:
 
 ```sh
 sha256sum -c quartermuncher-linux-x86_64-preview.tar.gz.sha256
@@ -13,6 +30,7 @@ mkdir quartermuncher-preview
 tar -xzf quartermuncher-linux-x86_64-preview.tar.gz -C quartermuncher-preview
 cd quartermuncher-preview
 sha256sum -c PAYLOAD.SHA256
+package_dir=$(pwd)
 ```
 
 `BUILD.txt` records the source revision, whether the source tree was clean,
@@ -31,6 +49,7 @@ for manual directory setup.
 Load `quartermuncher-diagnostic.qmd` with the core, or launch it directly:
 
 ```sh
+cd "$package_dir"
 retroarch -L ./quartermuncher_libretro.so ./quartermuncher-diagnostic.qmd
 ```
 
@@ -40,18 +59,30 @@ The authored program makes a short cue on Start.
 ## Final Fight (World, set 1)
 
 Only this exact set is accepted, as media you own, prepared on your machine.
-You need the twelve loose runtime files, a C compiler and the source
-revision named in `BUILD.txt`.
 
-1. Check out [the source](https://github.com/szTheory/quartermuncher) at that
-   revision: `git checkout REVISION`, using the value after `Source revision`
-   in `BUILD.txt`.
-2. From the checkout, prepare the set into private storage. Choose a new
-   destination outside the checkout.
+1. Set the two paths you edit: the directory with your twelve files, and a
+   private directory outside the package.
 
    ```sh
    rom_dir=/path/to/your/ffight
    private_dir=/path/to/private/storage
+   ```
+
+2. Get [the source](https://github.com/szTheory/quartermuncher) at the revision
+   named in `BUILD.txt`, in a new directory beside the package.
+
+   ```sh
+   cd "$package_dir"
+   git clone https://github.com/szTheory/quartermuncher ../quartermuncher-source
+   cd ../quartermuncher-source
+   git checkout "$(sed -n 's/^Source revision //p' "$package_dir/BUILD.txt")"
+   ```
+
+3. From the checkout, prepare the set into private storage. The destination
+   file must be new.
+
+   ```sh
+   mkdir -p "$private_dir"
    tools/verify-ffight.sh --prepare "$private_dir/ffight.qmff" \
        "$rom_dir/ff_36.11f" "$rom_dir/ff_42.11h" "$rom_dir/ff_37.12f" \
        "$rom_dir/ffe_43.12h" "$rom_dir/ff-32m.8h" "$rom_dir/ff-5m.7a" \
@@ -59,52 +90,87 @@ revision named in `BUILD.txt`.
        "$rom_dir/ff_09.12b" "$rom_dir/ff_18.11c" "$rom_dir/ff_19.12c"
    ```
 
-3. Launch RetroArch with the prepared file, using the core from this package:
+4. Launch RetroArch with the prepared file, using the core from this package:
 
    ```sh
+   cd "$package_dir"
    retroarch -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff"
+   ```
+
+5. To start again after quitting, run the same launch:
+
+   ```sh
+   cd "$package_dir"
+   retroarch -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff"
+   ```
+
+6. If your RetroArch settings or key bindings are changed, launch with a new
+   empty configuration file, which uses the default settings:
+
+   ```sh
+   cd "$package_dir"
+   config=$(mktemp "$private_dir/retroarch.XXXXXX")
+   retroarch --config "$config" -L ./quartermuncher_libretro.so \
+       "$private_dir/ffight.qmff"
    ```
 
 RetroArch logs can contain host paths, so keep verbose logs private.
 
-### What you should see
+### Play the route
 
-With cabinet controls released, expect the board's self-test screens, then
-the warning notice from about 2 seconds and the story introduction from about
-12 seconds. Its first complete page appears at about 16 seconds. The title
-screen was not observed within the tested window.
+The keys are RetroArch's default keyboard bindings. Times are approximate and
+counted from launch. Play promptly: behaviour past 30 emulated seconds is
+unmeasured.
 
-A scripted harness that drives the core through the libretro interface
-checked coin, Start, fighter selection, then movement and attack in the first
-section against reference pixels at declared checkpoints, with no guest stop
-within 30 emulated seconds. Releasing the attack press lost the attack
-checkpoint, and releasing the walk lost the walked one. One fighter and one
-highlight move were tried.
+1. Wait through the self-test screens. The warning notice appears at about 2
+   seconds and the story introduction from about 12 seconds.
+2. At about 12.5 seconds press Right Shift (RetroPad Select, coin).
+3. At about 13.7 seconds press Enter (Start). Character selection appears.
+4. At about 15 seconds press Right once to move the highlight.
+5. At about 16.7 seconds press Z (RetroPad B, button 1) to confirm the
+   fighter.
+6. The first section appears at about 24 seconds.
+7. From about 25 to 26.7 seconds hold Right to walk.
+8. At about 27.5 seconds press Z to attack. The route ends here.
 
-The keys are RetroArch's default keyboard bindings: Right Shift (RetroPad
-Select, coin), Enter (Start), the arrows, and Z (RetroPad B, button 1). In
-RetroArch 1.18.0 in an emulated Linux container, synthetic key events sent a
-coin, Start, a direction and button 1, then held Right and pressed button 1
-again. Leaving out the coin or Start gave a different screen, and no guest
-stop was logged. Key timing there is not frame exact, so that run does not
-show that the direction or button 1 took effect. With the Phase 21 build, a
-direction and button 1 were observed to move the highlight and confirm the
-fighter. No physical keyboard or gamepad was used.
+The core runs until you quit. Play past the route may stop the guest. A guest
+fault stops the guest, the screen goes blank and the fault is reported in the
+RetroArch log.
 
-The checked route counts time from loading: coin at about 12.5 seconds,
-Start at 13.7, Right once at 15 and confirm with Z at 16.7. The first section
-appears at about 24 seconds. Hold Right from 25 to 26.7 seconds and press Z at
-about 27.5 seconds. Stop there.
+## Quit and relaunch
 
-The core runs until you quit. Play past 30 emulated seconds is unmeasured
-and may stop the guest. A guest fault stops the guest, the screen goes blank
-and the fault is reported in the RetroArch log.
+Press Escape, then press Escape again straight away. RetroArch 1.18.0 asks for
+the second press by default, so one press leaves it running. Then run the same
+launch command again (step 5 above). The game starts from the beginning, since
+save states are unsupported.
+
+## What the automated checks cover
+
+A scripted harness that drives the core through the libretro interface checks
+coin, Start, fighter selection, then movement and attack in the first section
+against reference pixels at eight declared checkpoints, and requires that the
+guest does not stop within 30 emulated seconds. Releasing the attack press
+loses the attack checkpoint, and releasing the walk loses the walked one. One
+fighter and one highlight move are tried.
+
+The same harness ran the route with every press 1 second late and again 2
+seconds late. The guest did not stop, but the later checkpoints did not match,
+so those runs do not show that a late route works.
+
+The automated RetroArch checks run in an emulated Linux container and send
+synthetic key events. They use no physical keyboard or gamepad. They check
+that coin and Start reach character selection, that two Escape presses quit
+and that a relaunch reaches character selection again. They also send the rest
+of the route and require no guest stop. Key timing there is not frame exact,
+so that part does not show that a direction or button 1 took effect. With an
+earlier build, a direction and button 1 were observed to move the highlight
+and confirm the fighter.
 
 ## What is not qualified
 
 - Final Fight has no game sound. No sound hardware is emulated for it. The
-  core delivers silent samples so that the frontend can pace itself. Pacing
-  was measured in an emulated Linux container, not on a desktop.
+  core delivers silent samples so that the frontend can pace itself. The
+  automated checks measured pacing only in an emulated Linux container.
 - Play past 30 emulated seconds is unmeasured.
 - Save states are unsupported.
 - ES-DE integration, physical Steam Deck play and other operating systems
