@@ -466,7 +466,7 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
     while (machine->cycles < deadline && machine->fault.kind == QM_FAULT_NONE) {
         update_raster(machine);
         if (machine->step_cycles_left == 0) {
-            unsigned mask = (machine->cpu.sr & SR_IRQ_MASK) >> 8;
+            unsigned mask = ((unsigned)machine->cpu.sr & (unsigned)SR_IRQ_MASK) >> 8;
             if (machine->pending_irq && IRQ_LEVEL > mask) {
                 machine->step_cycles_left = qm_cpu_exception(&machine->cpu, IRQ_LEVEL);
                 machine->pending_irq = false;
