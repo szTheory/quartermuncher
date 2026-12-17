@@ -197,10 +197,11 @@ sweep_controls()
     printf 'mark %s 5 5 5\n' "${long}5" > "$work/long-name.route"
     swept 2 "$bad" 'sweep long name refused' "$content" "$work/long-name.route" "$refs"
 
-    # Every added "./" names the same directory, so only the length differs.
+    # The length is checked before any file is opened, so the padding need not
+    # exist. MSYS would shorten "./" segments, so they are not used.
     padded=$refs/
     while [ "${#padded}" -le 1024 ]; do
-        padded=${padded}./
+        padded=${padded}p/
     done
     swept 2 'Refused: reference path is too long.' 'sweep long path refused' \
         "$content" "$work/two.route" "$padded"
