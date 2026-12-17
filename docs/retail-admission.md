@@ -168,7 +168,7 @@ MIN_DISTINCT` and its `--witness-negatives` form read that directory, and so
 does `tools/qualify-preview.sh` as its reference directory.
 
 `ffight-play.route` presses coin, Start and controls, and writes checkpoints
-k1 to k6. It also writes `inputs.txt`, and it fails without checkpoint files
+k1 to k6 and k3c-confirm. It also writes `inputs.txt`, and it fails without checkpoint files
 when the guest never reads a press.
 
 A run is bounded at 1789 frames (30 emulated seconds) and 120 host seconds

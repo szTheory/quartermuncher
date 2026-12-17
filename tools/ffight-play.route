@@ -14,6 +14,7 @@ press b1 1650 1655
 mark k1-credit 808 780 840
 mark k2-select 880 870 910
 mark k3-moved 950 910 1010
+mark k3c-confirm 1012 1003 1036
 mark k4-section 1482 1440 1520
 mark k5-walked 1610 1590 1640
 mark k6-attack 1657 1650 1670
