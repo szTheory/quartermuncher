@@ -46,7 +46,7 @@ fi
     printf 'RetroArch version: %s\n' "$retroarch_version"
     printf '%s\n' \
         'Scope: authored diagnostic on Linux x86-64 RetroArch' \
-        'Scope: Final Fight (World, set 1) attract witness with locally prepared owner media' \
+        'Scope: Final Fight (World, set 1) with locally prepared owner media: coin, Start, fighter selection, then movement and attack in the first section; no game sound' \
         'Play past 30 emulated seconds is unmeasured and may stop' \
         'Scope: Final Fight retail sprites compared with the reference only at the declared checkpoints' \
         'Scope: Final Fight selection, then movement and attack in the first section, checked by a libretro harness at the declared checkpoints; silent' \

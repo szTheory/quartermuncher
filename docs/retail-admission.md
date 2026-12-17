@@ -1,5 +1,9 @@
 # Final Fight runtime admission
 
+Final Fight (World, set 1) is the only commercial set. The supported route is
+coin, Start, fighter selection, then movement and attack in the first section,
+and there is no game sound.
+
 Use the maintainer check with authorized local loose ROM files for Final
 Fight (World, set 1). The tool verifies the exact runtime files, loads them
 into QuarterMuncher's machine, and checks representative assembled bytes.
@@ -144,11 +148,12 @@ The checkpoints include `k3d-intro` (reference frame 1449, window 1440-1458),
 a frame of the introduction after the confirm with sprites on it, and `k4-section`,
 `k5-walked` and `k6-attack` in the first section.
 
-In an emulated Linux container, RetroArch 1.18.0 with default keyboard
-bindings was sent the route keys as synthetic events. Leaving out the coin or
-Start gave a different screen, and no guest stop was logged. With the Phase 21
-build, a direction and button 1 were observed to move and confirm the
-highlight.
+The automated RetroArch checks run in an emulated Linux container, with
+RetroArch 1.18.0, default keyboard bindings and synthetic key events, and no
+physical keyboard or gamepad. They check that coin and Start reach character
+selection, that two Escape presses quit, that a relaunch reaches selection
+again and that the route keys log no guest stop. With an earlier build, a
+direction and button 1 were observed to move and confirm the highlight.
 
 The installed core runs until you quit. Test runs are bounded at 30 emulated
 seconds and 120 host seconds per process, and play past 30

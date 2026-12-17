@@ -10,15 +10,17 @@ The [board reset diagnostic](docs/phase-1-diagnostic.md) runs with
 Project-authored source, the diagnostic generator and its generated fixtures
 are available under the [Apache License 2.0](LICENSE).
 
-For the Linux x86-64 libretro prerelease, see the
-[preview install guide](docs/preview-install.md). Its scope is the
-[authored interactive diagnostic](docs/interactive-diagnostic.md).
+The only published prerelease is 0.1.0-preview.1, and it covers the
+[authored interactive diagnostic](docs/interactive-diagnostic.md) only. The
+source is at 0.1.0-preview.3, which is not released. The
+[preview install guide](docs/preview-install.md) describes a package built
+from this source.
 
 With locally prepared owner media, the source also runs Final Fight (World,
-set 1). Coin and Start reach character selection, and after the fighter is
-confirmed the fighter can walk and attack in the first section. A scripted
-libretro harness checked this against reference pixels at declared
-checkpoints, with no guest stop within 30 emulated seconds. There is no game
-sound, and play past 30 emulated seconds is unmeasured and may stop. In an
-emulated Linux container, RetroArch was only sent synthetic key events; see
+set 1), the only commercial set. The supported route is coin, Start, fighter
+selection, then movement and attack in the first section. A scripted libretro
+harness checked this against reference pixels at declared checkpoints, with no
+guest stop within 30 emulated seconds. There is no game sound, and play past
+30 emulated seconds is unmeasured and may stop. The automated RetroArch checks
+use synthetic key events in an emulated Linux container; see
 [retail admission](docs/retail-admission.md).
