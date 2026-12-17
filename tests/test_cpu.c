@@ -742,6 +742,28 @@ static void test_shifts_bits(void)
         {{0x08c0, 0x000f}, 2, 0, 0, 0, 0x00008000, FLAG_Z, 10},
         {{0x08c0, 0x0030}, 2, 0, 0, 0, 0x00010000, FLAG_Z, 12},
         {{0x08c0, 0x0000}, 2, 2, 0, FLAG_X | FLAG_Z, 3, FLAG_X | FLAG_Z, 10},
+        /* ASR keeps the sign at every size; X and C are the last bit out. */
+        {{0xe200}, 1, 0x12345681, 0, 0, 0x123456c0, FLAG_X | FLAG_N | FLAG_C, 8},
+        {{0xe040}, 1, 0x12348000, 0, FLAG_X | FLAG_V, 0x1234ff80, FLAG_N, 22},
+        {{0xe280}, 1, 0x80000000, 0, FLAG_V | FLAG_C, 0xc0000000, FLAG_N, 10},
+        {{0xe240}, 1, 1, 0, 0, 0, FLAG_X | FLAG_Z | FLAG_C, 8},
+        {{0xe2a0}, 1, 0x80000000, 63, 0, 0xffffffff, FLAG_X | FLAG_N | FLAG_C, 134},
+        {{0xe2a0}, 1, 0x7fffffff, 63, FLAG_X, 0, FLAG_Z, 134},
+        {{0xe220}, 1, 0x80, 9, 0, 0xff, FLAG_X | FLAG_N | FLAG_C, 24},
+        /* A count of zero clears C and V and keeps X. */
+        {{0xe260}, 1, 0x8000, 64, FLAG_X | FLAG_V | FLAG_C, 0x8000,
+         FLAG_X | FLAG_N, 6},
+        {{0xe360}, 1, 0, 0, FLAG_V | FLAG_C, 0, FLAG_Z, 6},
+        /* ASL sets V if the most significant bit changes at any step. */
+        {{0xe300}, 1, 0x40, 0, 0, 0x80, FLAG_N | FLAG_V, 8},
+        {{0xe300}, 1, 0x80, 0, 0, 0, FLAG_X | FLAG_Z | FLAG_V | FLAG_C, 8},
+        {{0xe300}, 1, 0xc0, 0, 0, 0x80, FLAG_X | FLAG_N | FLAG_C, 8},
+        {{0xe500}, 1, 0x40, 0, 0, 0, FLAG_X | FLAG_Z | FLAG_V | FLAG_C, 10},
+        {{0xe140}, 1, 0x00ff, 0, FLAG_X | FLAG_C, 0xff00, FLAG_N | FLAG_V, 22},
+        {{0xe380}, 1, 0xffffffff, 0, 0, 0xfffffffe, FLAG_X | FLAG_N | FLAG_C, 10},
+        {{0xe3a0}, 1, 0xffffffff, 32, 0, 0, FLAG_X | FLAG_Z | FLAG_V | FLAG_C, 72},
+        {{0xe3a0}, 1, 0xffffffff, 33, FLAG_X, 0, FLAG_Z | FLAG_V, 74},
+        {{0xe320}, 1, 0, 8, FLAG_V, 0, FLAG_Z, 22},
         /* SWAP and EXT. */
         {{0x4840}, 1, 0x00018000, 0, FLAG_X | FLAG_C, 0x80000001, FLAG_X | FLAG_N, 4},
         {{0x4880}, 1, 0x12340080, 0, FLAG_V, 0x1234ff80, FLAG_N, 4},
@@ -759,7 +781,12 @@ static void test_shifts_bits(void)
         {0xe5d0, 0x4000, FLAG_X, 0x8001, FLAG_N},                     /* ROXL */
         {0xe4d0, 0x0000, FLAG_X, 0x8000, FLAG_N},                     /* ROXR */
         {0xe7d0, 0x8000, 0, 0x0001, FLAG_C},                          /* ROL */
-        {0xe7d0, 0x4000, FLAG_X, 0x8000, FLAG_X | FLAG_N}
+        {0xe7d0, 0x4000, FLAG_X, 0x8000, FLAG_X | FLAG_N},
+        {0xe0d0, 0x8001, 0, 0xc000, FLAG_X | FLAG_N | FLAG_C},        /* ASR */
+        {0xe0d0, 0x0001, 0, 0x0000, FLAG_X | FLAG_Z | FLAG_C},
+        {0xe1d0, 0x4000, FLAG_X, 0x8000, FLAG_N | FLAG_V},            /* ASL */
+        {0xe1d0, 0x8000, 0, 0x0000, FLAG_X | FLAG_Z | FLAG_V | FLAG_C},
+        {0xe1d0, 0xc000, 0, 0x8000, FLAG_X | FLAG_N | FLAG_C}
     };
     for (size_t i = 0; i < sizeof(shifts) / sizeof(shifts[0]); ++i) {
         qm_cpu cpu = fresh();
@@ -1078,7 +1105,9 @@ static void test_failed_store(void)
         {0x03d0, 0},      /* BSET D1,(A0) */
         {0x08d0, 0},      /* BSET #0,(A0) */
         {0x0a50, 0xffff}, /* EORI.W #,(A0) */
-        {0x4450, 0}       /* NEG.W (A0) */
+        {0x4450, 0},      /* NEG.W (A0) */
+        {0xe0d0, 0},      /* ASR.W (A0) */
+        {0xe1d0, 0}       /* ASL.W (A0) */
     };
     qm_machine *machine = start(idle, sizeof(idle), false);
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -1098,15 +1127,72 @@ static void test_failed_store(void)
     qm_machine_destroy(machine);
 }
 
+/* Decimal results are asserted for valid digits only. N takes bit 7 and V is
+ * cleared, as for SBCD; the manual leaves both undefined. */
+static void test_abcd(void)
+{
+    static const struct {
+        uint8_t destination, source, ccr, result, expected;
+    } cases[] = {
+        {0x42, 0x17, FLAG_Z, 0x59, 0},
+        {0x99, 0x01, 0, 0x00, FLAG_X | FLAG_C},
+        {0x99, 0x01, FLAG_Z, 0x00, FLAG_X | FLAG_Z | FLAG_C},
+        {0x42, 0x17, FLAG_X, 0x60, 0},
+        {0x09, 0x00, FLAG_X | FLAG_Z, 0x10, 0},
+        {0x00, 0x00, FLAG_Z | FLAG_C, 0x00, FLAG_Z},
+        {0x00, 0x00, 0, 0x00, 0},
+        {0x99, 0x99, FLAG_X, 0x99, FLAG_X | FLAG_C},
+        {0x55, 0x45, FLAG_C, 0x00, FLAG_X | FLAG_C},
+        {0x40, 0x40, FLAG_V, 0x80, FLAG_N}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        /* D1,D0 keeps the rest of the register. */
+        qm_cpu cpu = fresh();
+        cpu.sr = (uint16_t)(0x2700 | cases[i].ccr);
+        cpu.data[0] = 0x12345600u | cases[i].destination;
+        cpu.data[1] = 0xabcdef00u | cases[i].source;
+        assert(RUN(cpu, 0xc101) == 6);
+        assert(cpu.data[0] == (0x12345600u | cases[i].result));
+        assert(cpu.data[1] == (0xabcdef00u | cases[i].source));
+        assert(cpu.sr == (0x2700 | cases[i].expected) && cpu.pc == CODE_AT + 2);
+
+        /* -(A1),-(A0) */
+        cpu = fresh();
+        cpu.sr = (uint16_t)(0x2700 | cases[i].ccr);
+        cpu.address[0] = DATA_AT + 1;
+        cpu.address[1] = DATA_AT + 17;
+        poke(DATA_AT, 1, cases[i].destination);
+        poke(DATA_AT + 16, 1, cases[i].source);
+        assert(RUN(cpu, 0xc109) == 18);
+        assert(peek(DATA_AT, 1) == cases[i].result);
+        assert(peek(DATA_AT + 16, 1) == cases[i].source);
+        assert(cpu.sr == (0x2700 | cases[i].expected));
+        assert(cpu.address[0] == DATA_AT && cpu.address[1] == DATA_AT + 16);
+    }
+    /* A byte step keeps A7 even, and one register steps twice. */
+    qm_cpu cpu = fresh();
+    cpu.address[0] = DATA_AT + 1;
+    cpu.address[7] = DATA_AT + 18;
+    poke(DATA_AT, 1, 0x34);
+    poke(DATA_AT + 16, 1, 0x08);
+    assert(RUN(cpu, 0xc10f) == 18 && peek(DATA_AT, 1) == 0x42); /* -(A7),-(A0) */
+    assert(cpu.address[7] == DATA_AT + 16);
+    cpu.address[2] = DATA_AT + 2;
+    poke(DATA_AT, 1, 0x34);
+    poke(DATA_AT + 1, 1, 0x08);
+    assert(RUN(cpu, 0xc50a) == 18 && peek(DATA_AT, 1) == 0x42); /* -(A2),-(A2) */
+    assert(cpu.address[2] == DATA_AT);
+}
+
 static void test_unimplemented_faults(void)
 {
     static const uint16_t opcodes[] = {
         0xc0c1, 0xc1c1, 0x80c1, 0x81c1,         /* MULU, MULS, DIVU, DIVS */
-        0xc101, 0xc109,                         /* ABCD */
         0x8140, 0x8180,                         /* PACK, UNPK */
         0x4800,                                 /* NBCD */
         0xd141, 0x9141, 0xb348, 0xc180,         /* ADDX, SUBX, CMPM, AND to Dn */
-        0xe340, 0xe0d0,                         /* ASL, ASR memory */
+        0xe0c0, 0xe1c0, 0xe1c8, 0xe0fa, 0xe1fc, /* ASL, ASR, illegal modes */
+        0xe8d0, 0xe9d0, 0xeed0,                 /* Memory shifts, bit 11 set */
         0xe7c0, 0xe7c8, 0xe7fa, 0xe7fc,         /* ROL memory, illegal modes */
         0x0340, 0x0840,                         /* BCHG */
         0x03fa, 0x03fb, 0x03fc,                 /* BSET, illegal modes */
@@ -1196,6 +1282,7 @@ int main(void)
     test_exg();
     test_failed_store();
     test_sbcd();
+    test_abcd();
     test_devices();
     test_unimplemented_faults();
     test_random_opcodes();
