@@ -13,6 +13,7 @@ mkdir quartermuncher-preview
 tar -xzf quartermuncher-linux-x86_64-preview.tar.gz -C quartermuncher-preview
 cd quartermuncher-preview
 sha256sum -c PAYLOAD.SHA256
+package_dir=$(pwd)
 ```
 
 `BUILD.txt` records the source revision, whether the source tree was clean,
@@ -31,6 +32,7 @@ for manual directory setup.
 Load `quartermuncher-diagnostic.qmd` with the core, or launch it directly:
 
 ```sh
+cd "$package_dir"
 retroarch -L ./quartermuncher_libretro.so ./quartermuncher-diagnostic.qmd
 ```
 
@@ -43,15 +45,29 @@ Only this exact set is accepted, as media you own, prepared on your machine.
 You need the twelve loose runtime files, a C compiler and the source
 revision named in `BUILD.txt`.
 
-1. Check out [the source](https://github.com/szTheory/quartermuncher) at that
-   revision: `git checkout REVISION`, using the value after `Source revision`
-   in `BUILD.txt`.
-2. From the checkout, prepare the set into private storage. Choose a new
-   destination outside the checkout.
+1. Set the two paths you edit: the directory with your twelve files, and a
+   private directory outside the package.
 
    ```sh
    rom_dir=/path/to/your/ffight
    private_dir=/path/to/private/storage
+   ```
+
+2. Get [the source](https://github.com/szTheory/quartermuncher) at the revision
+   named in `BUILD.txt`, in a new directory beside the package.
+
+   ```sh
+   cd "$package_dir"
+   git clone https://github.com/szTheory/quartermuncher ../quartermuncher-source
+   cd ../quartermuncher-source
+   git checkout "$(sed -n 's/^Source revision //p' "$package_dir/BUILD.txt")"
+   ```
+
+3. From the checkout, prepare the set into private storage. The destination
+   file must be new.
+
+   ```sh
+   mkdir -p "$private_dir"
    tools/verify-ffight.sh --prepare "$private_dir/ffight.qmff" \
        "$rom_dir/ff_36.11f" "$rom_dir/ff_42.11h" "$rom_dir/ff_37.12f" \
        "$rom_dir/ffe_43.12h" "$rom_dir/ff-32m.8h" "$rom_dir/ff-5m.7a" \
@@ -59,10 +75,28 @@ revision named in `BUILD.txt`.
        "$rom_dir/ff_09.12b" "$rom_dir/ff_18.11c" "$rom_dir/ff_19.12c"
    ```
 
-3. Launch RetroArch with the prepared file, using the core from this package:
+4. Launch RetroArch with the prepared file, using the core from this package:
 
    ```sh
+   cd "$package_dir"
    retroarch -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff"
+   ```
+
+5. To start again after quitting, run the same launch:
+
+   ```sh
+   cd "$package_dir"
+   retroarch -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff"
+   ```
+
+6. If your RetroArch settings or key bindings are changed, launch with a new
+   empty configuration file, which uses the default settings:
+
+   ```sh
+   cd "$package_dir"
+   config=$(mktemp "$private_dir/retroarch.XXXXXX")
+   retroarch --config "$config" -L ./quartermuncher_libretro.so \
+       "$private_dir/ffight.qmff"
    ```
 
 RetroArch logs can contain host paths, so keep verbose logs private.
