@@ -422,6 +422,20 @@ case $1 in
         "$work/stop.qmff" "$work/stop.route" "$work/sweep-stop" > "$work/stop.txt"
     grep -qx 'stand-in guest stopped' "$work/control.log"
     cat "$work/stop.txt"
+
+    # Here the only mark matches before the fourth call, so each refusal comes
+    # from one other term of the sweep's verdict.
+    printf '%s\n' 'mark before 2 2 2' > "$work/early.route"
+    all='checkpoints matched=1 declared=1'
+    printf 'QMFFresize' > "$work/resize.qmff"
+    swept 0 "$all" 'sweep stand-in accepted' \
+        "$work/silent.qmff" "$work/early.route" "$work/sweep-stop"
+    swept 1 "$all" 'sweep later guest stop fails' \
+        "$work/stop.qmff" "$work/early.route" "$work/sweep-stop"
+    swept 1 "$all" 'sweep bad audio fails' \
+        "$work/loud.qmff" "$work/early.route" "$work/sweep-stop"
+    swept 1 "$all" 'sweep later bad video fails' \
+        "$work/resize.qmff" "$work/early.route" "$work/sweep-stop"
     if [ -n "$sanitize" ]; then
         printf '%s\n' 'authored harness sanitized'
     fi

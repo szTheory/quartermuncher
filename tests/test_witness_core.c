@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* A stand-in core for the witness's controls. The content is "QMFF" and then
  * the name of one behaviour: "silent" meets the retail audio rule, "stop" also
- * meets it and reports a guest stop during its fourth call, and each other name
- * breaks exactly one part of the rule. */
+ * meets it and reports a guest stop during its fourth call, "resize" also meets
+ * it and sends one frame of the wrong size during its fourth call, and each
+ * other name breaks exactly one part of the rule. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -56,7 +57,8 @@ void retro_run(void)
     if (calls == 4 && logger && strcmp(mode, "stop") == 0)
         logger(RETRO_LOG_ERROR, "stand-in guest stopped\n");
     size_t frames = (size_t)(due(calls) - due(calls - 1));
-    video(pixels, WIDTH, HEIGHT, WIDTH * sizeof(uint32_t));
+    unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;
+    video(pixels, width, HEIGHT, WIDTH * sizeof(uint32_t));
     pcm[0] = strcmp(mode, "loud") == 0;
     if (strcmp(mode, "drift") == 0) {
         batch(pcm, 804); /* A legal length whose sum falls behind. */
