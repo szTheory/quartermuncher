@@ -1,0 +1,106 @@
+# macOS and Windows gates. Pull requests are Linux only; these run weekly, by
+# hand, and as a condition of a release (release.yml).
+name: Platforms
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+  pull_request: # TEMPORARY: exercise the lanes, remove before merge
+  workflow_call:
+    outputs:
+      macos_sha:
+        description: Revision the macOS gate passed, empty if it did not run
+        value: ${{ jobs.macos.outputs.sha }}
+      windows_sha:
+        description: Revision the Windows gate passed, empty if it did not run
+        value: ${{ jobs.windows.outputs.sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  changed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.compare.outputs.run }}
+    steps:
+      - id: compare
+        name: Skip a scheduled run when this revision already passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = schedule ]; then
+            # An unanswered query runs the gates.
+            last=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/platform.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha') || last=
+            if [ "$last" = "$GITHUB_SHA" ]; then
+              run=false
+              echo "Already passed at $GITHUB_SHA; nothing to run."
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  macos:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: macos-15
+    timeout-minutes: 15
+    outputs:
+      sha: ${{ steps.passed.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Provide the timeout command
+        run: command -v timeout || brew install coreutils
+      - name: Run canonical source gate under sanitizers
+        env:
+          QM_CHECK_SANITIZE: "1"
+        run: tools/check.sh
+      - name: Analyze the canonical source gate with clang
+        env:
+          QM_CHECK_ANALYZE: "1"
+        run: tools/check.sh
+      - name: Run canonical source gate
+        run: tools/check.sh
+      - id: passed
+        run: echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      sha: ${{ steps.passed.outputs.sha }}
+    steps:
+      - name: Check out shell scripts and fixtures with LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: diffutils git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-dlfcn
+      # Native MinGW GCC has no AddressSanitizer, so only the plain gate runs.
+      - name: Run canonical source gate
+        shell: msys2 {0}
+        env:
+          MSYS: winsymlinks:nativestrict
+        run: |
+          git config --global --add safe.directory "$(pwd)"
+          CC="$(pwd)/tools/windows-cc.sh" tools/check.sh
+      - id: passed
+        run: echo "sha=$env:GITHUB_SHA" >> "$env:GITHUB_OUTPUT"
+        shell: pwsh
