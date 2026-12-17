@@ -5,7 +5,7 @@ set -eu
 usage()
 {
     printf '%s\n' 'usage: tools/retail-witness.sh --authored' \
-        '       tools/retail-witness.sh BUNDLE REFDIR NAME FRAMES MIN_DISTINCT' \
+        '       tools/retail-witness.sh [--route FILE] BUNDLE REFDIR NAME FRAMES MIN_DISTINCT' \
         '       tools/retail-witness.sh --state BUNDLE REFFILE' \
         '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
         '       tools/retail-witness.sh --state-selftest BUNDLE' \
@@ -13,6 +13,14 @@ usage()
         '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
     exit 2
 }
+
+route=
+if [ "${1:-}" = --route ]; then
+    [ "$#" -eq 7 ] && [ -n "$2" ] || usage
+    route=$2
+    shift 2
+    case $1 in --* | '') usage ;; esac
+fi
 
 case "${1:-}" in
     --authored) [ "$#" -eq 1 ] || usage ;;
@@ -44,11 +52,16 @@ compile()
         -I"$root/include" -I"$root/src" -I"$root/vendor/libretro" "$@"
 }
 
+# QM_WITNESS_CORE names a prebuilt core to judge instead of the checkout.
+core=${QM_WITNESS_CORE:-$work/core.so}
+
 build_harness()
 {
-    compile -fPIC -shared "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" \
-        "$root/src/qm_video.c" "$root/src/qm_sound.c" "$root/src/qm_ffight.c" \
-        "$root/src/qm_libretro.c" -o "$work/core.so"
+    if [ -z "${QM_WITNESS_CORE:-}" ]; then
+        compile -fPIC -shared "$root/src/qm_cpu.c" "$root/src/qm_machine.c" \
+            "$root/src/qm_media.c" "$root/src/qm_video.c" "$root/src/qm_sound.c" \
+            "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" -o "$core"
+    fi
     compile "$root/tools/qm-witness.c" -ldl -o "$work/qm-witness"
 }
 
@@ -69,7 +82,7 @@ witness()
 {
     content=$1
     shift
-    timeout 120s "$work/qm-witness" "$work/core.so" "$content" "$@"
+    timeout 120s "$work/qm-witness" "$core" "$content" "$@"
 }
 
 # expect STATUS LINE CONTENT MODE...: print LINE only for the expected status.
@@ -232,6 +245,29 @@ case $1 in
     expect 2 'short reference refused' "$content" --match "$work/short.bgra" 5 5 8 0
     dd if=/dev/zero of="$work/blank.bgra" bs=1024 count=336 2>/dev/null
     expect 2 'single-colour reference refused' "$content" --match "$work/blank.bgra" 5 5 8 0
+
+    # A route press for frame 10 applies on call 11 and shows on call 12, so a
+    # schedule shifted one call either way fails one of these comparisons.
+    printf '%s\n' 'press coin 1 1' 'press start 3 3' > "$work/hold.route"
+    printf '%s\n' 'press coin 1 1' 'press start 3 3' 'press right 10 10' > "$work/right.route"
+    for call in 11 12; do
+        witness "$content" --route "$work/hold.route" --capture "$call" \
+            "$work/hold-$call.bgra" > /dev/null
+        witness "$content" --route "$work/right.route" --capture "$call" \
+            "$work/right-$call.bgra" > /dev/null
+    done
+    cmp "$work/hold-11.bgra" "$work/right-11.bgra"
+    if cmp -s "$work/hold-12.bgra" "$work/right-12.bgra"; then
+        printf '%s\n' 'route press had no effect' >&2
+        exit 1
+    fi
+    printf '%s\n' 'route input applied on its call'
+    printf '%s\n' 'press jump 10 20' > "$work/unknown.route"
+    expect 2 'unknown route control refused' "$content" --route "$work/unknown.route" \
+        --capture 5 "$work/refused.bgra"
+    printf '%s\n' 'press coin 10 1790' > "$work/late.route"
+    expect 2 'route frame cap refused' "$content" --route "$work/late.route" \
+        --capture 5 "$work/refused.bgra"
     ;;
 --witness-negatives)
     cp "$3/witness.bgra" "$work/witness.bgra"
@@ -246,7 +282,17 @@ case $1 in
 *)
     read -r first last < "$2/$3.window"
     status=0
-    witness "$1" --match "$2/$3.bgra" "$first" "$last" "$4" "$5" || status=$?
+    content=$1
+    name=$3
+    refdir=$2
+    total=$4
+    distinct=$5
+    set --
+    if [ -n "$route" ]; then
+        set -- --route "$route"
+    fi
+    witness "$content" "$@" --match "$refdir/$name.bgra" "$first" "$last" "$total" "$distinct" ||
+        status=$?
     exit "$status"
     ;;
 esac

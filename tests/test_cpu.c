@@ -753,38 +753,86 @@ static void test_shifts_bits(void)
     assert(peek(DATA_AT, 1) == 0x02);
 }
 
-/* The retail board's inputs are released, whatever the host presses. */
+/* Word, even byte and odd byte of the retail player and system words. */
+static void expect_inputs(qm_cpu_bus bus, uint16_t players, uint16_t system)
+{
+    assert(get(bus, 0x800000, 2) == players && get(bus, 0x800018, 2) == system);
+    assert(get(bus, 0x800000, 1) == players >> 8 && get(bus, 0x800001, 1) == (players & 0xffu));
+    assert(get(bus, 0x800018, 1) == system >> 8 && get(bus, 0x800019, 1) == (system & 0xffu));
+}
+
+/* The retail board reads the host buttons, active low, and rejects a coin
+ * the guest has locked out. */
 static void test_devices(void)
 {
     static const struct {
+        uint32_t buttons;
+        uint16_t players, system;
+    } inputs[] = {
+        {0, 0xffff, 0xffff},
+        {QM_P1_RIGHT, 0xfffe, 0xffff}, {QM_P1_LEFT, 0xfffd, 0xffff},
+        {QM_P1_DOWN, 0xfffb, 0xffff}, {QM_P1_UP, 0xfff7, 0xffff},
+        {QM_P1_BUTTON1, 0xffef, 0xffff}, {QM_P1_BUTTON2, 0xffdf, 0xffff},
+        {QM_P1_BUTTON3, 0xffbf, 0xffff},
+        {QM_P2_RIGHT, 0xfeff, 0xffff}, {QM_P2_LEFT, 0xfdff, 0xffff},
+        {QM_P2_DOWN, 0xfbff, 0xffff}, {QM_P2_UP, 0xf7ff, 0xffff},
+        {QM_P2_BUTTON1, 0xefff, 0xffff}, {QM_P2_BUTTON2, 0xdfff, 0xffff},
+        {QM_P2_BUTTON3, 0xbfff, 0xffff},
+        {QM_P1_COIN, 0xffff, 0xfeff}, {QM_P2_COIN, 0xffff, 0xfdff},
+        {QM_SERVICE, 0xffff, 0xfbff},
+        {QM_P1_START, 0xffff, 0xefff}, {QM_P2_START, 0xffff, 0xdfff}
+    };
+    static const struct {
         uint32_t address;
         uint16_t value;
-    } released[] = {
-        {0x800000, 0xffff}, {0x800018, 0xffff}, {0x80001a, 0xffff},
-        {0x80001c, 0xf4ff}, {0x80001e, 0x9fff}
-    };
+    } switches[] = {{0x80001a, 0xffff}, {0x80001c, 0xf4ff}, {0x80001e, 0x9fff}};
     qm_machine *machine = start(idle, sizeof(idle), false);
     qm_cpu_bus bus = qm_machine_bus(machine);
-    static const uint32_t pressed[] = {0, UINT32_MAX};
-    for (size_t press = 0; press < 2; ++press) {
-        qm_frame frame;
-        assert(qm_machine_run_frame(machine, pressed[press], &frame));
-        assert(frame.pcm_count == 0);
-        for (size_t i = 0; i < sizeof(released) / sizeof(released[0]); ++i) {
-            assert(get(bus, released[i].address, 2) == released[i].value);
-            assert(get(bus, released[i].address, 1) == released[i].value >> 8);
-        }
-    }
-    /* Coin control and the sound latch are accepted and discarded. */
-    put(bus, 0x800030, 1, 0xff);
-    put(bus, 0x800030, 2, 0xffff);
-    put(bus, 0x800180, 2, 0x12);
     qm_frame frame;
+    for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+        assert(qm_machine_run_frame(machine, inputs[i].buttons, &frame));
+        assert(frame.pcm_count == 0);
+        expect_inputs(bus, inputs[i].players, inputs[i].system);
+    }
+    assert(qm_machine_run_frame(machine, UINT32_MAX, &frame));
+    for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); ++i) {
+        assert(get(bus, switches[i].address, 2) == switches[i].value);
+        assert(get(bus, switches[i].address, 1) == switches[i].value >> 8);
+    }
+
+    /* Both coins are unlocked after reset. Bits 2 and 3 of the control byte
+     * unlock coins 1 and 2, by a word write or an even-byte write. */
+    static const struct {
+        uint8_t control;
+        uint16_t system;
+    } locks[] = {{0x00, 0xffff}, {0x04, 0xfeff}, {0x08, 0xfdff}, {0x0c, 0xfcff}};
+    assert(qm_machine_run_frame(machine, QM_P1_COIN | QM_P2_COIN, &frame));
+    expect_inputs(bus, 0xffff, 0xfcff);
+    for (size_t i = 0; i < sizeof(locks) / sizeof(locks[0]); ++i) {
+        put(bus, 0x800030, 2, (uint32_t)locks[i].control << 8 | 0xffu);
+        expect_inputs(bus, 0xffff, locks[i].system);
+        put(bus, 0x800030, 2, 0xffff);
+        put(bus, 0x800030, 1, locks[i].control);
+        expect_inputs(bus, 0xffff, locks[i].system);
+        put(bus, 0x800031, 1, 0xff); /* Not the control byte. */
+        expect_inputs(bus, 0xffff, locks[i].system);
+    }
+    put(bus, 0x800030, 1, 0);
+    assert(qm_machine_reset(machine));
+    assert(qm_machine_run_frame(machine, QM_P1_COIN | QM_P2_COIN, &frame));
+    expect_inputs(bus, 0xffff, 0xfcff);
+
+    /* The sound latch is accepted and discarded. */
+    put(bus, 0x800180, 2, 0x12);
     assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count == 0);
     uint32_t value = 0;
     static const uint32_t unreadable[] = {0x800030, 0x800180, 0x800002, 0x800020};
     for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i)
         assert(bus.read(bus.context, QM_BUS_DATA, unreadable[i], 2, &value).kind ==
+               QM_FAULT_BUS);
+    static const uint32_t odd_switches[] = {0x80001b, 0x80001d, 0x80001f};
+    for (size_t i = 0; i < sizeof(odd_switches) / sizeof(odd_switches[0]); ++i)
+        assert(bus.read(bus.context, QM_BUS_DATA, odd_switches[i], 1, &value).kind ==
                QM_FAULT_BUS);
     assert(bus.write(bus.context, QM_BUS_DATA, 0x800182, 2, 0).kind == QM_FAULT_BUS);
     assert(bus.write(bus.context, QM_BUS_DATA, 0x80001c, 2, 0).kind == QM_FAULT_BUS);

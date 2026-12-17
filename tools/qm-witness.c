@@ -17,6 +17,7 @@ enum {
     FRAME_BYTES = PIXELS * 4,
     FRAME_LIMIT = 1789,
     CONTENT_LIMIT = 0x350008, /* The prepared bundle is the largest content. */
+    PRESS_LIMIT = 64,
     REFUSED = 2
 };
 
@@ -24,6 +25,14 @@ static uint32_t screen[PIXELS];
 static bool have_video;
 static bool bad_video;
 static bool guest_stopped;
+
+/* The scripted presses of a route and the retro_run call being made. */
+static struct {
+    unsigned id;
+    unsigned long first, last;
+} presses[PRESS_LIMIT];
+static size_t press_count;
+static unsigned long run_call;
 
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
@@ -78,12 +87,17 @@ static void on_sample(int16_t left, int16_t right)
 
 static void on_poll(void) {}
 
+/* A route frame is first seen by the guest one call later: call N uses the
+ * entry for frame N-1. */
 static int16_t on_input(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-    (void)port;
-    (void)device;
-    (void)index;
-    (void)id;
+    if (port != 0 || device != RETRO_DEVICE_JOYPAD || index != 0)
+        return 0;
+    for (size_t i = 0; i < press_count; ++i) {
+        if (presses[i].id == id && run_call > presses[i].first &&
+            run_call - 1 <= presses[i].last)
+            return 1;
+    }
     return 0;
 }
 
@@ -162,6 +176,61 @@ static int refuse(const char *reason)
     return REFUSED;
 }
 
+/* One "press CONTROL FIRST LAST" line, split in place. */
+static bool parse_press(char *line)
+{
+    static const struct {
+        const char *name;
+        unsigned id;
+    } controls[] = {
+        {"coin", RETRO_DEVICE_ID_JOYPAD_SELECT}, {"start", RETRO_DEVICE_ID_JOYPAD_START},
+        {"b1", RETRO_DEVICE_ID_JOYPAD_B},        {"b2", RETRO_DEVICE_ID_JOYPAD_A},
+        {"up", RETRO_DEVICE_ID_JOYPAD_UP},       {"down", RETRO_DEVICE_ID_JOYPAD_DOWN},
+        {"left", RETRO_DEVICE_ID_JOYPAD_LEFT},   {"right", RETRO_DEVICE_ID_JOYPAD_RIGHT}
+    };
+    const char *word[5];
+    size_t words = 0;
+    for (char *next = strtok(line, " \t\r\n"); next && words < 5; next = strtok(NULL, " \t\r\n"))
+        word[words++] = next;
+    unsigned long first, last;
+    if (words != 4 || strcmp(word[0], "press") != 0 || press_count == PRESS_LIMIT ||
+        !parse_count(word[2], &first) || !parse_count(word[3], &last) || first < 1 ||
+        first > last || last > FRAME_LIMIT)
+        return false;
+    for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+        if (strcmp(word[1], controls[i].name) != 0)
+            continue;
+        presses[press_count].id = controls[i].id;
+        presses[press_count].first = first;
+        presses[press_count].last = last;
+        ++press_count;
+        return true;
+    }
+    return false;
+}
+
+/* Comments, blank lines and mark lines carry no input. */
+static bool read_route(const char *path)
+{
+    FILE *stream = fopen(path, "r");
+    if (!stream)
+        return false;
+    char line[256];
+    bool ok = true;
+    while (ok && fgets(line, sizeof(line), stream)) {
+        if (!strchr(line, '\n') && !feof(stream))
+            ok = false; /* The line does not fit. */
+        else if (line[0] != '#' && strncmp(line, "mark ", 5) != 0 &&
+                 line[strspn(line, " \t\r\n")] != '\0')
+            ok = parse_press(line);
+    }
+    if (ferror(stream))
+        ok = false;
+    if (fclose(stream) != 0)
+        ok = false;
+    return ok;
+}
+
 static int load(struct abi *api, const char *core, const char *content)
 {
     if (!link_core(api, core))
@@ -219,8 +288,10 @@ static int capture(const char *core, const char *content, const char *frame_text
     int status = load(&api, core, content);
     if (status != 0)
         return status;
-    for (unsigned long frame = 1; frame <= target; ++frame)
+    for (unsigned long frame = 1; frame <= target; ++frame) {
+        run_call = frame;
         api.run();
+    }
     bool ok = have_video && !bad_video && !guest_stopped && write_capture(output);
     unload(&api);
     if (!ok) {
@@ -265,6 +336,7 @@ static int match(const char *core, const char *content, char **argv)
     unsigned long matched = 0, later_distinct = 0, best_frame = first;
     size_t best_count = PIXELS;
     for (unsigned long frame = 1; frame <= total; ++frame) {
+        run_call = frame;
         api.run();
         size_t differing = 0;
         for (size_t i = 0; i < PIXELS; ++i)
@@ -293,11 +365,20 @@ static int match(const char *core, const char *content, char **argv)
 
 int main(int argc, char **argv)
 {
+    if (argc >= 5 && strcmp(argv[3], "--route") == 0) {
+        if (!read_route(argv[4]))
+            return refuse("bad route file");
+        argv[4] = argv[2];
+        argv[3] = argv[1];
+        argv += 2;
+        argc -= 2;
+    }
     if (argc == 6 && strcmp(argv[3], "--capture") == 0)
         return capture(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 9 && strcmp(argv[3], "--match") == 0)
         return match(argv[1], argv[2], argv + 4);
-    fputs("usage: qm-witness CORE CONTENT --capture FRAME OUT\n"
-          "       qm-witness CORE CONTENT --match REF FIRST LAST TOTAL MIN_DISTINCT\n", stderr);
+    fputs("usage: qm-witness CORE CONTENT [--route FILE] --capture FRAME OUT\n"
+          "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n",
+          stderr);
     return REFUSED;
 }
