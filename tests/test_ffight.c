@@ -422,8 +422,87 @@ static void test_palette_ram_self_test(void)
     qm_machine_destroy(machine);
 }
 
+static void put_word(uint8_t *program, size_t offset, uint16_t word)
+{
+    program[offset] = (uint8_t)(word >> 8);
+    program[offset + 1] = (uint8_t)word;
+}
+
+static void put_words(uint8_t *program, size_t offset, const uint16_t *words, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        put_word(program, offset + 2 * i, words[i]);
+}
+
+static void test_retail_frame(void)
+{
+    enum { FRAME = 167680 };
+    static const uint16_t vectors[] = {0x00ff, 0x8000, 0x0000, 0x0008};
+    static const uint16_t setup[] = {
+        0x33fc, 0x9040, 0x0080, 0x0102, /* Scroll1 map. */
+        0x33fc, 0xf00f, 0x0090, 0x8404, /* Page 1, pen 2: blue. */
+        0x33fc, 0x0003, 0x0080, 0x016a, /* Copy two palette pages. */
+        0x33fc, 0x9080, 0x0080, 0x010a,
+        0x33fc, 0x0042, 0x0080, 0x016e, /* Scroll1 enabled. */
+        0x33fc, 0x4400, 0x0090, 0x4408, /* The tile at the top left. */
+        0x4ef8, 0x0040                  /* JMP $40.W. */
+    };
+    static const uint16_t wait[] = {0x4e72, 0x2000, 0x4ef8, 0x0040};
+    /* The vblank handler hides the layer after the frame was drawn. */
+    static const uint16_t handler[] = {0x33fc, 0x0000, 0x0080, 0x016e, 0x4e73};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    put_words(cart->program, 0, vectors, sizeof(vectors) / sizeof(vectors[0]));
+    put_words(cart->program, 8, setup, sizeof(setup) / sizeof(setup[0]));
+    put_words(cart->program, 0x40, wait, sizeof(wait) / sizeof(wait[0]));
+    put_words(cart->program, 0x48, handler, sizeof(handler) / sizeof(handler[0]));
+    put_word(cart->program, 0x6a, 0x0048);
+    cart->program_size = 0x100;
+    cart->cps_startup = true;
+    for (size_t row = 0; row < 8; ++row)
+        cart->graphics[0x110000 + 8 * row + 1] = 0xff;
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    assert(qm_machine_run_until(machine, 129).state == QM_RUN_RUNNING);
+    assert(qm_machine_cpu_state(machine).pc == 0x38);
+    assert(qm_machine_run_until(machine, 130).state == QM_RUN_RUNNING);
+    assert(qm_machine_cpu_state(machine).pc == 0x40);
+
+    /* A partial earlier run does not shift the frame boundary. */
+    qm_frame frame;
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.cycles == FRAME && frame.pcm_count == 0);
+    assert(frame.pixels[0] == 0x0000ff && frame.pixels[7] == 0x0000ff && frame.pixels[8] == 0);
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.cycles == 2 * FRAME && frame.pixels[0] == 0);
+    for (unsigned i = 3; i <= 120; ++i)
+        assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.cycles == 120u * FRAME && frame.cycles > 10000000);
+
+    /* The word operand is sign-extended, out of this program. */
+    put_word(cart->program, 0x3a, 0x8000);
+    assert(qm_machine_reset(machine));
+    assert(!qm_machine_run_frame(machine, 0, &frame));
+    qm_run_result run = qm_machine_run_until(machine, 0);
+    assert(run.state == QM_RUN_FAULT && run.fault.kind == QM_FAULT_BUS);
+    assert(run.fault.pc == 0x38 && run.fault.address == 0xff8000 && run.cycles == 130);
+    assert(!qm_machine_run_frame(machine, 0, &frame));
+    assert(qm_machine_run_until(machine, 0).cycles == 130);
+
+    /* A cartridge that is neither interactive nor startup has no frames. */
+    put_word(cart->program, 0x3a, 0x0040);
+    cart->cps_startup = false;
+    assert(qm_machine_reset(machine));
+    assert(!qm_machine_run_frame(machine, 0, &frame));
+    assert(qm_machine_run_until(machine, 0).cycles == 0);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
+    test_retail_frame();
     test_startup_devices();
     test_graphics_loop();
     test_word_store_and_unsigned_branch();
