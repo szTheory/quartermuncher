@@ -9,7 +9,8 @@ usage()
         '       tools/retail-witness.sh --state BUNDLE REFFILE' \
         '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
         '       tools/retail-witness.sh --state-selftest BUNDLE' \
-        '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' >&2
+        '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' \
+        '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
     exit 2
 }
 
@@ -18,6 +19,7 @@ case "${1:-}" in
     --state) [ "$#" -eq 3 ] || usage ;;
     --trace) [ "$#" -eq 4 ] || usage ;;
     --state-selftest) [ "$#" -eq 2 ] || usage ;;
+    --witness-negatives) [ "$#" -eq 3 ] || usage ;;
     --frontend)
         [ "$#" -eq 4 ] || usage
         case $3 in '' | *[!0-9]* | 0*) usage ;; esac
@@ -84,6 +86,30 @@ expect()
         exit 1
     fi
     printf '%s\n' "$line"
+}
+
+# refused LINE CONTENT MODE...: the match must run to the end and find no equal
+# frame. A guest stop or a harness refusal does not count.
+refused()
+{
+    reason=$1
+    shift
+    expect 1 "$reason" "$@" > "$work/refused.txt"
+    if ! grep -q '^witness not matched ' "$work/control.log" ||
+        grep -q 'guest stopped' "$work/control.log"; then
+        cat "$work/control.log" >&2
+        printf 'control "%s" failed for another reason\n' "$reason" >&2
+        exit 1
+    fi
+    cat "$work/refused.txt"
+}
+
+# perturb FILE: change the blue value of the first pixel of a BGRA frame.
+perturb()
+{
+    byte=$(od -An -tu1 -N1 "$1" | tr -d ' ')
+    printf '%b' "\\0$(printf '%o' $((byte ^ 1)))" |
+        dd of="$1" bs=1 count=1 conv=notrunc 2>/dev/null
 }
 
 # frontend BUNDLE FRAMES OUTDIR: one real RetroArch launch of the current core.
@@ -198,9 +224,7 @@ case $1 in
     expect 0 'authored positive matched' "$content" --match "$ref" 5 5 8 0
 
     cp "$ref" "$work/perturbed.bgra"
-    byte=$(od -An -tu1 -N1 "$ref" | tr -d ' ')
-    printf '%b' "\\0$(printf '%o' $((byte ^ 1)))" |
-        dd of="$work/perturbed.bgra" bs=1 count=1 conv=notrunc 2>/dev/null
+    perturb "$work/perturbed.bgra"
     expect 1 'perturbed reference refused' "$content" --match "$work/perturbed.bgra" 5 5 8 0
     expect 2 'frame cap refused' "$content" --match "$ref" 5 5 1790 0
     expect 2 'window refused' "$content" --match "$ref" 5 9 8 0
@@ -208,6 +232,16 @@ case $1 in
     expect 2 'short reference refused' "$content" --match "$work/short.bgra" 5 5 8 0
     dd if=/dev/zero of="$work/blank.bgra" bs=1024 count=336 2>/dev/null
     expect 2 'single-colour reference refused' "$content" --match "$work/blank.bgra" 5 5 8 0
+    ;;
+--witness-negatives)
+    cp "$3/witness.bgra" "$work/witness.bgra"
+    cp "$3/witness.bgra" "$work/perturbed.bgra"
+    perturb "$work/perturbed.bgra"
+    read -r first last < "$3/witness.window"
+    refused 'perturbed witness refused' "$2" --match "$work/perturbed.bgra" \
+        "$first" "$last" 1789 1
+    read -r first last < "$3/c1-warning.window"
+    refused 'wrong window refused' "$2" --match "$work/witness.bgra" "$first" "$last" 1789 1
     ;;
 *)
     read -r first last < "$2/$3.window"
