@@ -8,6 +8,8 @@ enum {
     QM_GFX_RAM_BYTES = 0x30000,
     QM_GFX_RAM_BASE = 0x900000,
     QM_OBJECT_BYTES = 0x800,
+    /* Six pages of 512: sprites, scroll1 to scroll3 and two star pages. */
+    QM_PALETTE_ENTRIES = 0xc00,
     /* Retain every word in one instruction's largest MOVEM.L store. */
     QM_RECENT_GFX_WRITES = 32
 };
@@ -21,9 +23,11 @@ typedef struct {
 typedef struct {
     uint8_t ram[QM_GFX_RAM_BYTES];
     uint8_t objects[QM_OBJECT_BYTES];
-    uint32_t palette[1024];
+    uint32_t palette[QM_PALETTE_ENTRIES];
     uint16_t cps_a[32];
     uint16_t cps_b[32];
+    /* Set at reset for the authored diagnostic's single object. */
+    bool authored_object;
     uint64_t register_writes;
     uint32_t last_register_address;
     uint64_t ram_writes;

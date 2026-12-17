@@ -23,6 +23,8 @@ set -- "$@" -I"$source_root/include"
 "$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_ffight.c"
 "$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_ffight.c" -o test-ffight
 "$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-ffight.c" -o verify-ffight
+"$compiler" "$@" -I"$source_root/src" qm_video.o "$source_root/tests/test_video.c" -o test-video
+./test-video
 expect_refusal()
 {
     expected=$1
