@@ -64,7 +64,12 @@ static ssize_t read_retry(int fd, void *buffer, size_t size)
 {
     ssize_t count;
     do {
+#ifdef _WIN32
+        /* The size is at most one member, which fits the narrower count. */
+        count = read(fd, buffer, (unsigned)size);
+#else
         count = read(fd, buffer, size);
+#endif
     } while (count < 0 && errno == EINTR);
     return count;
 }
