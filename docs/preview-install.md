@@ -113,12 +113,11 @@ A guest fault stops the guest and is reported in the RetroArch log.
 ## Known differences from the reference
 
 The acceptance check compares one declared story page, not every frame. The
-counts below were measured on 0.1.0-preview.2, which did not draw sprites,
-and have not been measured again. In a
-native build compared with pinned MAME over 1789 frames, pixels differed on
-350 frames, graphics RAM on 53 and work RAM on 1077. 68 frames showed a
-picture that no reference frame showed, and 65 reference frames showed a
-picture the core never showed. The causes are not known.
+counts below were measured before sprite drawing was added and have not been
+measured again. In a native build compared with pinned MAME over 1789 frames,
+pixels differed on 350 frames, graphics RAM on 53 and work RAM on 1077. 68
+frames showed a picture that no reference frame showed, and 65 reference
+frames showed a picture the core never showed. The causes are not known.
 
 ## How the package is tested
 
