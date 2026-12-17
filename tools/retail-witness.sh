@@ -44,7 +44,7 @@ compile()
 
 build_harness()
 {
-    compile -fPIC -shared "$root/src/qm_machine.c" "$root/src/qm_media.c" \
+    compile -fPIC -shared "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" \
         "$root/src/qm_video.c" "$root/src/qm_sound.c" "$root/src/qm_ffight.c" \
         "$root/src/qm_libretro.c" -o "$work/core.so"
     compile "$root/tools/qm-witness.c" -ldl -o "$work/qm-witness"
@@ -52,7 +52,7 @@ build_harness()
 
 build_checkpoint()
 {
-    compile "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
+    compile "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
         "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/tools/qm-checkpoint.c" \
         -o "$work/qm-checkpoint"
 }
@@ -95,7 +95,7 @@ frontend()
     rm -f -- "$3/frontend.png" "$3/frontend.txt"
     mkdir -p "$work/core" "$work/config" "$work/home"
     compile -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
-        "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
+        "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
         "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
         -o "$work/core/quartermuncher_libretro.so"
     cp "$root/packaging/quartermuncher_libretro.info" "$work/core/"

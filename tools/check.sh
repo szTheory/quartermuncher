@@ -20,9 +20,9 @@ set -- "$@" -I"$source_root/include"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/src/qm_libretro.c"
 "$compiler" "$@" -I"$source_root/tests" -fsyntax-only "$source_root/tools/write-preview-fixture.c"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/tests/test_installed_core.c"
-"$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_ffight.c"
-"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_ffight.c" -o test-ffight
-"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-ffight.c" -o verify-ffight
+"$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_ffight.c"
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_ffight.c" -o test-ffight
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-ffight.c" -o verify-ffight
 "$compiler" "$@" -I"$source_root/src" qm_video.o "$source_root/tests/test_video.c" -o test-video
 ./test-video
 expect_refusal()
@@ -66,13 +66,13 @@ expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
     ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
 ./test-ffight
 
-"$compiler" "$@" -I"$source_root/src" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1.c" -o test-phase1
-"$compiler" "$@" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1.c" -o test-phase1
+"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
 ./test-phase1
 ./test-consumer
-"$compiler" "$@" qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase2.c" -o test-interactive
+"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase2.c" -o test-interactive
 ./test-interactive
-"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
 status=0
 ./qm-checkpoint > checkpoint-diagnostic 2>&1 || status=$?
 test "$status" -eq 2
@@ -82,7 +82,7 @@ printf '%s\n' 'checkpoint usage refused'
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" --analyze -Xanalyzer -analyzer-werror \
-        "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
         "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c"
 fi
 

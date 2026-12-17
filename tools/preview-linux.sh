@@ -20,7 +20,7 @@ archive=quartermuncher-linux-x86_64-preview.tar.gz
 
 set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
 "$compiler" "$@" -O2 -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
-    -Iinclude -Ivendor/libretro src/qm_machine.c src/qm_media.c src/qm_video.c \
+    -Iinclude -Ivendor/libretro src/qm_cpu.c src/qm_machine.c src/qm_media.c src/qm_video.c \
     src/qm_sound.c src/qm_ffight.c src/qm_libretro.c -o "$stage/quartermuncher_libretro.so"
 "$compiler" "$@" -O2 -Iinclude -Itests tools/write-preview-fixture.c -o "$work/write-fixture"
 "$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"
