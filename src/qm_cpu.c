@@ -49,11 +49,11 @@ typedef enum {
     OP_MOVE, OP_MOVEA, OP_CLR, OP_TST, OP_SCC,
     OP_MOVE_FROM_SR, OP_MOVE_CCR, OP_MOVE_SR, OP_ANDI_CCR, OP_ORI_CCR,
     OP_NOT, OP_NEG, OP_AND, OP_OR, OP_EOR, OP_ADD, OP_SUB, OP_CMP,
-    OP_ADDA, OP_SUBA, OP_CMPA, OP_BTST, OP_BCLR, OP_BSET, OP_SBCD, OP_SHIFT, OP_SWAP, OP_EXT
+    OP_ADDA, OP_SUBA, OP_CMPA, OP_BTST, OP_BCLR, OP_BSET, OP_ABCD, OP_SBCD, OP_SHIFT, OP_SWAP, OP_EXT
 } operation;
 
-/* The type field of a shift or rotate. Arithmetic shifts are not accepted. */
-enum { SHIFT_LOGICAL = 1, SHIFT_EXTENDED = 2, SHIFT_ROTATE = 3, SHIFT_LEFT = 4 };
+/* The type field of a shift or rotate. */
+enum { SHIFT_ARITHMETIC = 0, SHIFT_LOGICAL = 1, SHIFT_EXTENDED = 2, SHIFT_ROTATE = 3, SHIFT_LEFT = 4 };
 
 typedef struct {
     uint8_t mode, reg;
@@ -171,7 +171,9 @@ static void compare(qm_cpu *cpu, uint32_t destination, uint32_t source, unsigned
 }
 
 /* One bit at a time, so every count up to 63 behaves as the processor does:
- * C is the last bit out, and X follows it except for a plain rotate. */
+ * C is the last bit out, and X follows it except for a plain rotate. An
+ * arithmetic shift keeps the sign going right, and going left sets V if the
+ * sign changes at any step. */
 static uint32_t shift(qm_cpu *cpu, uint32_t value, unsigned size, unsigned type,
                       unsigned count)
 {
@@ -179,13 +181,17 @@ static uint32_t shift(qm_cpu *cpu, uint32_t value, unsigned size, unsigned type,
     bool left = (type & SHIFT_LEFT) != 0u;
     bool extend = (cpu->sr & SR_EXTEND) != 0u;
     bool carry = kind == SHIFT_EXTENDED && extend;
+    bool overflow = false;
     for (unsigned i = 0; i < count; ++i) {
         bool out = (value & (left ? sign_bit(size) : 1u)) != 0u;
         bool in = kind == SHIFT_EXTENDED ? extend : kind == SHIFT_ROTATE && out;
+        if (kind == SHIFT_ARITHMETIC && !left)
+            in = (value & sign_bit(size)) != 0u;
         if (left)
             value = ((value << 1) & size_mask(size)) | (in ? 1u : 0u);
         else
             value = (value >> 1) | (in ? sign_bit(size) : 0u);
+        overflow = overflow || (kind == SHIFT_ARITHMETIC && left && out != ((value & sign_bit(size)) != 0u)); /* mutate: shift-overflow */
         carry = out;
         if (kind != SHIFT_ROTATE)
             extend = out;
@@ -193,6 +199,8 @@ static uint32_t shift(qm_cpu *cpu, uint32_t value, unsigned size, unsigned type,
     logic_flags(cpu, value, size);
     if (carry)
         cpu->sr |= SR_CARRY;
+    if (overflow)
+        cpu->sr |= SR_OVERFLOW;
     cpu->sr = (uint16_t)((cpu->sr & ~SR_EXTEND) | (extend ? SR_EXTEND : 0));
     return value;
 }
@@ -217,6 +225,27 @@ static uint32_t subtract_decimal(qm_cpu *cpu, uint32_t destination, uint32_t sou
         cpu->sr |= SR_NEGATIVE;
     if (borrow != 0u)
         cpu->sr |= SR_CARRY | SR_EXTEND;
+    return result;
+}
+
+/* Packed decimal destination + source + X, with flags as subtract_decimal
+ * sets them and C and X as the decimal carry. */
+static uint32_t add_decimal(qm_cpu *cpu, uint32_t destination, uint32_t source)
+{
+    unsigned extend = (cpu->sr & SR_EXTEND) != 0u;
+    unsigned low = (destination & 15u) + (source & 15u) + extend;
+    unsigned low_carry = low > 9u;
+    low -= low_carry ? 10u : 0u;
+    unsigned high = ((destination >> 4) & 15u) + ((source >> 4) & 15u) + low_carry;
+    unsigned carry = high > 9u;
+    high -= carry ? 10u : 0u;
+    uint32_t result = ((high << 4) + low) & 0xffu;
+    cpu->sr &= (uint16_t)~(SR_EXTEND | SR_NEGATIVE | SR_OVERFLOW | SR_CARRY);
+    if (result != 0u)
+        cpu->sr &= (uint16_t)~SR_ZERO;
+    if ((result & 0x80u) != 0u)
+        cpu->sr |= SR_NEGATIVE;
+    if (carry != 0u) cpu->sr |= SR_CARRY | SR_EXTEND; /* mutate: decimal-carry */
     return result;
 }
 
@@ -853,11 +882,11 @@ static unsigned decode_address(qm_cpu_instruction *in, uint16_t opcode)
     return base + ea_cycles(mode, size);
 }
 
-/* SBCD: between data registers, or between bytes by predecrement. */
-static unsigned decode_decimal(qm_cpu_instruction *in, uint16_t opcode)
+/* ABCD and SBCD: between data registers, or between bytes by predecrement. */
+static unsigned decode_decimal(qm_cpu_instruction *in, uint16_t opcode, operation op)
 {
     unsigned mode = (opcode & 0x0008u) != 0u ? EA_PREDEC : EA_DN;
-    operands(in, OP_SBCD, 1, mode, opcode & 7u, mode, (opcode >> 9) & 7u);
+    operands(in, op, 1, mode, opcode & 7u, mode, (opcode >> 9) & 7u);
     return mode == EA_DN ? 6 : 18;
 }
 
@@ -879,9 +908,11 @@ static unsigned decode_binary(qm_cpu_instruction *in, uint16_t opcode)
     unsigned mode = source_mode(opcode);
     unsigned reg = opcode & 7u, data = (opcode >> 9) & 7u;
     bool logical = line == 0x8u || line == 0xcu;
-    /* SBCD takes the register modes that OR Dn,<ea> cannot. */
+    /* SBCD and ABCD take the register modes that OR and AND Dn,<ea> cannot. */
     if ((opcode & 0xf1f0u) == 0x8100u)
-        return decode_decimal(in, opcode);
+        return decode_decimal(in, opcode, OP_SBCD);
+    if ((opcode & 0xf1f0u) == 0xc100u)
+        return decode_decimal(in, opcode, OP_ABCD);
     /* EXG takes three register forms that AND Dn,<ea> cannot. */
     unsigned exchange = opcode & 0xf1f8u;
     if (exchange == 0xc140u || exchange == 0xc148u || exchange == 0xc188u)
@@ -913,14 +944,15 @@ static unsigned decode_binary(qm_cpu_instruction *in, uint16_t opcode)
     return (size == 4 ? 12u : 8u) + ea_cycles(mode, size);
 }
 
-/* LSL, LSR, ROL, ROR, ROXL and ROXR, on a data register or one bit of a word. */
+/* Arithmetic and logical shifts and both rotates, on a data register or one bit
+ * of a word. */
 static unsigned decode_shift(qm_cpu *cpu, uint16_t opcode)
 {
     qm_cpu_instruction *in = &cpu->step;
     bool memory = (opcode & 0x00c0u) == 0x00c0u;
     unsigned type = memory ? (opcode >> 9) & 7u : (opcode >> 3) & 3u;
     bool left = (opcode & 0x0100u) != 0u;
-    if (type != SHIFT_LOGICAL && type != SHIFT_EXTENDED && type != SHIFT_ROTATE)
+    if (type > SHIFT_ROTATE) /* A memory form with bit 11 set. */
         return 0;
     unsigned field = (opcode >> 9) & 7u;
     unsigned size, count, cycles;
@@ -1127,6 +1159,7 @@ static bool operate(qm_cpu *cpu, extension *ext)
     case OP_EOR:
     case OP_ADD:
     case OP_SUB:
+    case OP_ABCD:
     case OP_SBCD:
     case OP_SHIFT:
         if (!load(cpu, target, size, &old))
@@ -1137,6 +1170,8 @@ static bool operate(qm_cpu *cpu, extension *ext)
             value = subtract(cpu, old, value, size);
         } else if (in->operation == OP_NEG) {
             value = subtract(cpu, 0, old, size);
+        } else if (in->operation == OP_ABCD) {
+            value = add_decimal(cpu, old, value);
         } else if (in->operation == OP_SBCD) {
             value = subtract_decimal(cpu, old, value);
         } else if (in->operation == OP_SHIFT) {
@@ -1324,6 +1359,7 @@ void qm_cpu_finish(qm_cpu *cpu)
     case OP_BTST:
     case OP_BCLR:
     case OP_BSET:
+    case OP_ABCD:
     case OP_SBCD:
     case OP_SHIFT:
     case OP_SWAP:

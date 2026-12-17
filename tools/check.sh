@@ -53,7 +53,8 @@ version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$source_root/packaging/q
 for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     retail-input:qm_machine:retail coin-lockout:qm_machine:retail \
     adapter-coin:qm_libretro:retail frame-video:qm_libretro:retail \
-    retail-audio:qm_libretro:retail; do
+    retail-audio:qm_libretro:retail shift-overflow:qm_cpu:cpu \
+    decimal-carry:qm_cpu:cpu; do
     mutant=${case%%:*}
     test_name=${case##*:}
     unit=${case#*:}
