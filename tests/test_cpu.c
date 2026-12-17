@@ -343,14 +343,14 @@ static void test_privilege_and_trap(void)
         0x41, 0xf9, 0x00, 0xff, 0x40, 0x00, /* 08: LEA $ff4000,A0 */
         0x4e, 0x60,                         /* 0e: MOVE A0,USP */
         0x46, 0xfc, 0x00, 0x00,             /* 10: MOVE #0,SR */
-        0x4e, 0x41,                         /* 14: TRAP #1 */
+        0x4e, 0x44,                         /* 14: TRAP #4 */
         0x70, 0x07,                         /* 16: MOVEQ #7,D0 */
         0x4e, 0x72, 0x27, 0x00              /* 18: STOP, refused in user mode */
     };
-    uint8_t image[0x90] = {0};
+    uint8_t image[0xa0] = {0};
     memcpy(image, program, sizeof(program));
-    image[0x87] = 0x88;                                 /* Vector 33 */
-    image[0x88] = 0x4e; image[0x89] = 0x73;             /* 88: RTE */
+    image[0x93] = 0x98;                                 /* Vector 36 */
+    image[0x98] = 0x4e; image[0x99] = 0x73;             /* 98: RTE */
     qm_machine *machine = start(image, sizeof(image), false);
     qm_run_result result = qm_machine_run_until(machine, 1000);
     assert(result.state == QM_RUN_FAULT && result.fault.kind == QM_FAULT_CPU_STATE);
@@ -476,10 +476,10 @@ static void test_moves(void)
         {{0x3020}, 1, 10, 0x0000},                  /* -(A0) */
         {{0x3028, 0x0002}, 2, 12, 0x2222},          /* (d16,A0) */
         {{0x3030, 0x1802}, 2, 14, 0x3333},          /* (d8,A0,D1.L) */
-        {{0x3038, 0x9002}, 2, 12, 0x2222},          /* (xxx).W */
+        {{0x3038, 0x2002}, 2, 12, 0x2222},          /* (xxx).W */
         {{0x3039, 0x0000, 0x9002}, 3, 16, 0x2222},  /* (xxx).L */
         {{0x303a, 0x7ffe}, 2, 12, 0x1111},          /* (d16,PC) */
-        {{0x303b, 0x2000}, 2, 14, 0x3333}           /* (d8,PC,D2.W) */
+        {{0x303b, 0x2800}, 2, 14, 0x3333}           /* (d8,PC,D2.L) */
     };
     for (size_t i = 0; i < sizeof(sources) / sizeof(sources[0]); ++i) {
         cpu = fresh();
@@ -489,14 +489,9 @@ static void test_moves(void)
         cpu.address[0] = DATA_AT;
         cpu.data[1] = 2;
         cpu.data[2] = DATA_AT + 4 - (CODE_AT + 2);
-        if (i == 5 || i == 6) {
-            /* Absolute word addresses sign-extend; use the long form value. */
-            poke(0x2002, 2, 0x2222);
-        }
+        poke(0x2002, 2, 0x2222);
         uint16_t words[3];
         memcpy(words, sources[i].words, sizeof(words));
-        if (i == 5)
-            words[1] = 0x2002;
         assert(run(&cpu, words, sources[i].count) == sources[i].cycles);
         assert((uint16_t)cpu.data[0] == sources[i].value);
         assert(cpu.address[0] == (i == 1 ? DATA_AT + 2u : i == 2 ? DATA_AT - 2u : DATA_AT));

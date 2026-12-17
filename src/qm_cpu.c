@@ -19,22 +19,36 @@ enum {
     SR_ZERO = 0x0004,
     SR_OVERFLOW = 0x0002,
     SR_CARRY = 0x0001,
-    SR_NZVC = 0x000f
+    SR_NZVC = 0x000f,
+    SR_CCR = 0x001f,
+    SR_IMPLEMENTED = 0xa71f
 };
 
 /* Effective address modes. The first seven match the mode field, and the
- * next five the register field of mode 7. */
+ * next five the register field of mode 7. EA_QUICK is a value held in the
+ * opcode. */
 enum {
     EA_DN, EA_AN, EA_IND, EA_POSTINC, EA_PREDEC, EA_DISP, EA_INDEX,
-    EA_ABS_W, EA_ABS_L, EA_PC_DISP, EA_PC_INDEX, EA_IMM, EA_NONE
+    EA_ABS_W, EA_ABS_L, EA_PC_DISP, EA_PC_INDEX, EA_IMM, EA_NONE, EA_QUICK
 };
 
+/* The addressing categories an encoding may use, one bit per mode. */
+#define MODE(mode) (1u << (mode))
+#define ALL_MODES 0x0fffu
+#define DATA_MODES (ALL_MODES & ~MODE(EA_AN))
+#define ALTERABLE_MODES 0x01ffu
+#define DATA_ALTERABLE (ALTERABLE_MODES & ~MODE(EA_AN))
+#define CONTROL_MODES (MODE(EA_IND) | MODE(EA_DISP) | MODE(EA_INDEX) | MODE(EA_ABS_W) | \
+                       MODE(EA_ABS_L) | MODE(EA_PC_DISP) | MODE(EA_PC_INDEX))
+
 typedef enum {
-    OP_ADVANCE, OP_STOP, OP_RTE, OP_INTERRUPT,
-    OP_MOVE, OP_MOVEA, OP_MOVEQ, OP_LEA, OP_CLR, OP_TST,
-    OP_MOVEM_LOAD, OP_MOVEM_STORE, OP_JMP,
-    OP_AND, OP_ADD, OP_ADDA, OP_CMP, OP_LSL,
-    OP_DBCC, OP_BCC
+    OP_ADVANCE, OP_STOP, OP_RTE, OP_RTS, OP_INTERRUPT, OP_TRAP, OP_MOVE_USP,
+    OP_LEA, OP_PEA, OP_JMP, OP_JSR, OP_BSR, OP_BCC, OP_DBCC,
+    OP_MOVEM_LOAD, OP_MOVEM_STORE,
+    /* The rest reach their operands in operate. */
+    OP_MOVE, OP_MOVEA, OP_CLR, OP_TST, OP_SCC,
+    OP_MOVE_FROM_SR, OP_MOVE_CCR, OP_MOVE_SR, OP_ANDI_CCR, OP_ORI_CCR,
+    OP_AND, OP_ADD, OP_ADDA, OP_CMP, OP_LSL
 } operation;
 
 typedef struct {
@@ -270,6 +284,7 @@ static bool load(qm_cpu *cpu, operand op, unsigned size, uint32_t *value)
         *value = cpu->address[op.reg] & size_mask(size);
         return true;
     case EA_IMM:
+    case EA_QUICK:
         *value = op.address;
         return true;
     default:
@@ -319,9 +334,21 @@ static void jump(qm_cpu *cpu, uint32_t target)
         cpu->pc = target;
 }
 
-static bool supported_status(qm_cpu *cpu, uint16_t sr)
+/* A7 is the stack of the current mode, so a mode change swaps the two. */
+static void set_status(qm_cpu *cpu, uint32_t value)
 {
-    if ((sr & (SR_SUPERVISOR | SR_TRACE)) == SR_SUPERVISOR)
+    if (((cpu->sr ^ value) & SR_SUPERVISOR) != 0u) {
+        uint32_t active = cpu->address[7];
+        cpu->address[7] = cpu->other_sp; /* mutate: stack-swap */
+        cpu->other_sp = active;
+    }
+    cpu->sr = (uint16_t)(value & SR_IMPLEMENTED);
+}
+
+/* Tracing is not modeled. */
+static bool supported_status(qm_cpu *cpu, uint32_t sr)
+{
+    if ((sr & SR_TRACE) == 0u)
         return true;
     fail(cpu, QM_FAULT_CPU_STATE, cpu->pc);
     return false;
@@ -338,32 +365,43 @@ static bool stack_frame(qm_cpu *cpu, uint32_t sp, uint32_t *sr, uint32_t *pc)
     return false;
 }
 
-static void enter_interrupt(qm_cpu *cpu, unsigned level)
+/* Exceptions always run in supervisor mode and push on its stack. */
+static bool enter_exception(qm_cpu *cpu, uint32_t vector, uint32_t return_pc, uint32_t sr)
 {
     uint32_t pc, old_sr, old_pc;
-    if (!bus_read(cpu, QM_BUS_CODE, (24u + level) * 4u, 4, &pc) ||
+    if (!bus_read(cpu, QM_BUS_CODE, vector * 4u, 4, &pc) ||
         !code_target(cpu, pc, QM_FAULT_VECTOR))
-        return;
-    uint32_t sp = cpu->address[7] - 6u;
+        return false;
+    uint32_t sp = ((cpu->sr & SR_SUPERVISOR) != 0u ? cpu->address[7] : cpu->other_sp) - 6u;
     if (!stack_frame(cpu, sp, &old_sr, &old_pc) ||
         !bus_write(cpu, QM_BUS_STACK, sp, 2, cpu->sr) ||
-        !bus_write(cpu, QM_BUS_STACK, sp + 2, 4, cpu->pc))
-        return;
+        !bus_write(cpu, QM_BUS_STACK, sp + 2, 4, return_pc))
+        return false;
+    set_status(cpu, sr);
     cpu->address[7] = sp;
     cpu->pc = pc & ADDRESS_MASK;
-    cpu->sr = (uint16_t)((cpu->sr & (uint16_t)~SR_IRQ_MASK) | (level << 8));
     cpu->stopped = false;
+    return true;
 }
 
 static void return_from_exception(qm_cpu *cpu)
 {
     uint32_t sr, pc;
-    if (!stack_frame(cpu, cpu->address[7], &sr, &pc) ||
-        !supported_status(cpu, (uint16_t)sr) || !code_target(cpu, pc, QM_FAULT_FRAME))
+    if (!stack_frame(cpu, cpu->address[7], &sr, &pc) || !supported_status(cpu, sr) ||
+        !code_target(cpu, pc, QM_FAULT_FRAME))
         return;
     cpu->address[7] += 6;
-    cpu->sr = (uint16_t)sr;
+    set_status(cpu, sr);
     cpu->pc = pc & ADDRESS_MASK;
+}
+
+/* A long on the active stack, as used by calls, returns and PEA. */
+static bool push(qm_cpu *cpu, uint32_t value)
+{
+    if (!bus_write(cpu, QM_BUS_DATA, cpu->address[7] - 4u, 4, value))
+        return false;
+    cpu->address[7] -= 4u;
+    return true;
 }
 
 bool qm_cpu_reset(qm_cpu *cpu)
@@ -389,158 +427,245 @@ bool qm_cpu_reset(qm_cpu *cpu)
     return true;
 }
 
-/* ANDI, ADDI and CMPI. */
+static bool allowed(unsigned mode, unsigned modes)
+{
+    return mode < EA_NONE && (modes & MODE(mode)) != 0u;
+}
+
+/* The mode and register fields in the low six bits. */
+static unsigned source_mode(uint16_t opcode)
+{
+    return ea_mode((opcode >> 3) & 7u, opcode & 7u);
+}
+
+/* Record an instruction's operands. Their extension words follow the opcode,
+ * the source's first. */
+static void operands(qm_cpu_instruction *in, operation op, unsigned size,
+                     unsigned source, unsigned source_reg,
+                     unsigned target, unsigned target_reg)
+{
+    in->operation = (uint8_t)op;
+    in->size = (uint8_t)size;
+    in->source = (uint8_t)source;
+    in->source_reg = (uint8_t)source_reg;
+    in->target = (uint8_t)target;
+    in->target_reg = (uint8_t)target_reg;
+    in->words = (uint8_t)(ea_words(source, size) + ea_words(target, size));
+}
+
+/* An instruction without effective-address operands. */
+static unsigned plain(qm_cpu_instruction *in, operation op, unsigned words, unsigned cycles)
+{
+    operands(in, op, 2, EA_NONE, 0, EA_NONE, 0);
+    in->words = (uint8_t)words;
+    return cycles;
+}
+
+static unsigned privileged(qm_cpu *cpu, unsigned cycles)
+{
+    if ((cpu->sr & SR_SUPERVISOR) != 0u)
+        return cycles;
+    fail(cpu, QM_FAULT_CPU_STATE, cpu->pc);
+    return 0;
+}
+
+/* ANDI, ADDI, CMPI and the immediate forms that write the condition codes. */
 static unsigned decode_immediate(qm_cpu_instruction *in, uint16_t opcode)
 {
+    if (opcode == 0x003cu || opcode == 0x023cu) {
+        operands(in, opcode == 0x003cu ? OP_ORI_CCR : OP_ANDI_CCR, 2,
+                 EA_IMM, 0, EA_NONE, 0);
+        return 20;
+    }
     unsigned kind = opcode >> 8;
-    unsigned mode = ea_mode((opcode >> 3) & 7u, opcode & 7u);
+    unsigned mode = source_mode(opcode);
     if (((opcode >> 6) & 3u) != 1u) /* Word forms only. */
         return 0;
+    operation op;
     if (kind == 0x02 && opcode == 0x0240u)
-        in->operation = OP_AND;
+        op = OP_AND;
     else if (kind == 0x06 && (mode == EA_DN || mode == EA_DISP))
-        in->operation = OP_ADD;
+        op = OP_ADD;
     else if (kind == 0x0c && mode == EA_DN)
-        in->operation = OP_CMP;
+        op = OP_CMP;
     else
         return 0;
-    in->size = 2;
-    in->source = EA_IMM;
-    in->target = (uint8_t)mode;
-    in->target_reg = opcode & 7u;
+    operands(in, op, 2, EA_IMM, 0, mode, opcode & 7u);
     if (mode == EA_DN)
         return 8;
-    return (in->operation == OP_CMP ? 8u : 12u) + ea_cycles(mode, in->size);
+    return (op == OP_CMP ? 8u : 12u) + ea_cycles(mode, in->size);
 }
 
 static unsigned decode_move(qm_cpu_instruction *in, uint16_t opcode)
 {
-    static const struct {
-        uint8_t size, source, target;
-    } forms[] = {
-        {1, EA_POSTINC, EA_DN}, {1, EA_IMM, EA_ABS_L},
-        {2, EA_IMM, EA_ABS_L}, {2, EA_IMM, EA_DN}, {2, EA_ABS_L, EA_DN},
-        {2, EA_PC_INDEX, EA_DN}, {2, EA_IND, EA_DN}, {2, EA_DN, EA_IND},
-        {2, EA_DN, EA_DISP}, {2, EA_DN, EA_POSTINC},
-        {4, EA_DN, EA_POSTINC}, {4, EA_AN, EA_AN}, {4, EA_IMM, EA_AN}
-    };
     static const uint8_t sizes[4] = {0, 1, 4, 2};
     unsigned size = sizes[opcode >> 12];
-    unsigned source = ea_mode((opcode >> 3) & 7u, opcode & 7u);
+    unsigned source = source_mode(opcode);
     unsigned target = ea_mode((opcode >> 6) & 7u, (opcode >> 9) & 7u);
-    bool accepted = false;
-    for (size_t i = 0; i < sizeof(forms) / sizeof(forms[0]); ++i) {
-        if (forms[i].size == size && forms[i].source == source && forms[i].target == target)
-            accepted = true;
-    }
-    /* The absolute word load has only been needed into D0. */
-    if (source == EA_ABS_L && opcode != 0x3039u)
-        accepted = false;
-    if (!accepted)
+    /* There are no byte accesses to an address register. */
+    if (!allowed(source, size == 1 ? DATA_MODES : ALL_MODES) ||
+        !allowed(target, size == 1 ? DATA_ALTERABLE : ALTERABLE_MODES))
         return 0;
-    in->operation = target == EA_AN ? OP_MOVEA : OP_MOVE;
-    in->size = (uint8_t)size;
-    in->source = (uint8_t)source;
-    in->source_reg = opcode & 7u;
-    in->target = (uint8_t)target;
-    in->target_reg = (opcode >> 9) & 7u;
+    operands(in, target == EA_AN ? OP_MOVEA : OP_MOVE, size,
+             source, opcode & 7u, target, (opcode >> 9) & 7u);
     /* A predecrement destination costs no more than an indirect one. */
     return 4u + ea_cycles(source, size) +
            ea_cycles(target == EA_PREDEC ? EA_IND : target, size);
 }
 
-static unsigned decode_lea(qm_cpu_instruction *in, uint16_t opcode)
+/* LEA, PEA, JMP and JSR compute an address. Costs are by mode. */
+static unsigned decode_control(qm_cpu_instruction *in, uint16_t opcode, operation op)
 {
-    static const uint8_t cycles[EA_NONE] = {0, 0, 4, 0, 0, 8, 12, 8, 12, 8, 12, 0};
-    unsigned mode = ea_mode((opcode >> 3) & 7u, opcode & 7u);
-    if (mode != EA_IND && mode != EA_DISP && mode != EA_ABS_L && mode != EA_PC_DISP)
+    static const uint8_t cycles[4][EA_NONE] = {
+        {0, 0, 4, 0, 0, 8, 12, 8, 12, 8, 12, 0},        /* LEA */
+        {0, 0, 12, 0, 0, 16, 20, 16, 20, 16, 20, 0},    /* PEA */
+        {0, 0, 8, 0, 0, 10, 14, 10, 12, 10, 14, 0},     /* JMP */
+        {0, 0, 16, 0, 0, 18, 22, 18, 20, 18, 22, 0}     /* JSR */
+    };
+    unsigned mode = source_mode(opcode);
+    if (!allowed(mode, CONTROL_MODES))
         return 0;
-    in->operation = OP_LEA;
-    in->size = 4;
-    in->source = (uint8_t)mode;
-    in->source_reg = opcode & 7u;
-    in->target = EA_AN;
-    in->target_reg = (opcode >> 9) & 7u;
-    return cycles[mode];
+    operands(in, op, 4, mode, opcode & 7u, EA_NONE, (opcode >> 9) & 7u);
+    return cycles[op - OP_LEA][mode];
 }
 
-static unsigned decode_jmp(qm_cpu_instruction *in, uint16_t opcode)
-{
-    static const uint8_t cycles[EA_NONE] = {0, 0, 8, 0, 0, 10, 14, 10, 12, 10, 14, 0};
-    unsigned mode = ea_mode((opcode >> 3) & 7u, opcode & 7u);
-    if (mode != EA_IND && mode != EA_ABS_W)
-        return 0;
-    in->operation = OP_JMP;
-    in->source = (uint8_t)mode;
-    in->source_reg = opcode & 7u;
-    return cycles[mode];
-}
-
-/* MOVEM.L (d16,PC),regs and MOVEM.L regs,(An). The mask sets the cost. */
+/* MOVEM. The register mask sets the cost and comes before the address words. */
 static unsigned decode_movem(qm_cpu *cpu, uint16_t opcode)
 {
+    static const uint8_t load_base[EA_NONE] = {0, 0, 12, 12, 0, 16, 18, 16, 20, 16, 18, 0};
+    static const uint8_t store_base[EA_NONE] = {0, 0, 8, 0, 8, 12, 14, 12, 16, 0, 0, 0};
     qm_cpu_instruction *in = &cpu->step;
-    bool load_form = opcode == 0x4cfau;
-    if (!load_form && (opcode & 0xfff8u) != 0x48d0u)
+    bool loading = (opcode & 0x0400u) != 0u;
+    unsigned mode = source_mode(opcode);
+    unsigned size = (opcode & 0x0040u) != 0u ? 4 : 2;
+    unsigned modes = loading ? CONTROL_MODES | MODE(EA_POSTINC)
+                             : (CONTROL_MODES & ~(MODE(EA_PC_DISP) | MODE(EA_PC_INDEX))) |
+                               MODE(EA_PREDEC);
+    if (!allowed(mode, modes))
         return 0;
-    in->operation = load_form ? OP_MOVEM_LOAD : OP_MOVEM_STORE;
-    in->size = 4;
-    in->source = load_form ? EA_PC_DISP : EA_IND;
-    in->source_reg = opcode & 7u;
-    uint16_t words[2];
-    if (!fetch(cpu, cpu->pc + 2, load_form ? 2u : 1u, words))
+    operands(in, loading ? OP_MOVEM_LOAD : OP_MOVEM_STORE, size,
+             mode, opcode & 7u, EA_NONE, 0);
+    ++in->words;
+    uint16_t mask;
+    if (!fetch(cpu, cpu->pc + 2, 1, &mask))
         return 0;
-    in->quick = words[0];
-    unsigned cycles = load_form ? 16u : 8u;
-    for (uint16_t mask = words[0]; mask != 0; mask >>= 1)
-        cycles += (mask & 1u) * 8u;
+    in->quick = mask;
+    unsigned cycles = loading ? load_base[mode] : store_base[mode];
+    for (; mask != 0; mask >>= 1)
+        cycles += (mask & 1u) * 2u * size;
     return cycles;
+}
+
+/* One operand that is read and then written: CLR, Scc and MOVE from SR. */
+static unsigned decode_single(qm_cpu_instruction *in, uint16_t opcode, operation op,
+                              unsigned size)
+{
+    unsigned mode = source_mode(opcode);
+    if (!allowed(mode, DATA_ALTERABLE))
+        return 0;
+    operands(in, op, size, EA_NONE, 0, mode, opcode & 7u);
+    if (mode == EA_DN)
+        return size == 4 || op == OP_MOVE_FROM_SR ? 6 : 4;
+    return (size == 4 ? 12u : 8u) + ea_cycles(mode, size);
 }
 
 static unsigned decode_miscellaneous(qm_cpu *cpu, uint16_t opcode)
 {
     qm_cpu_instruction *in = &cpu->step;
+    unsigned mode = source_mode(opcode);
+    unsigned size_field = (opcode >> 6) & 3u;
     switch (opcode) {
     case 0x4e70: /* RESET */
-        if ((cpu->sr & SR_SUPERVISOR) == 0) {
-            fail(cpu, QM_FAULT_CPU_STATE, cpu->pc);
-            return 0;
-        }
         /* The standard CPS-1 profile has no modeled device on RESET output. */
-        in->operation = OP_ADVANCE;
-        return 132;
+        return privileged(cpu, plain(in, OP_ADVANCE, 0, 132));
     case 0x4e71: /* NOP */
-        in->operation = OP_ADVANCE;
-        return 4;
+        return plain(in, OP_ADVANCE, 0, 4);
     case 0x4e72: /* STOP */
-        in->operation = OP_STOP;
-        in->words = 1;
-        return 4;
+        return privileged(cpu, plain(in, OP_STOP, 1, 4));
     case 0x4e73: /* RTE */
-        in->operation = OP_RTE;
-        return 20;
+        return privileged(cpu, plain(in, OP_RTE, 0, 20));
+    case 0x4e75: /* RTS */
+        return plain(in, OP_RTS, 0, 16);
     default:
         break;
     }
-    if ((opcode & 0xf1c0u) == 0x41c0u)
-        return decode_lea(in, opcode);
+    if ((opcode & 0xfff0u) == 0x4e40u) { /* TRAP */
+        unsigned cycles = plain(in, OP_TRAP, 0, 34);
+        in->quick = opcode & 15u;
+        return cycles;
+    }
+    if ((opcode & 0xfff0u) == 0x4e60u) { /* MOVE to or from USP */
+        unsigned cycles = plain(in, OP_MOVE_USP, 0, 4);
+        in->condition = (opcode >> 3) & 1u; /* Set: USP to the register. */
+        in->target_reg = opcode & 7u;
+        return privileged(cpu, cycles);
+    }
+    if ((opcode & 0xffc0u) == 0x4e80u)
+        return decode_control(in, opcode, OP_JSR);
     if ((opcode & 0xffc0u) == 0x4ec0u)
-        return decode_jmp(in, opcode);
+        return decode_control(in, opcode, OP_JMP);
+    if ((opcode & 0xf1c0u) == 0x41c0u)
+        return decode_control(in, opcode, OP_LEA);
+    if ((opcode & 0xffc0u) == 0x40c0u)
+        return decode_single(in, opcode, OP_MOVE_FROM_SR, 2);
+    if ((opcode & 0xffc0u) == 0x44c0u || (opcode & 0xffc0u) == 0x46c0u) {
+        bool system = (opcode & 0x0200u) != 0u;
+        if (!allowed(mode, DATA_MODES))
+            return 0;
+        operands(in, system ? OP_MOVE_SR : OP_MOVE_CCR, 2, mode, opcode & 7u, EA_NONE, 0);
+        unsigned cycles = 12u + ea_cycles(mode, 2);
+        return system ? privileged(cpu, cycles) : cycles;
+    }
+    if ((opcode & 0xff00u) == 0x4200u && size_field != 3u)
+        return decode_single(in, opcode, OP_CLR, 1u << size_field);
+    if ((opcode & 0xff00u) == 0x4a00u && size_field != 3u) { /* TST */
+        unsigned size = 1u << size_field;
+        if (!allowed(mode, DATA_ALTERABLE))
+            return 0;
+        operands(in, OP_TST, size, mode, opcode & 7u, EA_NONE, 0);
+        return 4u + ea_cycles(mode, size);
+    }
+    if ((opcode & 0xffc0u) == 0x4840u)
+        return decode_control(in, opcode, OP_PEA);
     if ((opcode & 0xfb80u) == 0x4880u)
         return decode_movem(cpu, opcode);
-    if (opcode == 0x4238u || opcode == 0x4239u) { /* CLR.B absolute */
-        in->operation = OP_CLR;
-        in->size = 1;
-        in->target = (uint8_t)ea_mode(7, opcode & 7u);
-        return 8u + ea_cycles(in->target, in->size);
-    }
-    if (opcode == 0x4a79u) { /* TST.W absolute long */
-        in->operation = OP_TST;
-        in->size = 2;
-        in->source = EA_ABS_L;
-        return 4u + ea_cycles(in->source, in->size);
-    }
     return 0;
+}
+
+/* Scc and DBcc. */
+static unsigned decode_quick(qm_cpu *cpu, uint16_t opcode)
+{
+    qm_cpu_instruction *in = &cpu->step;
+    unsigned condition = (opcode >> 8) & 15u;
+    if (((opcode >> 6) & 3u) != 3u)
+        return 0;
+    if (((opcode >> 3) & 7u) == 1u) { /* DBcc */
+        unsigned cycles = condition_true(cpu, condition) ? 12u
+            : (uint16_t)cpu->data[opcode & 7u] == 0u ? 14u : 10u;
+        (void)plain(in, OP_DBCC, 1, cycles);
+        in->condition = (uint8_t)condition;
+        in->target_reg = opcode & 7u;
+        return cycles;
+    }
+    unsigned cycles = decode_single(in, opcode, OP_SCC, 1);
+    in->condition = (uint8_t)condition;
+    if (cycles != 0 && in->target == EA_DN)
+        cycles = condition_true(cpu, condition) ? 6u : 4u;
+    return cycles;
+}
+
+/* Bcc and BSR. A zero displacement byte selects a following word. */
+static unsigned decode_branch(qm_cpu *cpu, uint16_t opcode)
+{
+    qm_cpu_instruction *in = &cpu->step;
+    unsigned condition = (opcode >> 8) & 15u;
+    unsigned words = (opcode & 255u) == 0u ? 1 : 0;
+    if (condition == 1u)
+        return plain(in, OP_BSR, words, 18);
+    unsigned cycles = condition_true(cpu, condition) ? 10u : words != 0u ? 12u : 8u;
+    (void)plain(in, OP_BCC, words, cycles);
+    in->condition = (uint8_t)condition;
+    return cycles;
 }
 
 /* CMP and ADD into a data register, CMPA and ADDA into an address register. */
@@ -548,27 +673,21 @@ static unsigned decode_arithmetic(qm_cpu_instruction *in, uint16_t opcode)
 {
     bool is_add = (opcode >> 12) == 0xdu;
     unsigned opmode = (opcode >> 6) & 7u;
-    unsigned mode = ea_mode((opcode >> 3) & 7u, opcode & 7u);
-    in->source = (uint8_t)mode;
-    in->source_reg = opcode & 7u;
-    in->target_reg = (opcode >> 9) & 7u;
+    unsigned mode = source_mode(opcode);
+    unsigned reg = opcode & 7u, target = (opcode >> 9) & 7u;
     if (opmode == 1u) { /* Word, data register target. */
         if (mode != (is_add ? EA_DN : EA_IND))
             return 0;
-        in->operation = is_add ? OP_ADD : OP_CMP;
-        in->size = 2;
-        in->target = EA_DN;
-        return 4u + ea_cycles(mode, in->size);
+        operands(in, is_add ? OP_ADD : OP_CMP, 2, mode, reg, EA_DN, target);
+        return 4u + ea_cycles(mode, 2);
     }
     if (opmode == 7u) { /* Long, address register target. */
         if (is_add ? mode != EA_DN && mode != EA_IMM : mode != EA_AN)
             return 0;
-        in->operation = is_add ? OP_ADDA : OP_CMP;
-        in->size = 4;
-        in->target = EA_AN;
+        operands(in, is_add ? OP_ADDA : OP_CMP, 4, mode, reg, EA_AN, target);
         /* ADDA.L from a register or an immediate takes two more. */
         unsigned base = is_add && (mode == EA_DN || mode == EA_AN || mode == EA_IMM) ? 8u : 6u;
-        return base + ea_cycles(mode, in->size);
+        return base + ea_cycles(mode, 4);
     }
     return 0;
 }
@@ -578,10 +697,7 @@ static unsigned decode_shift(qm_cpu_instruction *in, uint16_t opcode)
     if ((opcode & 0xf1f8u) != 0xe148u) /* LSL.W #n,Dn */
         return 0;
     unsigned count = (opcode >> 9) & 7u;
-    in->operation = OP_LSL;
-    in->size = 2;
-    in->target = EA_DN;
-    in->target_reg = opcode & 7u;
+    operands(in, OP_LSL, 2, EA_NONE, 0, EA_DN, opcode & 7u);
     in->quick = count != 0u ? count : 8u;
     return 6u + 2u * in->quick;
 }
@@ -600,29 +716,13 @@ static unsigned decode_instruction(qm_cpu *cpu, uint16_t opcode)
     case 0x4:
         return decode_miscellaneous(cpu, opcode);
     case 0x5:
-        if ((opcode & 0xfff8u) != 0x51c8u) /* DBF */
-            return 0;
-        in->operation = OP_DBCC;
-        in->words = 1;
-        in->condition = 1;
-        in->target_reg = opcode & 7u;
-        return (uint16_t)cpu->data[opcode & 7u] == 0u ? 14 : 10;
-    case 0x6: {
-        unsigned condition = (opcode >> 8) & 15u;
-        if (condition != 0 && condition != 3 && condition != 6 && condition != 7)
-            return 0;
-        in->operation = OP_BCC;
-        in->condition = (uint8_t)condition;
-        in->words = (opcode & 255u) == 0u ? 1 : 0;
-        if (condition_true(cpu, condition))
-            return 10;
-        return in->words != 0 ? 12 : 8;
-    }
-    case 0x7:
+        return decode_quick(cpu, opcode);
+    case 0x6:
+        return decode_branch(cpu, opcode);
+    case 0x7: /* MOVEQ */
         if ((opcode & 0x0100u) != 0u)
             return 0;
-        in->operation = OP_MOVEQ;
-        in->target_reg = (opcode >> 9) & 7u;
+        operands(in, OP_MOVE, 4, EA_QUICK, 0, EA_DN, (opcode >> 9) & 7u);
         in->quick = sign_extend(opcode, 1);
         return 4;
     case 0xb:
@@ -644,23 +744,8 @@ unsigned qm_cpu_decode(qm_cpu *cpu)
         return 0;
     cpu->opcode = opcode;
     unsigned cycles = decode_instruction(cpu, opcode);
-    if (cycles == 0) {
-        if (cpu->fault.kind == QM_FAULT_NONE)
-            fail(cpu, QM_FAULT_OPCODE, cpu->pc);
-        return 0;
-    }
-    /* Operations with effective addresses count their extension words here. */
-    qm_cpu_instruction *in = &cpu->step;
-    if (in->operation >= OP_MOVE && in->operation <= OP_CMP) {
-        unsigned words = 0;
-        if (in->operation == OP_MOVEM_LOAD || in->operation == OP_MOVEM_STORE)
-            words = 1; /* The register mask. */
-        if (in->operation != OP_MOVEQ) {
-            words += ea_words(in->source, in->size);
-            words += ea_words(in->target, in->size);
-        }
-        in->words = (uint8_t)words;
-    }
+    if (cycles == 0 && cpu->fault.kind == QM_FAULT_NONE)
+        fail(cpu, QM_FAULT_OPCODE, cpu->pc);
     return cycles;
 }
 
@@ -671,26 +756,48 @@ unsigned qm_cpu_exception(qm_cpu *cpu, unsigned level)
     return 44;
 }
 
+/* Bit 0 of the mask names D0, or A7 for a predecrement store. */
 static void move_registers(qm_cpu *cpu, extension *ext)
 {
     const qm_cpu_instruction *in = &cpu->step;
-    bool load_form = in->operation == OP_MOVEM_LOAD;
-    (void)next_word(ext); /* The mask, already read at decode. */
+    bool loading = in->operation == OP_MOVEM_LOAD;
+    unsigned size = in->size;
     uint16_t mask = (uint16_t)in->quick;
-    uint32_t address = resolve(cpu, in->source, in->source_reg, 4, ext).address;
-    for (unsigned index = 0; index < 16; ++index, mask >>= 1) {
-        if ((mask & 1u) == 0)
-            continue;
-        uint32_t *reg = index < 8 ? &cpu->data[index] : &cpu->address[index - 8];
-        if (load_form) {
-            uint32_t value;
-            if (!bus_read(cpu, QM_BUS_DATA, address, 4, &value))
+    (void)next_word(ext); /* The mask, already read at decode. */
+
+    if (in->source == EA_PREDEC) {
+        /* The base register keeps its value until the last store. */
+        uint32_t address = cpu->address[in->source_reg];
+        for (unsigned index = 16; index-- > 0; mask >>= 1) {
+            if ((mask & 1u) == 0)
+                continue;
+            uint32_t value = index < 8 ? cpu->data[index] : cpu->address[index - 8];
+            address -= size;
+            if (!bus_write(cpu, QM_BUS_DATA, address, size, value & size_mask(size)))
                 return;
-            *reg = value;
-        } else if (!bus_write(cpu, QM_BUS_DATA, address, 4, *reg)) {
-            return;
         }
-        address += 4;
+        cpu->address[in->source_reg] = address;
+    } else {
+        uint32_t address = in->source == EA_POSTINC
+            ? cpu->address[in->source_reg]
+            : resolve(cpu, in->source, in->source_reg, size, ext).address;
+        for (unsigned index = 0; index < 16; ++index, mask >>= 1) {
+            if ((mask & 1u) == 0)
+                continue;
+            uint32_t *reg = index < 8 ? &cpu->data[index] : &cpu->address[index - 8];
+            if (loading) {
+                uint32_t value;
+                if (!bus_read(cpu, QM_BUS_DATA, address, size, &value))
+                    return;
+                *reg = sign_extend(value, size);
+            } else if (!bus_write(cpu, QM_BUS_DATA, address, size, *reg & size_mask(size))) {
+                return;
+            }
+            address += size;
+        }
+        /* The incremented address wins over a value loaded into the base. */
+        if (in->source == EA_POSTINC)
+            cpu->address[in->source_reg] = address;
     }
     cpu->pc += 2u + 2u * in->words;
 }
@@ -701,30 +808,70 @@ static bool operate(qm_cpu *cpu, extension *ext)
     const qm_cpu_instruction *in = &cpu->step;
     unsigned size = in->size;
     uint32_t value = 0, old = 0;
-    operand source, target;
 
-    if (in->operation != OP_CLR) {
-        source = resolve(cpu, in->source, in->source_reg, size, ext);
+    if (in->source != EA_NONE) {
+        operand source = resolve(cpu, in->source, in->source_reg, size, ext);
+        if (in->source == EA_QUICK)
+            source.address = in->quick & size_mask(size);
         if (!load(cpu, source, size, &value))
             return false;
         complete(cpu, source, size);
-        if (in->operation == OP_TST) {
-            logic_flags(cpu, value, size);
-            return true;
-        }
     }
-    target = resolve(cpu, in->target, in->target_reg, size, ext);
+    switch (in->operation) {
+    case OP_TST:
+        logic_flags(cpu, value, size);
+        return true;
+    case OP_MOVE_CCR:
+        cpu->sr = (uint16_t)((cpu->sr & ~SR_CCR) | (value & SR_CCR));
+        return true;
+    case OP_ANDI_CCR:
+        cpu->sr &= (uint16_t)(value | ~(uint32_t)SR_CCR);
+        return true;
+    case OP_ORI_CCR:
+        cpu->sr |= (uint16_t)(value & SR_CCR);
+        return true;
+    case OP_MOVE_SR:
+        if (!supported_status(cpu, value))
+            return false;
+        set_status(cpu, value);
+        return true;
+    default:
+        break;
+    }
+
+    operand target = resolve(cpu, in->target, in->target_reg, size, ext);
     uint16_t sr = cpu->sr;
     switch (in->operation) {
+    case OP_CLR:
+    case OP_SCC:
+    case OP_MOVE_FROM_SR:
+        /* The 68000 reads the destination before it replaces it. */
+        if (!load(cpu, target, size, &old))
+            return false;
+        if (in->operation == OP_CLR)
+            logic_flags(cpu, 0, size);
+        else if (in->operation == OP_SCC)
+            value = condition_true(cpu, in->condition) ? 0xffu : 0u;
+        else
+            value = cpu->sr;
+        break;
     case OP_AND:
     case OP_ADD:
+    case OP_LSL:
         if (!load(cpu, target, size, &old))
             return false;
         if (in->operation == OP_ADD) {
             value = add(cpu, old, value, size);
-        } else {
+        } else if (in->operation == OP_AND) {
             value &= old;
             logic_flags(cpu, value, size);
+        } else {
+            uint64_t shifted = (uint64_t)old << in->quick;
+            value = (uint32_t)shifted;
+            logic_flags(cpu, value, size);
+            cpu->sr &= (uint16_t)~SR_EXTEND;
+            if (((shifted >> (8u * size)) & 1u) != 0u)
+                cpu->sr |= SR_CARRY | SR_EXTEND;
         }
         break;
     case OP_CMP:
@@ -735,12 +882,6 @@ static bool operate(qm_cpu *cpu, extension *ext)
         return true;
     case OP_ADDA:
         value += cpu->address[in->target_reg];
-        break;
-    case OP_CLR:
-        /* The 68000 reads the destination before it clears it. */
-        if (!load(cpu, target, size, &old))
-            return false;
-        logic_flags(cpu, value, size);
         break;
     case OP_MOVE:
         logic_flags(cpu, value, size);
@@ -764,14 +905,19 @@ void qm_cpu_finish(qm_cpu *cpu)
         !fetch(cpu, cpu->pc + 2, in->words, ext.word))
         return;
     uint32_t next = cpu->pc + 2u + 2u * in->words;
+    /* Branch displacements are relative to the word after the opcode. */
+    uint32_t branch = cpu->pc + 2u + (in->words != 0 ? sign_extend(ext.word[0], 2)
+                                                     : sign_extend(cpu->opcode, 1));
 
     switch ((operation)in->operation) {
     case OP_ADVANCE:
         cpu->pc = next;
         break;
     case OP_STOP:
-        if (supported_status(cpu, ext.word[0])) {
-            cpu->sr = ext.word[0];
+        if ((ext.word[0] & SR_SUPERVISOR) == 0u) {
+            fail(cpu, QM_FAULT_CPU_STATE, cpu->pc);
+        } else if (supported_status(cpu, ext.word[0])) {
+            set_status(cpu, ext.word[0]);
             cpu->pc = next;
             cpu->stopped = true;
         }
@@ -780,37 +926,54 @@ void qm_cpu_finish(qm_cpu *cpu)
         return_from_exception(cpu);
         break;
     case OP_INTERRUPT:
-        enter_interrupt(cpu, in->quick);
+        (void)enter_exception(cpu, 24u + in->quick, cpu->pc,
+                              (uint32_t)(cpu->sr & ~SR_IRQ_MASK) | SR_SUPERVISOR |
+                              (in->quick << 8));
         break;
-    case OP_MOVEQ:
-        cpu->data[in->target_reg] = in->quick;
-        logic_flags(cpu, in->quick, 4);
+    case OP_TRAP:
+        (void)enter_exception(cpu, 32u + in->quick, next, cpu->sr | (uint32_t)SR_SUPERVISOR);
+        break;
+    case OP_MOVE_USP:
+        if (in->condition != 0)
+            cpu->address[in->target_reg] = cpu->other_sp;
+        else
+            cpu->other_sp = cpu->address[in->target_reg];
         cpu->pc = next;
         break;
     case OP_LEA:
         cpu->address[in->target_reg] =
-            resolve(cpu, in->source, in->source_reg, in->size, &ext).address;
+            resolve(cpu, in->source, in->source_reg, 4, &ext).address;
         cpu->pc = next;
         break;
-    case OP_JMP:
-        jump(cpu, resolve(cpu, in->source, in->source_reg, 2, &ext).address);
+    case OP_PEA:
+        if (push(cpu, resolve(cpu, in->source, in->source_reg, 4, &ext).address))
+            cpu->pc = next;
         break;
+    case OP_JMP:
+        jump(cpu, resolve(cpu, in->source, in->source_reg, 4, &ext).address);
+        break;
+    case OP_JSR:
+    case OP_BSR: {
+        uint32_t target = in->operation == OP_BSR ? branch
+            : resolve(cpu, in->source, in->source_reg, 4, &ext).address;
+        target &= ADDRESS_MASK;
+        if (code_target(cpu, target, QM_FAULT_BUS) && push(cpu, next))
+            cpu->pc = target;
+        break;
+    }
+    case OP_RTS: {
+        uint32_t target;
+        if (bus_read(cpu, QM_BUS_DATA, cpu->address[7], 4, &target) &&
+            code_target(cpu, target, QM_FAULT_BUS)) {
+            cpu->address[7] += 4u;
+            cpu->pc = target & ADDRESS_MASK;
+        }
+        break;
+    }
     case OP_MOVEM_LOAD:
     case OP_MOVEM_STORE:
         move_registers(cpu, &ext);
         break;
-    case OP_LSL: {
-        uint64_t shifted = (uint64_t)(cpu->data[in->target_reg] & size_mask(in->size))
-                           << in->quick;
-        operand target = {EA_DN, in->target_reg, 0};
-        (void)store(cpu, target, in->size, (uint32_t)shifted);
-        logic_flags(cpu, (uint32_t)shifted, in->size);
-        cpu->sr &= (uint16_t)~SR_EXTEND;
-        if (((shifted >> (8u * in->size)) & 1u) != 0u)
-            cpu->sr |= SR_CARRY | SR_EXTEND;
-        cpu->pc = next;
-        break;
-    }
     case OP_DBCC: {
         if (condition_true(cpu, in->condition)) {
             cpu->pc = next;
@@ -822,26 +985,30 @@ void qm_cpu_finish(qm_cpu *cpu)
         if (count == UINT16_MAX)
             cpu->pc = next;
         else
-            jump(cpu, cpu->pc + 2 + sign_extend(ext.word[0], 2));
+            jump(cpu, branch);
         break;
     }
     case OP_BCC:
-        if (condition_true(cpu, in->condition)) {
-            uint32_t displacement = in->words != 0 ? sign_extend(ext.word[0], 2)
-                                                  : sign_extend(cpu->opcode, 1);
-            jump(cpu, cpu->pc + 2 + displacement);
-        } else {
+        if (condition_true(cpu, in->condition))
+            jump(cpu, branch);
+        else
             cpu->pc = next;
-        }
         break;
     case OP_MOVE:
     case OP_MOVEA:
     case OP_CLR:
     case OP_TST:
+    case OP_SCC:
+    case OP_MOVE_FROM_SR:
+    case OP_MOVE_CCR:
+    case OP_MOVE_SR:
+    case OP_ANDI_CCR:
+    case OP_ORI_CCR:
     case OP_AND:
     case OP_ADD:
     case OP_ADDA:
     case OP_CMP:
+    case OP_LSL:
         if (operate(cpu, &ext))
             cpu->pc = next;
         break;
