@@ -711,6 +711,23 @@ static void test_shifts_bits(void)
         {{0xe250}, 1, 1, 0, FLAG_X, 0x8000, FLAG_N | FLAG_C | FLAG_X, 8},
         {{0xe370}, 1, 5, 0, FLAG_X, 5, FLAG_X | FLAG_C, 6},
         {{0xe370}, 1, 5, 17, FLAG_X, 5, FLAG_X | FLAG_C, 40},
+        /* ROL leaves X alone; a zero count clears C. */
+        {{0xe998}, 1, 0x80000001, 0, FLAG_X, 0x00000018, FLAG_X, 16},
+        {{0xe358}, 1, 0x8000, 0, 0, 0x0001, FLAG_C, 8},
+        {{0xe118}, 1, 0x12345681, 0, 0, 0x12345681, FLAG_N | FLAG_C, 22},
+        {{0xe378}, 1, 0x8000, 0, FLAG_X | FLAG_C, 0x8000, FLAG_X | FLAG_N, 6},
+        {{0xe378}, 1, 0x8000, 64, FLAG_C, 0x8000, FLAG_N, 6},
+        {{0xe3b8}, 1, 1, 33, 0, 2, 0, 74},
+        /* BCLR on a data register takes the bit number modulo 32 and only sets
+         * Z. Bits 16 to 31 cost two cycles more. */
+        {{0x0380}, 1, 0x0000ffff, 33, FLAG_X | FLAG_C | FLAG_Z, 0x0000fffd,
+         FLAG_X | FLAG_C, 8},
+        {{0x0380}, 1, 0x80000000, 31, FLAG_N | FLAG_V, 0, FLAG_N | FLAG_V, 10},
+        {{0x0380}, 1, 1, 16, 0, 1, FLAG_Z, 10},
+        {{0x0380}, 1, 0x8000, 15, 0, 0, 0, 8},
+        {{0x0880, 0x000f}, 2, 0x8000, 0, FLAG_Z, 0, 0, 12},
+        {{0x0880, 0x0030}, 2, 0x00010000, 0, 0, 0, 0, 14},
+        {{0x0880, 0x0000}, 2, 2, 0, FLAG_X, 2, FLAG_X | FLAG_Z, 12},
         /* BTST only sets Z; a register number is taken modulo 32. */
         {{0x0300}, 1, 2, 33, FLAG_X | FLAG_C | FLAG_Z, 2, FLAG_X | FLAG_C, 6},
         {{0x0800, 0x001f}, 2, 0x80000000, 0, FLAG_Z, 0x80000000, 0, 10},
@@ -730,7 +747,9 @@ static void test_shifts_bits(void)
         {0xe2d0, 0x0001, 0, 0x0000, FLAG_Z | FLAG_C | FLAG_X},        /* LSR */
         {0xe6d0, 0x0001, 0, 0x8000, FLAG_N | FLAG_C},                 /* ROR */
         {0xe5d0, 0x4000, FLAG_X, 0x8001, FLAG_N},                     /* ROXL */
-        {0xe4d0, 0x0000, FLAG_X, 0x8000, FLAG_N}                      /* ROXR */
+        {0xe4d0, 0x0000, FLAG_X, 0x8000, FLAG_N},                     /* ROXR */
+        {0xe7d0, 0x8000, 0, 0x0001, FLAG_C},                          /* ROL */
+        {0xe7d0, 0x4000, FLAG_X, 0x8000, FLAG_X | FLAG_N}
     };
     for (size_t i = 0; i < sizeof(shifts) / sizeof(shifts[0]); ++i) {
         qm_cpu cpu = fresh();
@@ -839,15 +858,128 @@ static void test_devices(void)
     qm_machine_destroy(machine);
 }
 
+/* BCLR in memory clears one bit of a byte, numbered modulo 8. */
+static void test_bclr(void)
+{
+    static const struct {
+        uint16_t words[4];
+        uint8_t count;
+        int32_t operand, after; /* A0 relative to the byte, before and after. */
+        unsigned cycles;
+    } cases[] = {
+        {{0x0390}, 1, 0, 0, 12},                        /* D1,(A0) */
+        {{0x0398}, 1, 0, 1, 12},                        /* D1,(A0)+ */
+        {{0x03a0}, 1, 1, 0, 14},                        /* D1,-(A0) */
+        {{0x03a8, 0x0004}, 2, -4, -4, 16},              /* D1,(d16,A0) */
+        {{0x03b0, 0x9004}, 2, -4, -4, 18},              /* D1,(4,A0,A1.W) */
+        {{0x03b8, DATA_AT}, 2, 0, 0, 16},               /* D1,(xxx).W */
+        {{0x03b9, 0x0000, DATA_AT}, 3, 0, 0, 20},       /* D1,(xxx).L */
+        {{0x0890, 9}, 2, 0, 0, 16},                     /* #9,(A0) */
+        {{0x0898, 9}, 2, 0, 1, 16},
+        {{0x08a0, 9}, 2, 1, 0, 18},
+        {{0x08a8, 9, 0x0004}, 3, -4, -4, 20},
+        {{0x08b0, 9, 0x9004}, 3, -4, -4, 22},
+        {{0x08b8, 9, DATA_AT}, 3, 0, 0, 20},
+        {{0x08b9, 9, 0x0000, DATA_AT}, 4, 0, 0, 24}
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        /* A set bit, then a clear one. */
+        for (unsigned set = 0; set < 2; ++set) {
+            qm_cpu cpu = fresh();
+            cpu.sr = 0x2700 | FLAG_X | FLAG_N | FLAG_V | FLAG_C;
+            cpu.data[1] = 9;
+            cpu.address[0] = DATA_AT + (uint32_t)cases[i].operand;
+            poke(DATA_AT, 1, set ? 0xff : 0xfd);
+            unsigned cycles = run(&cpu, cases[i].words, cases[i].count);
+            unsigned expected = FLAG_X | FLAG_N | FLAG_V | FLAG_C | (set ? 0 : FLAG_Z);
+            if (cycles != cases[i].cycles || peek(DATA_AT, 1) != 0xfd ||
+                cpu.sr != (0x2700 | expected) || cpu.pc != CODE_AT + 2u * cases[i].count ||
+                cpu.address[0] != DATA_AT + (uint32_t)cases[i].after) {
+                fprintf(stderr, "bclr %04x: cycles=%u SR=%04x\n",
+                        (unsigned)cases[i].words[0], cycles, (unsigned)cpu.sr);
+                abort();
+            }
+        }
+    }
+    /* A byte step keeps A7 even. */
+    qm_cpu cpu = fresh();
+    cpu.address[7] = DATA_AT;
+    poke(DATA_AT, 1, 0x01);
+    assert(RUN(cpu, 0x089f, 0x0000) == 16);       /* BCLR #0,(A7)+ */
+    assert(cpu.address[7] == DATA_AT + 2 && peek(DATA_AT, 1) == 0);
+    poke(DATA_AT, 1, 0x01);
+    assert(RUN(cpu, 0x08a7, 0x0000) == 18);       /* BCLR #0,-(A7) */
+    assert(cpu.address[7] == DATA_AT && peek(DATA_AT, 1) == 0);
+}
+
+/* Decimal results are asserted for valid digits only; N and V are undefined. */
+static void test_sbcd(void)
+{
+    static const struct {
+        uint8_t destination, source, ccr, result, expected;
+    } cases[] = {
+        {0x42, 0x17, FLAG_Z, 0x25, 0},
+        {0x00, 0x01, FLAG_Z, 0x99, FLAG_X | FLAG_C},
+        {0x42, 0x17, FLAG_X, 0x24, 0},
+        {0x10, 0x09, FLAG_X, 0x00, 0},
+        {0x10, 0x09, FLAG_X | FLAG_Z, 0x00, FLAG_Z},
+        {0x25, 0x25, FLAG_C | FLAG_Z, 0x00, FLAG_Z},
+        {0x25, 0x25, FLAG_X | FLAG_Z, 0x99, FLAG_X | FLAG_C},
+        {0x00, 0x99, FLAG_X, 0x00, FLAG_X | FLAG_C}
+    };
+    const unsigned asserted = FLAG_X | FLAG_Z | FLAG_C;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        /* D1,D0 keeps the rest of the register. */
+        qm_cpu cpu = fresh();
+        cpu.sr = (uint16_t)(0x2700 | cases[i].ccr);
+        cpu.data[0] = 0x12345600u | cases[i].destination;
+        cpu.data[1] = 0xabcdef00u | cases[i].source;
+        assert(RUN(cpu, 0x8101) == 6);
+        assert(cpu.data[0] == (0x12345600u | cases[i].result));
+        assert(cpu.data[1] == (0xabcdef00u | cases[i].source));
+        assert((cpu.sr & asserted) == cases[i].expected && cpu.pc == CODE_AT + 2);
+
+        /* -(A1),-(A0) */
+        cpu = fresh();
+        cpu.sr = (uint16_t)(0x2700 | cases[i].ccr);
+        cpu.address[0] = DATA_AT + 1;
+        cpu.address[1] = DATA_AT + 17;
+        poke(DATA_AT, 1, cases[i].destination);
+        poke(DATA_AT + 16, 1, cases[i].source);
+        assert(RUN(cpu, 0x8109) == 18);
+        assert(peek(DATA_AT, 1) == cases[i].result);
+        assert(peek(DATA_AT + 16, 1) == cases[i].source);
+        assert((cpu.sr & asserted) == cases[i].expected);
+        assert(cpu.address[0] == DATA_AT && cpu.address[1] == DATA_AT + 16);
+    }
+    /* A byte step keeps A7 even, and one register steps twice. */
+    qm_cpu cpu = fresh();
+    cpu.address[0] = DATA_AT + 1;
+    cpu.address[7] = DATA_AT + 18;
+    poke(DATA_AT, 1, 0x50);
+    poke(DATA_AT + 16, 1, 0x08);
+    assert(RUN(cpu, 0x810f) == 18 && peek(DATA_AT, 1) == 0x42); /* -(A7),-(A0) */
+    assert(cpu.address[7] == DATA_AT + 16);
+    cpu.address[2] = DATA_AT + 2;
+    poke(DATA_AT, 1, 0x50);
+    poke(DATA_AT + 1, 1, 0x08);
+    assert(RUN(cpu, 0x850a) == 18 && peek(DATA_AT, 1) == 0x42); /* -(A2),-(A2) */
+    assert(cpu.address[2] == DATA_AT);
+}
+
 static void test_unimplemented_faults(void)
 {
     static const uint16_t opcodes[] = {
         0xc0c1, 0xc1c1, 0x80c1, 0x81c1,         /* MULU, MULS, DIVU, DIVS */
-        0xc101, 0x8101,                         /* ABCD, SBCD */
+        0xc101, 0xc109,                         /* ABCD */
+        0x8140, 0x8180,                         /* PACK, UNPK */
         0x4800,                                 /* NBCD */
         0xd141, 0x9141, 0xb348, 0xc141,         /* ADDX, SUBX, CMPM, EXG */
-        0xe340, 0xe358, 0xe0d0,                 /* ASL, ROL, ASR memory */
-        0x0340, 0x0380, 0x03c0, 0x0840,         /* BCHG, BCLR, BSET */
+        0xe340, 0xe0d0,                         /* ASL, ASR memory */
+        0xe7c0, 0xe7c8, 0xe7fa, 0xe7fc,         /* ROL memory, illegal modes */
+        0x0340, 0x03c0, 0x0840, 0x08c0,         /* BCHG, BSET */
+        0x03ba, 0x03bb, 0x03bc,                 /* BCLR, illegal modes */
+        0x0888, 0x08ba, 0x08bb, 0x08bc,
         0x0108, 0x0a40, 0x4440, 0x4040,         /* MOVEP, EORI, NEG, NEGX */
         0x4e50, 0x4e58, 0x4ac0, 0x4180,         /* LINK, UNLK, TAS, CHK */
         0x4e76, 0x4e77, 0x4afc, 0x007c, 0x027c, /* TRAPV, RTR, ILLEGAL, to SR */
@@ -923,6 +1055,8 @@ int main(void)
     test_bus_refusals();
     test_alu_flags();
     test_shifts_bits();
+    test_bclr();
+    test_sbcd();
     test_devices();
     test_unimplemented_faults();
     test_random_opcodes();
