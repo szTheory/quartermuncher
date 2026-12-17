@@ -127,10 +127,12 @@ fault. The core draws the frames the guest renders: self-test screens, the
 warning notice and then the story introduction. For this set it delivers
 silent PCM and no game sound.
 
-A scripted harness that drives the core through the libretro interface gave
-it a coin, Start, a direction and button 1. These reached and confirmed
-character selection. The guest stops about one second after the confirm, and
-character selection left alone times out into the same stop. To repeat a
+In RetroArch 1.18.0 with default keyboard bindings, synthetic key events for
+a coin, Start, a direction and button 1 reached and confirmed character
+selection in an emulated Linux container. A scripted harness that drives the
+core through the libretro interface checks the same route against reference
+pixels. The guest stops about one second after the confirm, and character
+selection left alone times out into the same stop. To repeat a harness
 checkpoint, pass the play route to the witness with the private reference
 described below:
 

@@ -74,11 +74,14 @@ the warning notice from about 2 seconds and the story introduction from about
 12 seconds. Its first complete page appears at about 16 seconds. The title
 screen was not observed within the tested window.
 
-A scripted harness that drives the core through the libretro interface gave
-it these inputs: a coin (RetroPad Select), Start, a direction and button 1
-(RetroPad B). Coin and Start reached character selection, the direction moved
-the highlight and button 1 confirmed the fighter. Without a coin or without
-Start, selection was not reached. One highlight move and one fighter were
+The controls were observed in RetroArch 1.18.0 with its default keyboard
+bindings, using synthetic key events in an emulated Linux container. No
+physical keyboard or gamepad was used. Right Shift (RetroPad Select, coin)
+and then Enter (Start) reached character selection, the Right arrow moved the
+highlight and Z (RetroPad B, button 1) confirmed the fighter. With the coin
+alone, selection was not reached. A scripted harness that drives the core
+through the libretro interface also found that selection is not reached
+without a coin or without Start. One highlight move and one fighter were
 tried.
 
 About one second after the confirm, the guest stops and the screen goes
