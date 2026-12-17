@@ -43,6 +43,7 @@ typedef struct {
     uint32_t pc;
     uint32_t data[8];
     uint32_t address[8];
+    uint32_t other_sp;             /* USP in supervisor mode, SSP in user mode. */
     uint16_t sr;
     uint16_t opcode;
     bool stopped;
