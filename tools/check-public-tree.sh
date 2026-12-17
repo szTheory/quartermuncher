@@ -31,3 +31,15 @@ if [ -n "$blocked" ]; then
     printf '%s\n' 'Public Git contains a reserved private path (.planning, .local or .gsd).' >&2
     exit 1
 fi
+
+# A home directory in a tracked text file names a machine account. A URL path
+# such as example.org/home/ follows a name character, so it does not match.
+if [ "$mode" = --index ]; then
+    status=0
+    named=$(git grep --cached -I -l -E '(^|[^A-Za-z0-9._-])/(Users|home)/[A-Za-z0-9_]') || status=$?
+    if [ "$status" -ne 1 ]; then
+        [ "$status" -eq 0 ] || exit 1
+        printf '%s\n' 'Tracked files contain a home directory path:' "$named" >&2
+        exit 1
+    fi
+fi
