@@ -1,33 +1,111 @@
 # QuarterMuncher Linux preview
 
-Use this package with Linux x86-64 RetroArch. Put the archive and its detached
-checksum in the same directory and run
-`sha256sum -c quartermuncher-linux-x86_64-preview.tar.gz.sha256`. Extract the
-archive and run `sha256sum -c PAYLOAD.SHA256` from the extracted directory.
+Use this package with Linux x86-64 RetroArch. It holds the core, its info
+file and an authored diagnostic. It holds no game media.
 
-Install `quartermuncher_libretro.so` in RetroArch's Cores directory and
-`quartermuncher_libretro.info` in Core Info. Both directories are listed in
-RetroArch under Settings, Directory. Open the core and load
-`quartermuncher-diagnostic.qmd`. You can also launch directly:
+## Check the download
+
+Put the archive and its detached checksum in the same directory, then run:
+
+```sh
+sha256sum -c quartermuncher-linux-x86_64-preview.tar.gz.sha256
+mkdir quartermuncher-preview
+tar -xzf quartermuncher-linux-x86_64-preview.tar.gz -C quartermuncher-preview
+cd quartermuncher-preview
+sha256sum -c PAYLOAD.SHA256
+```
+
+`BUILD.txt` records the source revision, whether the source tree was clean,
+and the compiler and RetroArch versions used to build and test the package.
+
+## Install
+
+Copy `quartermuncher_libretro.so` to RetroArch's Cores directory and
+`quartermuncher_libretro.info` to Core Info. Both directories are listed in
+RetroArch under Settings, Directory. See
+[RetroArch's core installation guide](https://docs.libretro.com/guides/download-cores/)
+for manual directory setup.
+
+## Authored diagnostic
+
+Load `quartermuncher-diagnostic.qmd` with the core, or launch it directly:
 
 ```sh
 retroarch -L ./quartermuncher_libretro.so ./quartermuncher-diagnostic.qmd
 ```
 
-Use RetroPad Select for coin, Start to begin, and Right to move the
-sprite. The authored program makes a short cue on Start. The published
-package contains its tested frontend and compiler versions in `BUILD.txt`.
+Use RetroPad Select for coin, Start to begin, and Right to move the sprite.
+The authored program makes a short cue on Start.
 
-This preview covers a compact project-authored CPS-1 diagnostic and a
-bounded startup diagnostic for Final Fight (World, set 1) with locally
-prepared owner media. Retail attract and play, save states, other operating
-systems, ES-DE integration and physical Steam Deck play are unqualified.
-The Linux package gate runs RetroArch and uses a separate callback harness
-on the same extracted module to check input, pixels, audio, reset, reload
-and refusal.
+## Final Fight (World, set 1)
 
-See the source repository's [retail smoke instructions](https://github.com/szTheory/quartermuncher/blob/main/docs/retail-admission.md#installed-retroarch-smoke)
-for media preparation and the exact-set startup procedure.
+Only this exact set is accepted, as media you own, prepared on your machine.
+You need the twelve loose runtime files, a C compiler and the source
+revision named in `BUILD.txt`.
 
-See [RetroArch's core installation guide](https://docs.libretro.com/guides/download-cores/)
-for manual directory setup.
+1. Check out [the source](https://github.com/szTheory/quartermuncher) at that
+   revision: `git checkout REVISION`, using the value after `Source revision`
+   in `BUILD.txt`.
+2. From the checkout, prepare the set into private storage. Choose a new
+   destination outside the checkout.
+
+   ```sh
+   rom_dir=/path/to/your/ffight
+   private_dir=/path/to/private/storage
+   tools/verify-ffight.sh --prepare "$private_dir/ffight.qmff" \
+       "$rom_dir/ff_36.11f" "$rom_dir/ff_42.11h" "$rom_dir/ff_37.12f" \
+       "$rom_dir/ffe_43.12h" "$rom_dir/ff-32m.8h" "$rom_dir/ff-5m.7a" \
+       "$rom_dir/ff-7m.9a" "$rom_dir/ff-1m.3a" "$rom_dir/ff-3m.5a" \
+       "$rom_dir/ff_09.12b" "$rom_dir/ff_18.11c" "$rom_dir/ff_19.12c"
+   ```
+
+3. Launch RetroArch with the prepared file, using the core from this package:
+
+   ```sh
+   retroarch -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff"
+   ```
+
+RetroArch logs can contain host paths, so keep verbose logs private.
+
+### What you should see
+
+With cabinet controls released, expect the board's self-test screens, then
+the warning notice from about 2 seconds and the story introduction from about
+12 seconds. Its first complete page appears at about 16 seconds. The title
+screen was not observed within the tested window.
+
+The core runs until you quit. Behavior is untested past 30 emulated seconds.
+A guest fault stops the guest and is reported in the RetroArch log.
+
+## What is not qualified
+
+- Audio is silent for Final Fight. No sound hardware is emulated for it.
+- Retail content ignores your controls. Play is unqualified.
+- Save states are unsupported.
+- ES-DE integration, physical Steam Deck play and other operating systems
+  are unqualified.
+- Sprites, tile priority masks, rowscroll, flip screen and stars are not
+  drawn.
+- Scroll3 is drawn and has authored tests. It has not been compared
+  separately with reference pixels from the game.
+- MULU, MULS, DIVU, DIVS and BCD instructions are unimplemented and stop the
+  guest. STOP works only in its supervisor form. Arithmetic shifts, ROL,
+  EORI, NEG, LINK and other forms not seen in the tested window also stop it.
+
+## Known differences from the reference
+
+The acceptance check compares one declared story page, not every frame. In a
+native build compared with pinned MAME over 1789 frames, pixels differed on
+350 frames, graphics RAM on 53 and work RAM on 1077. 68 frames showed a
+picture that no reference frame showed, and 65 reference frames showed a
+picture the core never showed. The causes are not known.
+
+## How the package is tested
+
+The Linux package gate runs RetroArch and a separate callback harness on the
+extracted core to check input, pixels, audio, reset, reload and refusal with
+the authored content. From the matching checkout,
+`tools/qualify-preview.sh --authored ARCHIVE` repeats the frame comparison
+and refusal controls on an existing archive without rebuilding the core.
+[Retail admission](https://github.com/szTheory/quartermuncher/blob/main/docs/retail-admission.md)
+describes the maintainer checks for the exact set.

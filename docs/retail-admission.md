@@ -96,6 +96,9 @@ Keep the prepared file with your private media.
 
 Use the matching core and info from the extracted Linux x86-64 preview.
 Launch with a temporary RetroArch configuration, with controls released.
+The command runs 1789 frames, 30 emulated seconds, under a 120-second host
+limit. On a host without a D-Bus session, RetroArch 1.18 may need
+`dbus-run-session --` before `retroarch`.
 Keep the verbose log private, since RetroArch can log host paths.
 
 ```sh
@@ -113,13 +116,30 @@ config_save_on_exit = "false"
 history_list_enable = "false"
 audio_enable = "false"
 EOF
-    timeout 60s retroarch --config "$config_dir/retroarch.cfg" --verbose \
-        -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff" --max-frames=64
+    timeout 120s retroarch --config "$config_dir/retroarch.cfg" --verbose \
+        -L ./quartermuncher_libretro.so "$private_dir/ffight.qmff" --max-frames=1789
 )
 ```
 
-Record the core's admission line and any palette RAM self-test return,
-first guest fault or 10 million cycle limit. The limit reports the current
-guest PC and state. The retail startup diagnostic provides blank video
-and no PCM. Run the included authored QMD with the same core to exercise
-the rendered frame and sound paths. [RetroArch CLI](https://docs.libretro.com/guides/cli-intro/)
+Record the core's admission line, any palette RAM self-test return, the
+"retail guest still running" line near the end of the run and any guest
+fault. The core draws the frames the guest renders: self-test screens, the
+warning notice and then the story introduction. It provides no PCM for this
+set and ignores controls.
+
+The installed core runs until you quit. Test runs are bounded at 30 emulated
+seconds and 120 host seconds per process, and behavior is
+untested past 30 emulated seconds. See the
+[install guide](preview-install.md) for the features that are not drawn or
+not implemented.
+
+To check an existing archive against a matching checkout without rebuilding
+the core, run on Linux x86-64 with RetroArch, Xvfb, xauth and Python 3:
+
+```sh
+tools/qualify-preview.sh "$archive" "$private_dir/ffight.qmff" "$reference_dir"
+```
+
+The reference directory is private and holds the declared reference frame
+and its window. The command prints a path-free record.
+[RetroArch CLI](https://docs.libretro.com/guides/cli-intro/)
