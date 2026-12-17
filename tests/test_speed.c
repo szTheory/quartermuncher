@@ -2,9 +2,13 @@
 /* A speed floor for the retail board on authored content: three scroll layers,
  * a full sprite list and a busy guest.
  *
- * The floor is twice real time. It claims to catch stalls and quadratic work
- * only: not smaller drift, and not build settings, since the gate builds this
- * test with its own optimisation level. */
+ * The floor is about one and a half times real time. It claims to catch stalls
+ * and quadratic work only: not smaller drift, and not build settings, since the
+ * gate builds this test with its own optimisation level.
+ *
+ * It is a third of the slowest rate hosted runners printed on 2026-12-17,
+ * rounded down to a multiple of ten: ubuntu-24.04 439, macos-15 349 and
+ * windows-2025 296 frames per second. */
 #include "qm_internal.h"
 
 #include <assert.h>
@@ -13,7 +17,7 @@
 #include <time.h>
 
 enum {
-    FLOOR_FPS = 120,
+    FLOOR_FPS = 90,
     TRIALS = 3,
     FRAMES = 200,
     COUNTER = 0xff0000,
