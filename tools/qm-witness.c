@@ -26,6 +26,13 @@ static bool have_video;
 static bool bad_video;
 static bool guest_stopped;
 
+/* Retail content must deliver one batch of silence per call, at the frame
+ * rate of 167680 cycles of a 10 MHz clock and 48000 samples per second. */
+static bool retail_content;
+static unsigned call_batches;
+static uint64_t audio_samples;
+static bool bad_audio;
+
 /* The scripted presses of a route and the retro_run call being made. */
 static struct {
     unsigned id;
@@ -75,7 +82,13 @@ static void on_video(const void *data, unsigned width, unsigned height, size_t p
 
 static size_t on_audio(const int16_t *samples, size_t frames)
 {
-    (void)samples;
+    if (retail_content) {
+        ++call_batches;
+        bad_audio = bad_audio || (frames != 804 && frames != 805);
+        for (size_t i = 0; !bad_audio && i < 2 * frames; ++i)
+            bad_audio = samples[i] != 0;
+        audio_samples += frames;
+    }
     return frames;
 }
 
@@ -83,6 +96,7 @@ static void on_sample(int16_t left, int16_t right)
 {
     (void)left;
     (void)right;
+    bad_audio = true; /* Retail audio comes in batches. */
 }
 
 static void on_poll(void) {}
@@ -246,6 +260,7 @@ static int load(struct abi *api, const char *core, const char *content)
     api->set_input_poll(on_poll);
     api->set_input_state(on_input);
     api->init();
+    retail_content = size >= 4 && memcmp(bytes, "QMFF", 4) == 0;
     struct retro_game_info game = {.path = content, .data = bytes, .size = size};
     bool loaded = api->load_game(&game);
     free(bytes);
@@ -254,6 +269,32 @@ static int load(struct abi *api, const char *core, const char *content)
         return refuse("the core refused the content");
     }
     return 0;
+}
+
+/* One retro_run call, numbered from 1. */
+static void run_frame(const struct abi *api, unsigned long frame)
+{
+    run_call = frame;
+    call_batches = 0;
+    api->run();
+    bad_audio = bad_audio || (retail_content && call_batches != 1);
+}
+
+/* Whether retail audio was silent and complete after this many calls. */
+static bool audio_ok(unsigned long frames)
+{
+    if (!retail_content ||
+        (!bad_audio && audio_samples == (uint64_t)frames * 167680 * 48000 / 10000000))
+        return true;
+    printf("witness audio not silent and complete samples=%llu\n",
+           (unsigned long long)audio_samples);
+    return false;
+}
+
+static void report_audio(void)
+{
+    if (retail_content)
+        printf("audio silent samples=%llu\n", (unsigned long long)audio_samples);
 }
 
 static void unload(const struct abi *api)
@@ -288,17 +329,18 @@ static int capture(const char *core, const char *content, const char *frame_text
     int status = load(&api, core, content);
     if (status != 0)
         return status;
-    for (unsigned long frame = 1; frame <= target; ++frame) {
-        run_call = frame;
-        api.run();
-    }
+    for (unsigned long frame = 1; frame <= target; ++frame)
+        run_frame(&api, frame);
     bool ok = have_video && !bad_video && !guest_stopped && write_capture(output);
     unload(&api);
+    if (!audio_ok(target))
+        return EXIT_FAILURE;
     if (!ok) {
         puts("capture failed");
         return EXIT_FAILURE;
     }
     printf("captured frame=%lu\n", target);
+    report_audio();
     return EXIT_SUCCESS;
 }
 
@@ -336,8 +378,7 @@ static int match(const char *core, const char *content, char **argv)
     unsigned long matched = 0, later_distinct = 0, best_frame = first;
     size_t best_count = PIXELS;
     for (unsigned long frame = 1; frame <= total; ++frame) {
-        run_call = frame;
-        api.run();
+        run_frame(&api, frame);
         size_t differing = 0;
         for (size_t i = 0; i < PIXELS; ++i)
             differing += (screen[i] & UINT32_C(0xffffff)) != reference[i];
@@ -355,8 +396,11 @@ static int match(const char *core, const char *content, char **argv)
         }
     }
     unload(&api);
+    if (!audio_ok(total))
+        return EXIT_FAILURE;
     if (matched != 0 && !guest_stopped && !bad_video && later_distinct >= min_distinct) {
         printf("witness matched frame=%lu later_distinct=%lu\n", matched, later_distinct);
+        report_audio();
         return EXIT_SUCCESS;
     }
     printf("witness not matched best_frame=%lu differing_pixels=%zu\n", best_frame, best_count);

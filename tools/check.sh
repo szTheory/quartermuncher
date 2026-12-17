@@ -50,7 +50,8 @@ version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$source_root/packaging/q
 # are not errors here, so a value the line leaves unused cannot stand in for it.
 for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     retail-input:qm_machine:retail coin-lockout:qm_machine:retail \
-    adapter-coin:qm_libretro:retail frame-video:qm_libretro:retail; do
+    adapter-coin:qm_libretro:retail frame-video:qm_libretro:retail \
+    retail-audio:qm_libretro:retail; do
     mutant=${case%%:*}
     test_name=${case##*:}
     unit=${case#*:}

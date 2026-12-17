@@ -157,7 +157,8 @@ static void step(unsigned port, unsigned mask)
     assert(videos == total && polls == polled && batches == batch);
     assert(!nonzero_pcm && (batch_size == 804 || batch_size == 805));
     samples_run += batch_size;
-    assert(samples_run == ++frames_run * 167680 * 48000 / 10000000);
+    ++frames_run;
+    assert(samples_run == frames_run * 167680 * 48000 / 10000000);
 }
 
 /* The colour the palette copy makes of one guest word: a brightness nibble
