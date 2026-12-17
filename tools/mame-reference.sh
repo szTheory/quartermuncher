@@ -83,7 +83,7 @@ if grep -E ' (WRONG CHECKSUMS|WRONG LENGTH|NOT FOUND)' mame.log | grep -qv '^s22
     exit 1
 fi
 grep '^DSWA' mame.log
-if [ -n "$route" ]; then
+if [ -n "$presses" ]; then
     expected_inputs=$(printf '%s\n' "$route" | awk '$1 == "press" { n++ } END { print n + 0 }')
     if [ ! -f inputs.txt ] || [ "$(wc -l < inputs.txt)" -ne "$expected_inputs" ]; then
         printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
@@ -93,6 +93,8 @@ if [ -n "$route" ]; then
         awk '$1 == "unseen" { print "input unseen: " $2 " " $3 }' inputs.txt
         exit 1
     fi
+fi
+if [ -n "$route" ]; then
     printf '%s\n' "$route" | while read -r kind name frame first last; do
         [ "$kind" = mark ] || continue
         cp "frame-$frame.bgra" "$name.bgra"
