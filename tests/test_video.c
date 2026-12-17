@@ -135,6 +135,7 @@ static void test_layer_order(void)
     };
     set(s, PALETTE_RAM + 2 * 32, 0xfff0);
     set(s, 0x80010a, PALETTE_RAM >> 8);
+    set(s, 0x80016e, control(2, 1, 0, 0));
     memcpy(s->video.objects, objects, sizeof(objects));
     assert(at(s, AT_X, AT_Y) == YELLOW);
     assert(at(s, AT_X + 32, AT_Y) == YELLOW);

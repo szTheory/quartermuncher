@@ -33,6 +33,8 @@ typedef struct {
     uint64_t ram_writes;
     qm_video_ram_write recent_ram_writes[QM_RECENT_GFX_WRITES];
     uint32_t pixels[QM_VIDEO_WIDTH * QM_VIDEO_HEIGHT];
+    /* Retail sprites of the frame being drawn: palette entry per pixel. */
+    uint16_t sprite[QM_VIDEO_WIDTH * QM_VIDEO_HEIGHT];
 } qm_video;
 
 bool qm_video_write(qm_video *video, uint32_t address, uint16_t word);

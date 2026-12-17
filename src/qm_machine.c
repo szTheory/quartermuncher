@@ -455,9 +455,12 @@ static void update_raster(qm_machine *machine)
     machine->pending_irq = true;
     if (machine->cart->interactive)
         qm_video_latch(&machine->video);
-    else if (retail_board(machine))
-        /* Draw before the interrupt handler can change the registers. */
-        qm_video_render(&machine->video, machine->cart->graphics, QM_FFIGHT_GRAPHICS_BYTES);
+    else if (retail_board(machine)) {
+        /* Draw before the interrupt handler can change the registers. The frame
+         * shows the sprite table copied at the previous vblank. */
+        qm_video_render(&machine->video, machine->cart->graphics, QM_FFIGHT_GRAPHICS_BYTES); /* sprite-render */
+        qm_video_latch(&machine->video); /* mutate: sprite-latch */
+    }
     uint64_t elapsed = machine->cycles - machine->next_vblank;
     uint64_t until_next = CYCLES_PER_FRAME - (elapsed % CYCLES_PER_FRAME);
     machine->vblank_scheduled = UINT64_MAX - machine->cycles >= until_next;

@@ -16,6 +16,9 @@ enum {
     PALETTE_PAGES = QM_PALETTE_ENTRIES / 512,
     BACKGROUND_ENTRY = 0xbff,
     PEN_TRANSPARENT = 15,
+    NO_SPRITE = 0xffff,
+    SPRITE_ENTRIES = QM_OBJECT_BYTES / 8,
+    SPRITE_CODE_LAST = 0x21ff,
     LEFT_BLANK = 64,
     TOP_BLANK = 16
 };
@@ -151,10 +154,11 @@ static const scroll_layer scroll_layers[] = {
     {5, 7, 3, 56, 3, 0x3fff, 0x4c00, 0x5fff, 512, 16, 0x08, 0x08}
 };
 
-/* Layer 1 to 3. Returns false where the layer leaves the pixel unchanged. */
+/* Layer 1 to 3. Returns false where the layer leaves the pixel unchanged.
+ * A retail sprite directly over the layer stays hidden where covers is set. */
 static bool scroll_pixel(const qm_video *video, const uint8_t *graphics, size_t extent,
                          unsigned layer, unsigned x, unsigned y, uint32_t *color,
-                         bool *priority)
+                         bool *priority, bool *covers)
 {
     static const unsigned group_register[] = {0x26 / 2, 0x30 / 2, 0x28 / 2, 0x32 / 2};
     const scroll_layer *l = &scroll_layers[layer - 1];
@@ -172,29 +176,84 @@ static bool scroll_pixel(const qm_video *video, const uint8_t *graphics, size_t 
     const uint8_t *tile = video->ram + base + 4 * index;
     uint32_t code = word(tile) & l->code_mask;
     uint32_t mapped = code << l->code_shift;
-    if (mapped < l->first || mapped > l->last)
-        return false;
     unsigned attr = word(tile + 2);
+    unsigned mask = video->cps_b[group_register[(attr >> 7) & 3u]];
     unsigned last = (1u << l->log_size) - 1u;
     unsigned px = (attr & 0x20u) != 0u ? last - (x & last) : x & last;
     unsigned py = (attr & 0x40u) != 0u ? last - (y & last) : y & last;
-    size_t offset = (size_t)code * l->bytes + (size_t)py * l->stride + 4u * (px >> 3);
-    /* Odd groups of 32 cells use the second half of each 8x8 row. */
-    if (layer == 1 && (index & 32u) != 0u)
-        offset += 4;
-    unsigned pixel = pen(graphics, extent, offset, px);
+    unsigned pixel = PEN_TRANSPARENT;
+    if (mapped >= l->first && mapped <= l->last) {
+        size_t offset = (size_t)code * l->bytes + (size_t)py * l->stride + 4u * (px >> 3);
+        /* Odd groups of 32 cells use the second half of each 8x8 row. */
+        if (layer == 1 && (index & 32u) != 0u)
+            offset += 4;
+        pixel = pen(graphics, extent, offset, px);
+    }
+    /* As in the reference, the group mask also applies to pen 15. */
+    *covers = (mask & (1u << pixel)) != 0u;
     if (pixel == PEN_TRANSPARENT)
         return false;
-    unsigned group = (attr >> 7) & 3u;
-    *priority = layer == 1 && (video->cps_b[group_register[group]] & (1u << pixel)) != 0u;
+    *priority = layer == 1 && *covers;
     *color = video->palette[512 * layer + 16 * (attr & 31u) + pixel];
     return true;
 }
 
+/* One 16x16 tile at a nine-bit raster origin, clipped to the picture. Pixels
+ * already taken by an earlier entry keep it. */
+static void draw_sprite_tile(qm_video *video, const uint8_t *graphics, size_t extent,
+                             unsigned tile, unsigned attr, unsigned origin_x, unsigned origin_y)
+{
+    for (unsigned row = 0; row < 16; ++row) {
+        /* Unsigned: a position left of or above the picture is too large. */
+        unsigned y = origin_y + row - TOP_BLANK;
+        if (y >= QM_VIDEO_HEIGHT)
+            continue;
+        unsigned py = (attr & 0x40u) != 0u ? 15u - row : row;
+        for (unsigned column = 0; column < 16; ++column) {
+            unsigned x = origin_x + column - LEFT_BLANK;
+            if (x >= QM_VIDEO_WIDTH || video->sprite[y * QM_VIDEO_WIDTH + x] != NO_SPRITE)
+                continue;
+            unsigned px = (attr & 0x20u) != 0u ? 15u - column : column;
+            size_t offset = 128u * (size_t)tile + 8u * py + (px >= 8 ? 4u : 0u);
+            unsigned pixel = pen(graphics, extent, offset, px);
+            if (pixel != PEN_TRANSPARENT)
+                video->sprite[y * QM_VIDEO_WIDTH + x] =
+                    (uint16_t)(16u * (attr & 31u) + pixel);
+        }
+    }
+}
+
+/* The retail sprite list: x, y, code and attribute words up to the first entry
+ * whose attribute high byte is 0xff. An attribute high byte makes a block. */
+static void draw_sprites(qm_video *video, const uint8_t *graphics, size_t extent)
+{
+    memset(video->sprite, 0xff, sizeof(video->sprite));
+    for (unsigned i = 0; i < SPRITE_ENTRIES; ++i) {
+        const uint8_t *entry = video->objects + 8 * i;
+        unsigned x = word(entry), y = word(entry + 2);
+        unsigned code = word(entry + 4), attr = word(entry + 6);
+        if ((attr & 0xff00u) == 0xff00u)
+            break;
+        /* The S224B mapper takes the base code only. */
+        if (code > SPRITE_CODE_LAST)
+            continue;
+        unsigned width = ((attr >> 8) & 15u) + 1u, height = (attr >> 12) + 1u;
+        for (unsigned row = 0; row < height; ++row) {
+            unsigned from_row = (attr & 0x40u) != 0u ? height - 1u - row : row;
+            for (unsigned column = 0; column < width; ++column) {
+                unsigned from_column = (attr & 0x20u) != 0u ? width - 1u - column : column;
+                unsigned tile = (code & ~15u) + ((code + from_column) & 15u) + 16u * from_row;
+                draw_sprite_tile(video, graphics, extent, tile, attr,
+                                 (x + 16u * column) & 511u, (y + 16u * row) & 511u);
+            }
+        }
+    }
+}
+
 /* Layer control orders four slots from back to front: 0 is the sprite layer and
- * 1 to 3 are the scroll layers. Retail draws nothing for sprites: sprites, tile
- * priority masks, rowscroll, flip screen and stars are not implemented. No
- * sprite is listed in the reference attract window. */
+ * 1 to 3 are the scroll layers. Retail draws the latched sprite list in slot 0;
+ * the authored diagnostic draws one object over the layers instead. Rowscroll,
+ * flip screen and stars are not implemented. */
 void qm_video_render(qm_video *video, const uint8_t *graphics, size_t extent)
 {
     const uint8_t *object = video->objects;
@@ -202,20 +261,30 @@ void qm_video_render(qm_video *video, const uint8_t *graphics, size_t extent)
     unsigned origin_y = word(object + 2) & 511u;
     unsigned code = word(object + 4);
     unsigned attr = word(object + 6);
-    bool object_enabled = video->authored_object && code <= 0x21ff && (attr & 0xff00u) == 0u;
+    bool object_enabled =
+        video->authored_object && code <= SPRITE_CODE_LAST && (attr & 0xff00u) == 0u;
     unsigned order = video->cps_b[LAYER_CONTROL];
+    if (!video->authored_object)
+        draw_sprites(video, graphics, extent);
 
     for (unsigned y = 0; y < QM_VIDEO_HEIGHT; ++y) {
         unsigned raster_y = y + TOP_BLANK;
         for (unsigned x = 0; x < QM_VIDEO_WIDTH; ++x) {
             unsigned raster_x = x + LEFT_BLANK;
             bool priority = false;
+            bool covers = false; /* By the layer directly under the next slot. */
             uint32_t color = video->palette[BACKGROUND_ENTRY];
             for (unsigned slot = 0; slot < 4; ++slot) {
                 unsigned layer = (order >> (6 + 2 * slot)) & 3u;
-                if (layer != 0)
+                if (layer != 0) {
+                    covers = false;
                     (void)scroll_pixel(video, graphics, extent, layer, raster_x, raster_y,
-                                       &color, &priority);
+                                       &color, &priority, &covers);
+                } else if (!video->authored_object && !covers) {
+                    uint16_t entry = video->sprite[y * QM_VIDEO_WIDTH + x];
+                    if (entry != NO_SPRITE)
+                        color = video->palette[entry];
+                }
             }
             /* The authored object is above the layers, except over scroll1
              * pens that its priority mask keeps in front. */
