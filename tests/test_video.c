@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* Authored tiles for the retail scroll layers. All art and values are original
+/* Authored tiles and sprites for the retail video path. All art and values are original
  * to this project. */
 #include "qm_video.h"
 
@@ -16,7 +16,12 @@ enum {
     RED = 0xff0000,
     GREEN = 0x00ff00,
     BLUE = 0x0000ff,
-    WHITE = 0xffffff
+    WHITE = 0xffffff,
+    YELLOW = 0xffff00,
+    CYAN = 0x00ffff,
+    MAGENTA = 0xff00ff,
+    SPRITE_PALETTE = 2, /* Colour row of the authored sprites. */
+    SPRITE_CODE = 0x100
 };
 
 typedef struct {
@@ -121,13 +126,21 @@ static void test_layer_order(void)
     assert(at(s, AT_X, AT_Y) == RED);
     set(s, 0x80016e, control(2, 0, 0, 1));
     assert(at(s, AT_X, AT_Y) == RED);
-    /* Retail draws nothing in the sprite slot. The authored diagnostic draws
-     * its single object over the layers. */
-    static const uint8_t object[] = {0, 64 + AT_X, 0, 16 + AT_Y, 0, 0, 0, 2};
-    memcpy(s->video.objects, object, sizeof(object));
-    assert(at(s, AT_X, AT_Y) == RED);
+    /* A retail board draws the sprite list in the sprite slot. The authored
+     * diagnostic draws its single object only, over the layers. */
+    static const uint8_t objects[] = {
+        0, 64 + AT_X, 0, 16 + AT_Y, 0, 0, 0, 2,
+        0, 64 + AT_X + 32, 0, 16 + AT_Y, 0, 0, 0, 2,
+        0, 0, 0, 0, 0, 0, 0xff, 0
+    };
+    set(s, PALETTE_RAM + 2 * 32, 0xfff0);
+    set(s, 0x80010a, PALETTE_RAM >> 8);
+    memcpy(s->video.objects, objects, sizeof(objects));
+    assert(at(s, AT_X, AT_Y) == YELLOW);
+    assert(at(s, AT_X + 32, AT_Y) == YELLOW);
     s->video.authored_object = true;
-    assert(at(s, AT_X, AT_Y) == 0);
+    assert(at(s, AT_X, AT_Y) == YELLOW);
+    assert(at(s, AT_X + 32, AT_Y) == WHITE);
     free(s);
 }
 
@@ -233,6 +246,238 @@ static void test_palette_pages(void)
     free(s);
 }
 
+static void entry(qm_video *video, unsigned index, unsigned x, unsigned y, unsigned code,
+                  unsigned attr)
+{
+    const unsigned words[] = {x, y, code, attr};
+    for (unsigned i = 0; i < 4; ++i) {
+        video->objects[8 * index + 2 * i] = (uint8_t)(words[i] >> 8);
+        video->objects[8 * index + 2 * i + 1] = (uint8_t)words[i];
+    }
+}
+
+/* A sprite at a screen position, in the authored colour row. */
+static void sprite(scene *s, unsigned index, unsigned x, unsigned y, unsigned code, unsigned attr)
+{
+    entry(&s->video, index, 64 + x, 16 + y, code, attr | SPRITE_PALETTE);
+}
+
+static void end_list(scene *s, unsigned index)
+{
+    entry(&s->video, index, 0, 0, 0, 0xff00);
+}
+
+/* Make a 16x16 tile pen 15 except for one pixel. */
+static void sprite_pixel(scene *s, unsigned code, unsigned px, unsigned py, unsigned value)
+{
+    uint8_t *tile = s->graphics + 128 * (size_t)code;
+    memset(tile, 0xff, 128);
+    size_t offset = 8 * (size_t)py + (px >= 8 ? 4 : 0);
+    for (unsigned plane = 0; plane < 4; ++plane)
+        if ((value & (1u << plane)) == 0u)
+            tile[offset + plane] = (uint8_t)(tile[offset + plane] & ~(0x80u >> (px % 8)));
+}
+
+/* Pens 1 to 6 of the authored colour row, and pen 1 of the next row. */
+static const uint32_t pens[] = {0, YELLOW, CYAN, MAGENTA, RED, GREEN, BLUE};
+
+static scene *make_sprite_scene(void)
+{
+    static const uint16_t words[] = {0, 0xfff0, 0xf0ff, 0xff0f, 0xff00, 0xf0f0, 0xf00f};
+    scene *s = make_scene();
+    for (unsigned pen = 1; pen <= 6; ++pen)
+        set(s, PALETTE_RAM + 2 * (16 * SPRITE_PALETTE + pen), words[pen]);
+    set(s, PALETTE_RAM + 2 * (16 * (SPRITE_PALETTE + 1) + 1), 0xf0f0);
+    set(s, 0x80010a, PALETTE_RAM >> 8);
+    return s;
+}
+
+static void test_sprite_draw(void)
+{
+    scene *s = make_sprite_scene();
+    sprite_pixel(s, SPRITE_CODE, 1, 2, 1);
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0);
+    end_list(s, 1);
+    assert(at(s, AT_X + 1, AT_Y + 2) == YELLOW);
+    assert(at(s, AT_X, AT_Y + 2) == WHITE && at(s, AT_X + 1, AT_Y + 1) == WHITE);
+    /* The colour row is the low five attribute bits. */
+    entry(&s->video, 0, 64 + AT_X, 16 + AT_Y, SPRITE_CODE, SPRITE_PALETTE + 1);
+    assert(at(s, AT_X + 1, AT_Y + 2) == GREEN);
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0x20);
+    assert(at(s, AT_X + 14, AT_Y + 2) == YELLOW && at(s, AT_X + 1, AT_Y + 2) == WHITE);
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0x40);
+    assert(at(s, AT_X + 1, AT_Y + 13) == YELLOW && at(s, AT_X + 1, AT_Y + 2) == WHITE);
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0x60);
+    assert(at(s, AT_X + 14, AT_Y + 13) == YELLOW);
+    /* The right half of a row has its own plane bytes. */
+    sprite_pixel(s, SPRITE_CODE, 15, 15, 2);
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0);
+    assert(at(s, AT_X + 15, AT_Y + 15) == CYAN);
+    /* A layer in a later slot covers the sprite. */
+    place(s, 1, layers[1].code, 0);
+    set(s, 0x80016e, control(0, 2, 1, 3));
+    assert(at(s, AT_X + 15, AT_Y + 15) == GREEN);
+    free(s);
+}
+
+static void test_sprite_order_and_end(void)
+{
+    scene *s = make_sprite_scene();
+    sprite_pixel(s, SPRITE_CODE, 0, 0, 1);
+    sprite_pixel(s, SPRITE_CODE + 1, 0, 0, 2);
+    /* The first entry is on top, and pen 15 leaves a later entry visible. */
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0);
+    sprite(s, 1, AT_X, AT_Y, SPRITE_CODE + 1, 0);
+    end_list(s, 2);
+    assert(at(s, AT_X, AT_Y) == YELLOW);
+    sprite(s, 0, AT_X + 40, AT_Y, SPRITE_CODE, 0);
+    assert(at(s, AT_X, AT_Y) == CYAN && at(s, AT_X + 40, AT_Y) == YELLOW);
+    /* Nothing from the end marker on is drawn, itself included. */
+    end_list(s, 0);
+    assert(at(s, AT_X, AT_Y) == WHITE);
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0xff00);
+    assert(at(s, AT_X, AT_Y) == WHITE);
+    /* Without a marker the list has 256 entries. */
+    memset(s->video.objects, 0, sizeof(s->video.objects));
+    sprite(s, 255, AT_X, AT_Y, SPRITE_CODE, 0);
+    assert(at(s, AT_X, AT_Y) == YELLOW);
+    free(s);
+}
+
+static void test_sprite_block(void)
+{
+    /* Two columns and three rows from code 0x10f: the column wraps in its low
+     * four bits and each row adds 16. */
+    static const unsigned codes[3][2] = {{0x10f, 0x100}, {0x11f, 0x110}, {0x12f, 0x120}};
+    scene *s = make_sprite_scene();
+    for (unsigned row = 0; row < 3; ++row)
+        for (unsigned column = 0; column < 2; ++column)
+            sprite_pixel(s, codes[row][column], 0, 0, 1 + 2 * row + column);
+    end_list(s, 1);
+    for (unsigned flip = 0; flip < 4; ++flip) {
+        bool flip_x = (flip & 1u) != 0u, flip_y = (flip & 2u) != 0u;
+        sprite(s, 0, AT_X, AT_Y, 0x10f, 0x2100u | (flip_x ? 0x20u : 0) | (flip_y ? 0x40u : 0));
+        for (unsigned row = 0; row < 3; ++row)
+            for (unsigned column = 0; column < 2; ++column) {
+                unsigned from_row = flip_y ? 2 - row : row;
+                unsigned from_column = flip_x ? 1 - column : column;
+                assert(at(s, AT_X + 16 * column + (flip_x ? 15 : 0),
+                          AT_Y + 16 * row + (flip_y ? 15 : 0)) ==
+                       pens[1 + 2 * from_row + from_column]);
+            }
+    }
+    free(s);
+}
+
+static void test_sprite_code_range(void)
+{
+    scene *s = make_sprite_scene();
+    sprite_pixel(s, 0x21ff, 0, 0, 1);
+    sprite_pixel(s, 0x2200, 0, 0, 1);
+    sprite_pixel(s, 0x220f, 0, 0, 2);
+    end_list(s, 1);
+    sprite(s, 0, AT_X, AT_Y, 0x21ff, 0);
+    assert(at(s, AT_X, AT_Y) == YELLOW);
+    /* The mapper applies to the base code, not to the other block tiles. */
+    sprite(s, 0, AT_X, AT_Y, 0x21ff, 0x1000);
+    assert(at(s, AT_X, AT_Y + 16) == CYAN);
+    sprite(s, 0, AT_X, AT_Y, 0x2200, 0);
+    assert(at(s, AT_X, AT_Y) == WHITE);
+    sprite(s, 0, AT_X, AT_Y, 0x2200, 0x1000);
+    assert(at(s, AT_X, AT_Y) == WHITE && at(s, AT_X, AT_Y + 16) == WHITE);
+    free(s);
+}
+
+static void test_sprite_edges(void)
+{
+    scene *s = make_sprite_scene();
+    sprite_pixel(s, SPRITE_CODE, 0, 0, 1);
+    sprite_pixel(s, SPRITE_CODE + 5, 0, 0, 2);
+    end_list(s, 1);
+    /* Positions use nine bits. */
+    entry(&s->video, 0, 0x400 + 64 + AT_X, 0xfe00 + 16 + AT_Y, SPRITE_CODE, SPRITE_PALETTE);
+    assert(at(s, AT_X, AT_Y) == YELLOW);
+    /* Each block tile wraps on its own: column 5 of x=500 starts at 68. */
+    entry(&s->video, 0, 500, 16 + AT_Y, SPRITE_CODE, 0x0500 | SPRITE_PALETTE);
+    assert(at(s, 4, AT_Y) == CYAN);
+    /* A tile is clipped at every side of the picture. */
+    sprite_pixel(s, SPRITE_CODE, 8, 8, 1);
+    entry(&s->video, 0, 64 - 8, 16 - 8, SPRITE_CODE, SPRITE_PALETTE);
+    assert(at(s, 0, 0) == YELLOW);
+    sprite_pixel(s, SPRITE_CODE, 0, 0, 1);
+    sprite(s, 0, QM_VIDEO_WIDTH - 1, AT_Y, SPRITE_CODE, 0);
+    assert(at(s, QM_VIDEO_WIDTH - 1, AT_Y) == YELLOW);
+    sprite(s, 0, QM_VIDEO_WIDTH, AT_Y, SPRITE_CODE, 0);
+    assert(at(s, 0, AT_Y + 1) == WHITE);
+    free(s);
+}
+
+static void test_sprite_priority(void)
+{
+    static const uint32_t group_registers[] = {0x800166, 0x800170, 0x800168, 0x800172};
+    for (unsigned n = 0; n < 3; ++n) {
+        unsigned under = n + 1, other = n == 0 ? 2 : 1;
+        for (unsigned group = 0; group < 4; ++group) {
+            scene *s = make_sprite_scene();
+            sprite_pixel(s, SPRITE_CODE, 0, 0, 1);
+            sprite_pixel(s, SPRITE_CODE + 1, 0, 0, 2);
+            sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0);
+            end_list(s, 1);
+            /* The layer's zero graphics are pen 0. */
+            place(s, n, layers[n].code, (uint16_t)(group << 7));
+            set(s, 0x80016e, control(under, 0, 0, 0));
+            assert(at(s, AT_X, AT_Y) == YELLOW);
+            set(s, group_registers[group], 0x0001);
+            assert(at(s, AT_X, AT_Y) == layers[n].color);
+            /* A hidden first entry still blocks a later one. */
+            sprite(s, 1, AT_X, AT_Y, SPRITE_CODE + 1, 0);
+            end_list(s, 2);
+            assert(at(s, AT_X, AT_Y) == layers[n].color);
+            /* Only the layer directly under the sprites counts. */
+            set(s, 0x80016e, control(under, other, 0, 0));
+            assert(at(s, AT_X, AT_Y) == YELLOW);
+            free(s);
+        }
+    }
+    /* The mask covers pen 15 too, as in the reference: the pixel then shows
+     * what is behind that layer. A disabled layer masks nothing. */
+    scene *s = make_sprite_scene();
+    sprite_pixel(s, SPRITE_CODE, 0, 0, 1);
+    sprite(s, 0, AT_X, AT_Y, SPRITE_CODE, 0);
+    end_list(s, 1);
+    size_t tile = (size_t)layers[0].code * layers[0].bytes;
+    memset(s->graphics + tile, 0xff, layers[0].bytes);
+    place(s, 0, layers[0].code, 0);
+    set(s, 0x80016e, control(1, 0, 0, 0));
+    set(s, group_registers[0], 0x8000);
+    assert(at(s, AT_X, AT_Y) == WHITE);
+    set(s, 0x80016e, (uint16_t)(control(1, 0, 0, 0) & ~layers[0].enable));
+    assert(at(s, AT_X, AT_Y) == YELLOW);
+    free(s);
+}
+
+/* Untrusted tables: the largest blocks at the far corner, codes at the mapper
+ * edge, no end marker and graphics that stop inside a tile. The exact heap
+ * sizes let the sanitizers see any access outside them. */
+static void test_sprite_hostile(void)
+{
+    static const unsigned codes[] = {0, 0x21ff, 0x2200, 0xffff};
+    static const unsigned attrs[] = {0xef00, 0xfe20, 0xef40, 0xfe7f};
+    static const size_t extents[] = {0, 3, 0x21ff * 128 + 5, 0x22ff * 128 + 127};
+    qm_video *video = calloc(1, sizeof(*video));
+    assert(video);
+    for (unsigned i = 0; i < 256; ++i)
+        entry(video, i, i % 2 != 0 ? 0xffff : 500 + i % 12, 505 + i % 7, codes[i % 4],
+              attrs[(i / 4) % 4]);
+    for (unsigned i = 0; i < 4; ++i) {
+        uint8_t *graphics = calloc(extents[i] ? extents[i] : 1, 1);
+        assert(graphics);
+        qm_video_render(video, graphics, extents[i]);
+        free(graphics);
+    }
+    free(video);
+}
+
 int main(void)
 {
     test_layer_order();
@@ -242,5 +487,12 @@ int main(void)
     test_layer_disabled();
     test_layer_range_refused();
     test_palette_pages();
+    test_sprite_draw();
+    test_sprite_order_and_end();
+    test_sprite_block();
+    test_sprite_code_range();
+    test_sprite_edges();
+    test_sprite_priority();
+    test_sprite_hostile();
     return EXIT_SUCCESS;
 }
