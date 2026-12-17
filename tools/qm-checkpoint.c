@@ -93,8 +93,8 @@ static bool snapshot(const qm_machine *machine, qm_video *scratch, checkpoint *o
     return true;
 }
 
-/* The reference samples frame N at N frame periods after reset. The machine's
- * own vblank is earlier in each period; see the phase witness record. */
+/* The reference samples frame N at N frame periods after reset, its vblank
+ * instant. The retail machine raises vblank at the same instant. */
 static uint64_t frame_cycle(unsigned frame)
 {
     return (uint64_t)frame * CYCLES_PER_FRAME;

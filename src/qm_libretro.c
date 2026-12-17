@@ -9,7 +9,7 @@
 enum {
     BUFFERED_PCM_FRAMES = 806,
     FRAME_CYCLES = 167680,
-    RETAIL_LIMIT = 10000000,
+    PROGRESS_CYCLE = 285056000, /* Frame 1700. */
     PALETTE_RETURN_CYCLE = 1232310,
     PALETTE_RETURN_PC = 0x05e878
 };
@@ -27,7 +27,8 @@ static unsigned controller[2] = {RETRO_DEVICE_JOYPAD, RETRO_DEVICE_JOYPAD};
 static bool first_frame;
 static bool stopped;
 static bool retail;
-static uint64_t retail_deadline;
+static bool progress_logged;
+static uint64_t retail_cycles;
 
 void retro_set_environment(retro_environment_t callback)
 {
@@ -61,7 +62,8 @@ void retro_unload_game(void)
     first_frame = false;
     stopped = false;
     retail = false;
-    retail_deadline = 0;
+    progress_logged = false;
+    retail_cycles = 0;
 }
 
 void retro_deinit(void)
@@ -165,7 +167,8 @@ void retro_reset(void)
     if (machine) {
         stopped = !qm_machine_reset(machine);
         first_frame = false;
-        retail_deadline = 0;
+        progress_logged = false;
+        retail_cycles = 0;
     }
 }
 
@@ -224,37 +227,29 @@ static void log_guest_stop(qm_fault fault)
                fault.cycle, (unsigned)fault.kind, fault.pc, fault.address, (unsigned)fault.opcode);
 }
 
-static void run_retail_startup(void)
+/* One frame period of the retail guest, with the one-shot progress lines. */
+static bool run_retail_frame(uint32_t buttons, qm_frame *frame)
 {
-    if (stopped)
-        return;
-    uint64_t deadline = retail_deadline + FRAME_CYCLES;
-    if (deadline > RETAIL_LIMIT)
-        deadline = RETAIL_LIMIT;
-
-    qm_run_result result;
-    if (retail_deadline < PALETTE_RETURN_CYCLE && deadline >= PALETTE_RETURN_CYCLE) {
-        result = qm_machine_run_until(machine, PALETTE_RETURN_CYCLE);
+    if (retail_cycles < PALETTE_RETURN_CYCLE &&
+        retail_cycles + FRAME_CYCLES >= PALETTE_RETURN_CYCLE) {
+        qm_run_result result = qm_machine_run_until(machine, PALETTE_RETURN_CYCLE);
         if (result.state == QM_RUN_RUNNING && result.cycles == PALETTE_RETURN_CYCLE &&
             qm_machine_cpu_state(machine).pc == PALETTE_RETURN_PC && logger)
             logger(RETRO_LOG_INFO,
                    "QuarterMuncher observed retail palette RAM self-test return at cycle %" PRIu64
                    " (PC %06x)\n", result.cycles, (unsigned)PALETTE_RETURN_PC);
     }
-    result = qm_machine_run_until(machine, deadline);
-    retail_deadline = result.cycles;
-    if (result.state == QM_RUN_FAULT) {
-        log_guest_stop(result.fault);
-        stopped = true;
-    } else if (result.cycles == RETAIL_LIMIT) {
+    if (!qm_machine_run_frame(machine, buttons, frame))
+        return false;
+    retail_cycles = frame->cycles;
+    if (retail_cycles >= PROGRESS_CYCLE && !progress_logged) {
         if (logger)
             logger(RETRO_LOG_INFO,
-                   "QuarterMuncher reached retail startup limit at cycle %" PRIu64
-                   " (PC %06" PRIx32 ", state %s)\n",
-                   result.cycles, qm_machine_cpu_state(machine).pc,
-                   result.state == QM_RUN_WAITING ? "waiting" : "running");
-        stopped = true;
+                   "QuarterMuncher retail guest still running at cycle %" PRIu64
+                   " (PC %06" PRIx32 ")\n", retail_cycles, qm_machine_cpu_state(machine).pc);
+        progress_logged = true;
     }
+    return true;
 }
 
 void retro_run(void)
@@ -262,13 +257,8 @@ void retro_run(void)
     qm_frame frame;
     size_t pitch = QM_VIDEO_WIDTH * sizeof(uint32_t);
     uint32_t buttons = machine ? sample_input() : 0;
-    if (retail) {
-        run_retail_startup();
-        if (video)
-            video(blank_frame, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
-        return;
-    }
-    if (!machine || stopped || !qm_machine_run_frame(machine, buttons, &frame)) {
+    if (!machine || stopped || !(retail ? run_retail_frame(buttons, &frame)
+                                        : qm_machine_run_frame(machine, buttons, &frame))) {
         if (machine && !stopped)
             log_guest_stop(qm_machine_run_until(machine, 0).fault);
         stopped = true;
@@ -278,6 +268,8 @@ void retro_run(void)
     }
     if (video)
         video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
+    if (retail)
+        return; /* The retail board has no emulated sound. */
     send_audio(&frame);
     if (logger && !first_frame)
         logger(RETRO_LOG_INFO, "QuarterMuncher completed guest frame at cycle %llu\n",

@@ -67,6 +67,7 @@ typedef enum {
     STEP_COMPARE_ADDRESS_LONG,
     STEP_DBRA,
     STEP_JUMP_INDIRECT,
+    STEP_JUMP_ABSOLUTE_WORD,
     STEP_RTE,
     STEP_IRQ
 } step_kind;
@@ -155,6 +156,12 @@ static bool valid_code_address(qm_machine *machine, uint32_t address, qm_fault_k
     return true;
 }
 
+/* A retail board profile, as opposed to the authored diagnostic. */
+static bool retail_board(const qm_machine *machine)
+{
+    return machine->cart->cps_startup && !machine->cart->interactive;
+}
+
 qm_machine *qm_machine_create(void)
 {
     return calloc(1, sizeof(qm_machine));
@@ -223,7 +230,9 @@ bool qm_machine_reset(qm_machine *machine)
     machine->cps_b_read = (qm_cps_b_read){0};
     machine->pending_irq = false;
     machine->stopped = false;
-    machine->next_vblank = FIRST_VBLANK;
+    /* The pinned reference raises retail IRQ2 at whole frame periods. The
+     * authored diagnostic keeps its vblank at line 240 of each period. */
+    machine->next_vblank = retail_board(machine) ? CYCLES_PER_FRAME : FIRST_VBLANK;
     machine->vblank_scheduled = true;
     machine->step = STEP_NONE;
     machine->step_cycles_left = 0;
@@ -717,6 +726,13 @@ static void decrement_and_branch(qm_machine *machine)
     }
 }
 
+static void jump_to(qm_machine *machine, uint32_t target)
+{
+    target &= ADDRESS_MASK;
+    if (valid_code_address(machine, target, QM_FAULT_BUS))
+        machine->pc = target;
+}
+
 static void finish_step(qm_machine *machine)
 {
     switch (machine->step) {
@@ -894,10 +910,13 @@ static void finish_step(qm_machine *machine)
     case STEP_DBRA:
         decrement_and_branch(machine);
         break;
-    case STEP_JUMP_INDIRECT: {
-        uint32_t target = machine->address[machine->opcode & 7u] & ADDRESS_MASK;
-        if (valid_code_address(machine, target, QM_FAULT_BUS))
-            machine->pc = target;
+    case STEP_JUMP_INDIRECT:
+        jump_to(machine, machine->address[machine->opcode & 7u]);
+        break;
+    case STEP_JUMP_ABSOLUTE_WORD: {
+        const uint8_t *operand = read_bus(machine, machine->pc + 2, 2);
+        if (operand)
+            jump_to(machine, sign_extend_word(read_be16(operand)));
         break;
     }
     case STEP_RTE:
@@ -1070,6 +1089,10 @@ static void decode(qm_machine *machine)
         machine->step = STEP_AND_WORD_D0;
         machine->step_cycles_left = 8;
         break;
+    case 0x4ef8:
+        machine->step = STEP_JUMP_ABSOLUTE_WORD;
+        machine->step_cycles_left = 10;
+        break;
     case 0x4e73:
         machine->step = STEP_RTE;
         machine->step_cycles_left = 20;
@@ -1100,6 +1123,9 @@ static void update_raster(qm_machine *machine)
     machine->pending_irq = true;
     if (machine->cart->interactive)
         qm_video_latch(&machine->video);
+    else if (retail_board(machine))
+        /* Draw before the interrupt handler can change the registers. */
+        qm_video_render(&machine->video, machine->cart->graphics, QM_FFIGHT_GRAPHICS_BYTES);
     uint64_t elapsed = machine->cycles - machine->next_vblank;
     uint64_t until_next = CYCLES_PER_FRAME - (elapsed % CYCLES_PER_FRAME);
     machine->vblank_scheduled = UINT64_MAX - machine->cycles >= until_next;
@@ -1143,8 +1169,8 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
                 machine->step_cycles_left = 44;
                 machine->pending_irq = false;
             } else if (machine->stopped) {
-                if ((IRQ_LEVEL > mask || machine->cart->interactive) && machine->vblank_scheduled &&
-                    machine->next_vblank < deadline) {
+                if ((IRQ_LEVEL > mask || machine->cart->interactive || retail_board(machine)) &&
+                    machine->vblank_scheduled && machine->next_vblank < deadline) {
                     advance_to(machine, machine->next_vblank);
                 } else {
                     advance_to(machine, deadline);
@@ -1158,7 +1184,7 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
         }
 
         uint64_t budget = deadline - machine->cycles;
-        if (machine->cart->interactive && machine->vblank_scheduled &&
+        if ((machine->cart->interactive || retail_board(machine)) && machine->vblank_scheduled &&
             machine->next_vblank - machine->cycles < budget)
             budget = machine->next_vblank - machine->cycles;
         unsigned slice = budget < machine->step_cycles_left
@@ -1170,6 +1196,10 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
         if (machine->step_cycles_left == 0 && machine->fault.kind == QM_FAULT_NONE)
             finish_step(machine);
     }
+
+    /* A vblank on the deadline belongs to the time already run. */
+    if (machine->fault.kind == QM_FAULT_NONE)
+        update_raster(machine);
 
     qm_run_state state = QM_RUN_RUNNING;
     if (machine->fault.kind != QM_FAULT_NONE)
@@ -1184,15 +1214,19 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
     if (!frame)
         return false;
     *frame = (qm_frame){0};
-    if (!machine || !machine->reset || !machine->cart->interactive ||
+    if (!machine || !machine->reset ||
+        (!machine->cart->interactive && !machine->cart->cps_startup) ||
         UINT64_MAX - machine->cycles < CYCLES_PER_FRAME)
         return false;
     machine->buttons = buttons;
     machine->sound.pcm_count = 0;
-    qm_run_result result = qm_machine_run_until(machine, machine->cycles + CYCLES_PER_FRAME);
+    uint64_t end = machine->cycles - machine->cycles % CYCLES_PER_FRAME + CYCLES_PER_FRAME;
+    qm_run_result result = qm_machine_run_until(machine, end);
     if (result.state == QM_RUN_FAULT)
         return false;
-    qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
+    /* Retail frames were drawn at vblank. */
+    if (machine->cart->interactive)
+        qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
                         machine->sound.pcm, machine->sound.pcm_count};
     return true;
