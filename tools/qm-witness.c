@@ -18,6 +18,9 @@ enum {
     FRAME_LIMIT = 1789,
     CONTENT_LIMIT = 0x350008, /* The prepared bundle is the largest content. */
     PRESS_LIMIT = 64,
+    MARK_LIMIT = 16,
+    NAME_LIMIT = 31,
+    PATH_BYTES = 1024,
     REFUSED = 2
 };
 
@@ -40,6 +43,16 @@ static struct {
 } presses[PRESS_LIMIT];
 static size_t press_count;
 static unsigned long run_call;
+
+/* The declared checkpoints of a route and what a sweep found for each. */
+struct mark {
+    char name[NAME_LIMIT + 1];
+    unsigned long frame, first, last, matched, best_frame;
+    size_t best_count;
+    uint32_t reference[PIXELS];
+};
+static struct mark marks[MARK_LIMIT];
+static size_t mark_count;
 
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
@@ -190,8 +203,8 @@ static int refuse(const char *reason)
     return REFUSED;
 }
 
-/* One "press CONTROL FIRST LAST" line, split in place. */
-static bool parse_press(char *line)
+/* The words of a "press CONTROL FIRST LAST" line. */
+static bool parse_press(char *const *word, size_t words)
 {
     static const struct {
         const char *name;
@@ -202,14 +215,9 @@ static bool parse_press(char *line)
         {"up", RETRO_DEVICE_ID_JOYPAD_UP},       {"down", RETRO_DEVICE_ID_JOYPAD_DOWN},
         {"left", RETRO_DEVICE_ID_JOYPAD_LEFT},   {"right", RETRO_DEVICE_ID_JOYPAD_RIGHT}
     };
-    const char *word[5];
-    size_t words = 0;
-    for (char *next = strtok(line, " \t\r\n"); next && words < 5; next = strtok(NULL, " \t\r\n"))
-        word[words++] = next;
     unsigned long first, last;
-    if (words != 4 || strcmp(word[0], "press") != 0 || press_count == PRESS_LIMIT ||
-        !parse_count(word[2], &first) || !parse_count(word[3], &last) || first < 1 ||
-        first > last || last > FRAME_LIMIT)
+    if (words != 4 || press_count == PRESS_LIMIT || !parse_count(word[2], &first) ||
+        !parse_count(word[3], &last) || first < 1 || first > last || last > FRAME_LIMIT)
         return false;
     for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
         if (strcmp(word[1], controls[i].name) != 0)
@@ -223,7 +231,49 @@ static bool parse_press(char *line)
     return false;
 }
 
-/* Comments, blank lines and mark lines carry no input. */
+/* The words of a "mark NAME FRAME FIRST LAST" line. The name becomes part of a
+ * file name, so its characters and length are limited. */
+static bool parse_mark(char *const *word, size_t words)
+{
+    unsigned long frame, first, last;
+    if (words != 5 || mark_count == MARK_LIMIT)
+        return false;
+    size_t length = strlen(word[1]);
+    if (length == 0 || length > NAME_LIMIT ||
+        strspn(word[1], "abcdefghijklmnopqrstuvwxyz0123456789-") != length)
+        return false;
+    for (size_t i = 0; i < mark_count; ++i) {
+        if (strcmp(marks[i].name, word[1]) == 0)
+            return false;
+    }
+    if (!parse_count(word[2], &frame) || !parse_count(word[3], &first) ||
+        !parse_count(word[4], &last) || first < 1 || first > frame || frame > last ||
+        last > FRAME_LIMIT)
+        return false;
+    struct mark *mark = &marks[mark_count++];
+    memcpy(mark->name, word[1], length + 1);
+    mark->frame = frame;
+    mark->first = first;
+    mark->last = last;
+    return true;
+}
+
+/* One route line, split in place into blank- or tab-separated words as the
+ * reference recipe splits it. */
+static bool parse_line(char *line)
+{
+    char *word[6];
+    size_t words = 0;
+    for (char *next = strtok(line, " \t\r\n"); next && words < 6; next = strtok(NULL, " \t\r\n"))
+        word[words++] = next;
+    if (words == 0)
+        return true;
+    if (strcmp(word[0], "press") == 0)
+        return parse_press(word, words);
+    return strcmp(word[0], "mark") == 0 && parse_mark(word, words);
+}
+
+/* Comments and blank lines carry nothing. */
 static bool read_route(const char *path)
 {
     FILE *stream = fopen(path, "r");
@@ -234,9 +284,8 @@ static bool read_route(const char *path)
     while (ok && fgets(line, sizeof(line), stream)) {
         if (!strchr(line, '\n') && !feof(stream))
             ok = false; /* The line does not fit. */
-        else if (line[0] != '#' && strncmp(line, "mark ", 5) != 0 &&
-                 line[strspn(line, " \t\r\n")] != '\0')
-            ok = parse_press(line);
+        else if (line[0] != '#')
+            ok = parse_line(line);
     }
     if (ferror(stream))
         ok = false;
@@ -344,6 +393,36 @@ static int capture(const char *core, const char *content, const char *frame_text
     return EXIT_SUCCESS;
 }
 
+/* Load a 384x224 BGRA reference. Returns why it cannot be used, or NULL. */
+static const char *load_reference(const char *path, uint32_t *reference)
+{
+    size_t size = 0;
+    uint8_t *bytes = read_file(path, FRAME_BYTES, &size);
+    if (!bytes || size != FRAME_BYTES) {
+        free(bytes);
+        return "reference has the wrong length";
+    }
+    bool coloured = false;
+    for (size_t i = 0; i < PIXELS; ++i) {
+        reference[i] = (uint32_t)bytes[4 * i] | ((uint32_t)bytes[4 * i + 1] << 8) |
+                       ((uint32_t)bytes[4 * i + 2] << 16);
+        coloured = coloured || reference[i] != reference[0];
+    }
+    free(bytes);
+    return coloured ? NULL : "reference has a single colour";
+}
+
+/* Without a well formed picture every pixel differs. */
+static size_t differing_pixels(const uint32_t *reference)
+{
+    if (!have_video || bad_video)
+        return PIXELS;
+    size_t differing = 0;
+    for (size_t i = 0; i < PIXELS; ++i)
+        differing += (screen[i] & UINT32_C(0xffffff)) != reference[i];
+    return differing;
+}
+
 static int match(const char *core, const char *content, char **argv)
 {
     unsigned long first, last, total, min_distinct;
@@ -354,22 +433,10 @@ static int match(const char *core, const char *content, char **argv)
         return refuse("more than 1789 frames");
     if (first < 1 || first > last || last > total)
         return refuse("window is outside 1..TOTAL");
-    size_t size = 0;
-    uint8_t *bytes = read_file(argv[0], FRAME_BYTES, &size);
-    if (!bytes || size != FRAME_BYTES) {
-        free(bytes);
-        return refuse("reference has the wrong length");
-    }
     static uint32_t reference[PIXELS];
-    bool coloured = false;
-    for (size_t i = 0; i < PIXELS; ++i) {
-        reference[i] = (uint32_t)bytes[4 * i] | ((uint32_t)bytes[4 * i + 1] << 8) |
-                       ((uint32_t)bytes[4 * i + 2] << 16);
-        coloured = coloured || reference[i] != reference[0];
-    }
-    free(bytes);
-    if (!coloured)
-        return refuse("reference has a single colour");
+    const char *fault = load_reference(argv[0], reference);
+    if (fault)
+        return refuse(fault);
 
     struct abi api;
     int status = load(&api, core, content);
@@ -379,11 +446,7 @@ static int match(const char *core, const char *content, char **argv)
     size_t best_count = PIXELS;
     for (unsigned long frame = 1; frame <= total; ++frame) {
         run_frame(&api, frame);
-        size_t differing = 0;
-        for (size_t i = 0; i < PIXELS; ++i)
-            differing += (screen[i] & UINT32_C(0xffffff)) != reference[i];
-        if (!have_video || bad_video)
-            differing = PIXELS;
+        size_t differing = differing_pixels(reference);
         if (matched != 0) {
             later_distinct += differing != 0;
         } else if (frame >= first && frame <= last) {
@@ -407,6 +470,66 @@ static int match(const char *core, const char *content, char **argv)
     return EXIT_FAILURE;
 }
 
+/* Count the route's marks that the core shows inside their windows. A guest
+ * stop ends the matching and fails the sweep, but what matched before counts. */
+static int sweep(const char *core, const char *content, const char *directory)
+{
+    if (mark_count == 0)
+        return refuse("the route has no mark");
+    for (size_t i = 0; i < mark_count; ++i) {
+        struct mark *mark = &marks[i];
+        char path[PATH_BYTES];
+        int length = snprintf(path, sizeof(path), "%s/%s.bgra", directory, mark->name);
+        if (length < 0 || (size_t)length >= sizeof(path))
+            return refuse("reference path is too long");
+        const char *fault = load_reference(path, mark->reference);
+        if (fault)
+            return refuse(fault);
+        mark->matched = 0;
+        mark->best_frame = mark->first;
+        mark->best_count = PIXELS;
+    }
+
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0)
+        return status;
+    for (unsigned long frame = 1; frame <= FRAME_LIMIT; ++frame) {
+        run_frame(&api, frame);
+        for (size_t i = 0; !guest_stopped && i < mark_count; ++i) {
+            struct mark *mark = &marks[i];
+            if (mark->matched != 0 || frame < mark->first || frame > mark->last)
+                continue;
+            size_t differing = differing_pixels(mark->reference);
+            if (differing < mark->best_count) {
+                mark->best_count = differing;
+                mark->best_frame = frame;
+            }
+            if (differing == 0)
+                mark->matched = frame;
+        }
+    }
+    unload(&api);
+
+    size_t matched = 0;
+    for (size_t i = 0; i < mark_count; ++i) {
+        const struct mark *mark = &marks[i];
+        printf("mark %s frame=%lu window=%lu-%lu ", mark->name, mark->frame, mark->first,
+               mark->last);
+        if (mark->matched != 0) {
+            ++matched;
+            printf("matched_frame=%lu\n", mark->matched);
+        } else {
+            printf("not_matched best_frame=%lu differing_pixels=%zu\n", mark->best_frame,
+                   mark->best_count);
+        }
+    }
+    printf("checkpoints matched=%zu declared=%zu\n", matched, mark_count);
+    bool sound = audio_ok(FRAME_LIMIT);
+    return matched == mark_count && !guest_stopped && !bad_video && sound ? EXIT_SUCCESS
+                                                                          : EXIT_FAILURE;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 5 && strcmp(argv[3], "--route") == 0) {
@@ -421,8 +544,11 @@ int main(int argc, char **argv)
         return capture(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 9 && strcmp(argv[3], "--match") == 0)
         return match(argv[1], argv[2], argv + 4);
+    if (argc == 5 && strcmp(argv[3], "--sweep") == 0)
+        return sweep(argv[1], argv[2], argv[4]);
     fputs("usage: qm-witness CORE CONTENT [--route FILE] --capture FRAME OUT\n"
-          "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n",
+          "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n"
+          "       qm-witness CORE CONTENT --route FILE --sweep REFDIR\n",
           stderr);
     return REFUSED;
 }
