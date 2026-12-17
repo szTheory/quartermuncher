@@ -111,7 +111,7 @@ static uint8_t *read_fixture(const char *path, size_t *size)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
+    assert(argc == 4); /* CORE CONTENT EXPECTED_VERSION */
     void *module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) {
         fprintf(stderr, "%s\n", dlerror());
@@ -144,6 +144,7 @@ int main(int argc, char **argv)
     struct retro_system_info info;
     api.get_system_info(&info);
     assert(strcmp(info.library_name, "QuarterMuncher") == 0);
+    assert(strcmp(info.library_version, argv[3]) == 0);
     assert(!info.need_fullpath && strcmp(info.valid_extensions, "qmd|qmff") == 0);
     struct retro_system_av_info av;
     api.get_system_av_info(&av);
