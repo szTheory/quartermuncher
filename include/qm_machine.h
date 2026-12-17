@@ -92,7 +92,8 @@ bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t 
 /* Advance an authored diagnostic or retail startup cartridge to the next
  * multiple of the frame period (167680 cycles), sampling logical active-high
  * cabinet inputs at the start. Retail pixels are drawn at vblank entry, on that
- * boundary, and carry no PCM. Returns false once the guest has faulted. */
+ * boundary. Retail PCM is zero samples for the frame's duration: 804 or 805.
+ * Returns false once the guest has faulted. */
 bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame);
 
 #endif

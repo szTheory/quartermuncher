@@ -33,6 +33,7 @@ struct qm_machine {
     uint32_t locked_coins; /* Coin buttons the retail cabinet rejects. */
     uint64_t cycles;
     uint64_t next_vblank;
+    uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
     unsigned step_cycles_left;
     qm_fault fault;
     qm_cps_b_read cps_b_read;
@@ -172,12 +173,12 @@ bool qm_machine_reset(qm_machine *machine)
     machine->next_vblank = retail_board(machine) ? CYCLES_PER_FRAME : FIRST_VBLANK;
     machine->vblank_scheduled = true;
     machine->step_cycles_left = 0;
+    machine->silent_clock = 0;
     memset(machine->ram, 0, sizeof(machine->ram));
     if (machine->cart->interactive || machine->cart->cps_startup)
         memset(&machine->video, 0, sizeof(machine->video));
     machine->video.authored_object = machine->cart->interactive;
-    if (machine->cart->interactive)
-        memset(&machine->sound, 0, sizeof(machine->sound));
+    memset(&machine->sound, 0, sizeof(machine->sound));
 
     machine->cpu.bus.code_limit = machine->cart->program_size;
     bool loaded = qm_cpu_reset(&machine->cpu);
@@ -560,9 +561,15 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
     qm_run_result result = qm_machine_run_until(machine, end);
     if (result.state == QM_RUN_FAULT)
         return false;
-    /* Retail frames were drawn at vblank. */
-    if (machine->cart->interactive)
+    /* Retail frames were drawn at vblank. No retail sound is emulated: the frame
+     * carries its duration in zero samples, left clear since reset. */
+    if (machine->cart->interactive) {
         qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
+    } else {
+        machine->silent_clock += (uint64_t)CYCLES_PER_FRAME * QM_AUDIO_RATE;
+        machine->sound.pcm_count = (size_t)(machine->silent_clock / MAIN_CLOCK);
+        machine->silent_clock %= MAIN_CLOCK;
+    }
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
                         machine->sound.pcm, machine->sound.pcm_count};
     return true;
