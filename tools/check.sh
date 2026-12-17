@@ -127,6 +127,18 @@ expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
     "$work/linked/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
     ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
 ./test-ffight
+# Only this machine control sees the retail sprite latch order.
+test "$(grep -c 'mutate: sprite-latch' "$source_root/src/qm_machine.c")" -eq 1
+sed '/mutate: sprite-latch/d' "$source_root/src/qm_machine.c" > mutant.c
+{ "$compiler" "$@" -Wno-error -I"$source_root/src" -c mutant.c -o mutant.o &&
+    "$compiler" "$@" -Wno-error -I"$source_root/src" qm_ffight.o qm_cpu.o mutant.o qm_media.o qm_video.o qm_sound.o \
+        "$source_root/tests/test_ffight.c" -o test-mutant; } > mutant.log 2>&1 ||
+    { cat mutant.log; printf 'mutant sprite-latch did not compile\n' >&2; exit 1; }
+if (./test-mutant) > mutant.log 2>&1; then
+    printf 'mutant sprite-latch survived\n' >&2
+    exit 1
+fi
+printf 'mutant sprite-latch caught\n'
 
 "$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1.c" -o test-phase1
 "$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer

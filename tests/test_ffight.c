@@ -500,9 +500,58 @@ static void test_retail_frame(void)
     qm_machine_destroy(machine);
 }
 
+/* A frame shows the sprite table copied at the previous vblank. */
+static void test_sprite_latch(void)
+{
+    enum { LEFT = 10, MOVED = 50, TOP = 20, GREEN = 0x00ff00 };
+    static const uint16_t vectors[] = {0x00ff, 0x8000, 0x0000, 0x0008};
+    static const uint16_t setup[] = {
+        0x33fc, 0x9100, 0x0080, 0x0100, /* Object base. */
+        0x33fc, 0xf0f0, 0x0090, 0x4002, /* Page 0, pen 1: green. */
+        0x33fc, 0x0001, 0x0080, 0x016a, /* Copy one palette page. */
+        0x33fc, 0x9040, 0x0080, 0x010a,
+        0x33fc, 64 + LEFT, 0x0091, 0x0000, /* X. */
+        0x33fc, 16 + TOP, 0x0091, 0x0002,  /* Y. */
+        0x33fc, 0x0100, 0x0091, 0x0004,    /* Code. */
+        0x33fc, 0xff00, 0x0091, 0x000e,    /* End marker in the next entry. */
+        0x4ef8, 0x0100                     /* JMP $100.W. */
+    };
+    static const uint16_t wait[] = {0x4e72, 0x2000, 0x4ef8, 0x0100};
+    /* The vblank handler moves the sprite after the frame was drawn. */
+    static const uint16_t handler[] = {0x33fc, 64 + MOVED, 0x0091, 0x0000, 0x4e73};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    put_words(cart->program, 0, vectors, sizeof(vectors) / sizeof(vectors[0]));
+    put_words(cart->program, 8, setup, sizeof(setup) / sizeof(setup[0]));
+    put_words(cart->program, 0x100, wait, sizeof(wait) / sizeof(wait[0]));
+    put_words(cart->program, 0x108, handler, sizeof(handler) / sizeof(handler[0]));
+    put_word(cart->program, 0x6a, 0x0108);
+    cart->program_size = 0x200;
+    cart->cps_startup = true;
+    for (size_t row = 0; row < 16; ++row) {
+        cart->graphics[128 * 0x100 + 8 * row] = 0xff;
+        cart->graphics[128 * 0x100 + 8 * row + 4] = 0xff;
+    }
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    const size_t at = TOP * QM_VIDEO_WIDTH + LEFT;
+    const size_t moved = TOP * QM_VIDEO_WIDTH + MOVED;
+    qm_frame frame;
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.pixels[at] == 0 && frame.pixels[moved] == 0);
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.pixels[at] == GREEN && frame.pixels[moved] == 0);
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.pixels[at] == 0 && frame.pixels[moved] == GREEN);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     test_retail_frame();
+    test_sprite_latch();
     test_startup_devices();
     test_graphics_loop();
     test_word_store_and_unsigned_branch();
