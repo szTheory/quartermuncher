@@ -5,6 +5,7 @@
 #include "qm_video.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -118,8 +119,7 @@ static void test_bus_refusals(void)
         {0, 1, QM_FAULT_BUS, 0},
         {ROM_PATTERN, 2, QM_FAULT_BUS, ROM_PATTERN},
         {0x800040, 1, QM_FAULT_BUS, 0x800040},
-        {0x800030, 2, QM_FAULT_BUS, 0x800030},
-        {0x800180, 2, QM_FAULT_BUS, 0x800180}, /* Sound latch: interactive only. */
+        {0x800180, 1, QM_FAULT_BUS, 0x800180}, /* The sound latch is a word. */
         {0x92fffe, 4, QM_FAULT_BUS, 0x930000},
         {0x930000, 1, QM_FAULT_BUS, 0x930000},
         {RAM_AT + 1, 2, QM_FAULT_ALIGNMENT, RAM_AT + 1},
@@ -563,6 +563,308 @@ static void test_moves(void)
         refuse(cpu, QM_FAULT_OPCODE, illegal[i], 0);
 }
 
+typedef struct {
+    uint16_t words[3];
+    uint8_t count;
+    uint32_t d0, d1;
+    uint16_t ccr;
+    uint32_t result;      /* D0 afterwards. */
+    uint16_t expected;    /* Condition codes afterwards. */
+    unsigned cycles;
+} register_case;
+
+static void expect_registers(const register_case *cases, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const register_case *c = &cases[i];
+        qm_cpu cpu = fresh();
+        cpu.data[0] = c->d0;
+        cpu.data[1] = c->d1;
+        cpu.sr = (uint16_t)(0x2700 | c->ccr);
+        unsigned cycles = run(&cpu, c->words, c->count);
+        if (cycles != c->cycles || cpu.data[0] != c->result ||
+            cpu.sr != (0x2700 | c->expected) || cpu.pc != CODE_AT + 2u * c->count) {
+            fprintf(stderr, "case %04x/%u: cycles=%u D0=%08x SR=%04x\n",
+                    (unsigned)c->words[0], (unsigned)i, cycles,
+                    (unsigned)cpu.data[0], (unsigned)cpu.sr);
+            abort();
+        }
+    }
+}
+
+static void test_alu_flags(void)
+{
+    static const register_case cases[] = {
+        /* ADD.B, .W, .L D1,D0 */
+        {{0xd001}, 1, 0x1234567f, 1, 0, 0x12345680, FLAG_N | FLAG_V, 4},
+        {{0xd001}, 1, 0xff, 1, 0, 0, FLAG_Z | FLAG_C | FLAG_X, 4},
+        {{0xd041}, 1, 0x18000, 0x8000, 0, 0x10000, FLAG_Z | FLAG_V | FLAG_C | FLAG_X, 4},
+        {{0xd081}, 1, 1, 2, FLAG_X | FLAG_C, 3, 0, 8},
+        /* SUB */
+        {{0x9041}, 1, 0, 1, 0, 0xffff, FLAG_N | FLAG_C | FLAG_X, 4},
+        {{0x9001}, 1, 0x80, 1, FLAG_X, 0x7f, FLAG_V, 4},
+        {{0x9081}, 1, 5, 5, 0, 0, FLAG_Z, 8},
+        /* CMP keeps X and the destination. */
+        {{0xb001}, 1, 1, 2, FLAG_X, 1, FLAG_X | FLAG_N | FLAG_C, 4},
+        {{0xb081}, 1, 0x80000000, 1, 0, 0x80000000, FLAG_V, 6},
+        /* AND, OR, EOR and NOT keep X and clear V and C. */
+        {{0xc041}, 1, 0xff00ff0f, 0x00f0, FLAG_X | FLAG_V | FLAG_C, 0xff000000,
+         FLAG_X | FLAG_Z, 4},
+        {{0x8001}, 1, 0x01, 0x80, FLAG_C, 0x81, FLAG_N, 4},
+        {{0x8081}, 1, 0x10000, 1, 0, 0x10001, 0, 8},
+        {{0xc081}, 1, 0xffffffff, 0x80000000, 0, 0x80000000, FLAG_N, 8},
+        {{0xb340}, 1, 0xffff, 0xffff, FLAG_X, 0, FLAG_X | FLAG_Z, 4},
+        {{0xb380}, 1, 1, 3, 0, 2, 0, 8},
+        {{0x4600}, 1, 0x1234560f, 0, FLAG_X | FLAG_C, 0x123456f0, FLAG_X | FLAG_N, 4},
+        {{0x4680}, 1, 0xffffffff, 0, 0, 0, FLAG_Z, 6},
+        /* Immediates. */
+        {{0x0000, 0x0080}, 2, 1, 0, 0, 0x81, FLAG_N, 8},
+        {{0x0280, 0x0000, 0xffff}, 3, 0x12345678, 0, 0, 0x5678, 0, 14},
+        {{0x0080, 0x8000, 0x0000}, 3, 1, 0, 0, 0x80000001, FLAG_N, 16},
+        {{0x0640, 0xffff}, 2, 1, 0, 0, 0, FLAG_Z | FLAG_C | FLAG_X, 8},
+        {{0x0680, 0x0001, 0x0000}, 3, 0xffff, 0, 0, 0x1ffff, 0, 16},
+        {{0x0400, 0x0001}, 2, 0, 0, 0, 0xff, FLAG_N | FLAG_C | FLAG_X, 8},
+        {{0x0480, 0x0000, 0x0001}, 3, 0x80000000, 0, 0, 0x7fffffff, FLAG_V, 16},
+        {{0x0c00, 0x0002}, 2, 1, 0, FLAG_X, 1, FLAG_X | FLAG_N | FLAG_C, 8},
+        {{0x0c80, 0x0000, 0x0001}, 3, 1, 0, 0, 1, FLAG_Z, 14},
+        /* ADDQ and SUBQ; a zero field means eight. */
+        {{0x5040}, 1, 0x1fff8, 0, 0, 0x10000, FLAG_Z | FLAG_C | FLAG_X, 4},
+        {{0x5280}, 1, 0x7fffffff, 0, 0, 0x80000000, FLAG_N | FLAG_V, 8},
+        {{0x5300}, 1, 0, 0, 0, 0xff, FLAG_N | FLAG_C | FLAG_X, 4},
+        {{0x5180}, 1, 8, 0, 0, 0, FLAG_Z, 8}
+    };
+    expect_registers(cases, sizeof(cases) / sizeof(cases[0]));
+
+    /* Address register targets are long, sign-extend words and, except for a
+     * compare, set no flags. */
+    qm_cpu cpu = fresh();
+    cpu.sr = 0x2700 | FLAG_X | FLAG_Z;
+    cpu.address[0] = 0x0000ffff;
+    assert(RUN(cpu, 0x5248) == 8 && cpu.address[0] == 0x10000);   /* ADDQ.W #1,A0 */
+    assert(RUN(cpu, 0x5388) == 8 && cpu.address[0] == 0x0ffff);   /* SUBQ.L #1,A0 */
+    cpu.data[1] = 0xffff;
+    assert(RUN(cpu, 0xd0c1) == 8 && cpu.address[0] == 0x0fffe);   /* ADDA.W D1,A0 */
+    assert(RUN(cpu, 0x90c1) == 8 && cpu.address[0] == 0x0ffff);   /* SUBA.W D1,A0 */
+    assert(RUN(cpu, 0xd1fc, 0x0001, 0x0000) == 16 && cpu.address[0] == 0x1ffff);
+    assert(RUN(cpu, 0x91c1) == 8 && cpu.address[0] == 0x10000);   /* SUBA.L D1,A0 */
+    assert(cpu.sr == (0x2700 | FLAG_X | FLAG_Z));
+    assert(RUN(cpu, 0xb0c1) == 6 && cpu.sr == (0x2700 | FLAG_X | FLAG_C)); /* CMPA.W */
+    assert(RUN(cpu, 0xb1c8) == 6 && cpu.sr == (0x2700 | FLAG_X | FLAG_Z)); /* CMPA.L */
+
+    /* Memory targets, at the cost of a read and a write. */
+    static const struct {
+        uint16_t words[3];
+        uint8_t count, size;
+        uint32_t before, after;
+        uint16_t expected;
+        unsigned cycles;
+    } memory_cases[] = {
+        {{0xd150}, 1, 2, 0x7fff, 0x8002, FLAG_N | FLAG_V, 12},          /* ADD.W D0,(A0) */
+        {{0xd190}, 1, 4, 0xfffffffd, 0, FLAG_Z | FLAG_C | FLAG_X, 20},  /* ADD.L D0,(A0) */
+        {{0x9110}, 1, 1, 0x05, 0x02, 0, 12},                            /* SUB.B */
+        {{0xc150}, 1, 2, 0x00ff, 0x0003, 0, 12},                        /* AND.W */
+        {{0x8110}, 1, 1, 0x80, 0x83, FLAG_N, 12},                       /* OR.B */
+        {{0xb110}, 1, 1, 0x03, 0x00, FLAG_Z, 12},                       /* EOR.B */
+        {{0x4650}, 1, 2, 0x00ff, 0xff00, FLAG_N, 12},                   /* NOT.W */
+        {{0x0010, 0x0001}, 2, 1, 0x02, 0x03, 0, 16},                    /* ORI.B */
+        {{0x0468, 0x0001, 0x0000}, 3, 2, 1, 0, FLAG_Z, 20},             /* SUBI.W d16 */
+        {{0x0c50, 0x0001}, 2, 2, 1, 1, FLAG_Z, 12},                     /* CMPI.W */
+        {{0x5268, 0x0000}, 2, 2, 0x00ff, 0x0100, 0, 16}                 /* ADDQ.W d16 */
+    };
+    for (size_t i = 0; i < sizeof(memory_cases) / sizeof(memory_cases[0]); ++i) {
+        cpu = fresh();
+        cpu.data[0] = 3;
+        cpu.address[0] = DATA_AT;
+        poke(DATA_AT, memory_cases[i].size, memory_cases[i].before);
+        assert(run(&cpu, memory_cases[i].words, memory_cases[i].count) == memory_cases[i].cycles);
+        assert(peek(DATA_AT, memory_cases[i].size) == memory_cases[i].after);
+        assert(cpu.sr == (0x2700 | memory_cases[i].expected) && cpu.address[0] == DATA_AT);
+    }
+    /* A memory source with a postincrement. */
+    cpu = fresh();
+    cpu.address[0] = DATA_AT;
+    poke(DATA_AT, 1, 0xf0);
+    cpu.data[0] = 0x3f;
+    assert(RUN(cpu, 0xc018) == 8 && cpu.data[0] == 0x30); /* AND.B (A0)+,D0 */
+    assert(cpu.address[0] == DATA_AT + 1);
+}
+
+static void test_shifts_bits(void)
+{
+    static const register_case cases[] = {
+        /* LSL and LSR by an immediate count. */
+        {{0xe308}, 1, 0x1281, 0, 0, 0x1202, FLAG_C | FLAG_X, 8},
+        {{0xe048}, 1, 0x0100, 0, 0, 1, 0, 22},
+        {{0xe248}, 1, 1, 0, 0, 0, FLAG_Z | FLAG_C | FLAG_X, 8},
+        /* A register count is taken modulo 64; zero keeps X and clears C. */
+        {{0xe3a8}, 1, 1, 32, 0, 0, FLAG_Z | FLAG_C | FLAG_X, 72},
+        {{0xe3a8}, 1, 1, 33, FLAG_X, 0, FLAG_Z, 74},
+        {{0xe3a8}, 1, 1, 64, FLAG_X | FLAG_C, 1, FLAG_X, 8},
+        {{0xe2a8}, 1, 0x80000000, 32, 0, 0, FLAG_Z | FLAG_C | FLAG_X, 72},
+        /* ROR leaves X alone. */
+        {{0xe858}, 1, 0x000f, 0, FLAG_X, 0xf000, FLAG_X | FLAG_N | FLAG_C, 14},
+        {{0xe258}, 1, 0x0002, 0, 0, 1, 0, 8},
+        {{0xe278}, 1, 0x8000, 0, FLAG_C, 0x8000, FLAG_N, 6},
+        /* ROXL and ROXR rotate through X. */
+        {{0xe350}, 1, 0x8000, 0, 0, 0, FLAG_Z | FLAG_C | FLAG_X, 8},
+        {{0xe350}, 1, 0, 0, FLAG_X, 1, 0, 8},
+        {{0xe250}, 1, 1, 0, FLAG_X, 0x8000, FLAG_N | FLAG_C | FLAG_X, 8},
+        {{0xe370}, 1, 5, 0, FLAG_X, 5, FLAG_X | FLAG_C, 6},
+        {{0xe370}, 1, 5, 17, FLAG_X, 5, FLAG_X | FLAG_C, 40},
+        /* BTST only sets Z; a register number is taken modulo 32. */
+        {{0x0300}, 1, 2, 33, FLAG_X | FLAG_C | FLAG_Z, 2, FLAG_X | FLAG_C, 6},
+        {{0x0800, 0x001f}, 2, 0x80000000, 0, FLAG_Z, 0x80000000, 0, 10},
+        {{0x0800, 0x0000}, 2, 2, 0, FLAG_N, 2, FLAG_N | FLAG_Z, 10},
+        /* SWAP and EXT. */
+        {{0x4840}, 1, 0x00018000, 0, FLAG_X | FLAG_C, 0x80000001, FLAG_X | FLAG_N, 4},
+        {{0x4880}, 1, 0x12340080, 0, FLAG_V, 0x1234ff80, FLAG_N, 4},
+        {{0x48c0}, 1, 0x12340000, 0, 0, 0, FLAG_Z, 4}
+    };
+    expect_registers(cases, sizeof(cases) / sizeof(cases[0]));
+
+    /* Memory shifts are one bit of a word. */
+    static const struct {
+        uint16_t opcode, before, ccr, after, expected;
+    } shifts[] = {
+        {0xe3d0, 0x8001, 0, 0x0002, FLAG_C | FLAG_X},                 /* LSL */
+        {0xe2d0, 0x0001, 0, 0x0000, FLAG_Z | FLAG_C | FLAG_X},        /* LSR */
+        {0xe6d0, 0x0001, 0, 0x8000, FLAG_N | FLAG_C},                 /* ROR */
+        {0xe5d0, 0x4000, FLAG_X, 0x8001, FLAG_N},                     /* ROXL */
+        {0xe4d0, 0x0000, FLAG_X, 0x8000, FLAG_N}                      /* ROXR */
+    };
+    for (size_t i = 0; i < sizeof(shifts) / sizeof(shifts[0]); ++i) {
+        qm_cpu cpu = fresh();
+        cpu.sr = (uint16_t)(0x2700 | shifts[i].ccr);
+        cpu.address[0] = DATA_AT;
+        poke(DATA_AT, 2, shifts[i].before);
+        assert(RUN(cpu, shifts[i].opcode) == 12);
+        assert(peek(DATA_AT, 2) == shifts[i].after);
+        assert(cpu.sr == (0x2700 | shifts[i].expected));
+    }
+
+    /* BTST on memory tests a byte. */
+    qm_cpu cpu = fresh();
+    cpu.address[0] = DATA_AT;
+    poke(DATA_AT, 1, 0x02);
+    cpu.data[1] = 9;
+    assert(RUN(cpu, 0x0310) == 8 && cpu.sr == 0x2700);            /* BTST D1,(A0) */
+    assert(RUN(cpu, 0x0810, 0x0000) == 12 && cpu.sr == (0x2700 | FLAG_Z));
+    assert(RUN(cpu, 0x013c, 0x0001) == 8 && cpu.sr == 0x2700);          /* D0,#imm */
+    assert(peek(DATA_AT, 1) == 0x02);
+}
+
+/* The retail board's inputs are released, whatever the host presses. */
+static void test_devices(void)
+{
+    static const struct {
+        uint32_t address;
+        uint16_t value;
+    } released[] = {
+        {0x800000, 0xffff}, {0x800018, 0xffff}, {0x80001a, 0xffff},
+        {0x80001c, 0xf4ff}, {0x80001e, 0x9fff}
+    };
+    qm_machine *machine = start(idle, sizeof(idle), false);
+    qm_cpu_bus bus = qm_machine_bus(machine);
+    static const uint32_t pressed[] = {0, UINT32_MAX};
+    for (size_t press = 0; press < 2; ++press) {
+        qm_frame frame;
+        assert(qm_machine_run_frame(machine, pressed[press], &frame));
+        assert(frame.pcm_count == 0);
+        for (size_t i = 0; i < sizeof(released) / sizeof(released[0]); ++i) {
+            assert(get(bus, released[i].address, 2) == released[i].value);
+            assert(get(bus, released[i].address, 1) == released[i].value >> 8);
+        }
+    }
+    /* Coin control and the sound latch are accepted and discarded. */
+    put(bus, 0x800030, 1, 0xff);
+    put(bus, 0x800030, 2, 0xffff);
+    put(bus, 0x800180, 2, 0x12);
+    qm_frame frame;
+    assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count == 0);
+    uint32_t value = 0;
+    static const uint32_t unreadable[] = {0x800030, 0x800180, 0x800002, 0x800020};
+    for (size_t i = 0; i < sizeof(unreadable) / sizeof(unreadable[0]); ++i)
+        assert(bus.read(bus.context, QM_BUS_DATA, unreadable[i], 2, &value).kind ==
+               QM_FAULT_BUS);
+    assert(bus.write(bus.context, QM_BUS_DATA, 0x800182, 2, 0).kind == QM_FAULT_BUS);
+    assert(bus.write(bus.context, QM_BUS_DATA, 0x80001c, 2, 0).kind == QM_FAULT_BUS);
+    qm_machine_destroy(machine);
+}
+
+static void test_unimplemented_faults(void)
+{
+    static const uint16_t opcodes[] = {
+        0xc0c1, 0xc1c1, 0x80c1, 0x81c1,         /* MULU, MULS, DIVU, DIVS */
+        0xc101, 0x8101,                         /* ABCD, SBCD */
+        0x4800,                                 /* NBCD */
+        0xd141, 0x9141, 0xb348, 0xc141,         /* ADDX, SUBX, CMPM, EXG */
+        0xe340, 0xe358, 0xe0d0,                 /* ASL, ROL, ASR memory */
+        0x0340, 0x0380, 0x03c0, 0x0840,         /* BCHG, BCLR, BSET */
+        0x0108, 0x0a40, 0x4440, 0x4040,         /* MOVEP, EORI, NEG, NEGX */
+        0x4e50, 0x4e58, 0x4ac0, 0x4180,         /* LINK, UNLK, TAS, CHK */
+        0x4e76, 0x4e77, 0x4afc, 0x007c, 0x027c, /* TRAPV, RTR, ILLEGAL, to SR */
+        0xa000, 0xf000,
+        0x5008, 0x8048, 0xc188, 0x4858, 0x0c3a
+    };
+    qm_cpu cpu = fresh();
+    cpu.data[1] = 1;
+    cpu.address[0] = DATA_AT;
+    for (size_t i = 0; i < sizeof(opcodes) / sizeof(opcodes[0]); ++i)
+        refuse(cpu, QM_FAULT_OPCODE, opcodes[i], 0);
+}
+
+static uint32_t next_random(uint32_t *state)
+{
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    return *state;
+}
+
+/* A register value that lands in each part of the map, odd or even. */
+static uint32_t random_register(uint32_t *state)
+{
+    static const uint32_t bases[] = {
+        0, 0xfe, 0x800000, 0x800100, 0x900000, 0x92fff0, 0xff0000, 0xff8000, 0xfffff0
+    };
+    uint32_t choice = next_random(state) % 10u;
+    uint32_t value = next_random(state);
+    return choice == 9u ? value : bases[choice] + (value & 0x3fu);
+}
+
+/* Every opcode word on the machine's own bus, with arbitrary registers. The
+ * sanitizer build shows that none reaches outside machine-owned memory. */
+static void test_random_opcodes(void)
+{
+    qm_machine *machine = start(idle, sizeof(idle), false);
+    uint32_t state = 0x51520000u;
+    unsigned words = 0;
+    for (uint32_t opcode = 0; opcode <= 0xffff; ++opcode, ++words) {
+        for (unsigned round = 0; round < 4; ++round) {
+            qm_cpu cpu = {0};
+            cpu.bus = qm_machine_bus(machine);
+            cpu.pc = 0xff4000;
+            cpu.sr = (uint16_t)((round == 3 ? 0 : 0x2700) | (next_random(&state) & 0x1fu));
+            for (unsigned i = 0; i < 8; ++i) {
+                cpu.data[i] = random_register(&state);
+                cpu.address[i] = random_register(&state);
+            }
+            cpu.other_sp = random_register(&state);
+            put(cpu.bus, cpu.pc, 2, opcode);
+            for (unsigned i = 1; i < 5; ++i)
+                put(cpu.bus, cpu.pc + 2 * i, 2, next_random(&state) & (round & 1 ? 0x8fffu : 0xffffu));
+            unsigned cycles = qm_cpu_decode(&cpu);
+            if (cycles != 0)
+                qm_cpu_finish(&cpu);
+            else
+                assert(cpu.fault.kind != QM_FAULT_NONE);
+            assert(cycles <= 160);
+        }
+    }
+    qm_machine_destroy(machine);
+    printf("random opcode words run: %u\n", words);
+}
+
 int main(void)
 {
     test_privilege_and_trap();
@@ -571,5 +873,10 @@ int main(void)
     test_clear_reads_first();
     test_bus_widths();
     test_bus_refusals();
+    test_alu_flags();
+    test_shifts_bits();
+    test_devices();
+    test_unimplemented_faults();
+    test_random_opcodes();
     return EXIT_SUCCESS;
 }

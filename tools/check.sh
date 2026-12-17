@@ -27,6 +27,19 @@ set -- "$@" -I"$source_root/include"
 ./test-video
 "$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_cpu.c" -o test-cpu
 ./test-cpu
+# Mutation control: without the marked line, test-cpu must fail. No -Werror, so
+# the value the line leaves unused cannot stand in for the test.
+for mutant in stack-swap zero-flag; do
+    test "$(grep -c "mutate: $mutant" "$source_root/src/qm_cpu.c")" -eq 1
+    sed "/mutate: $mutant/d" "$source_root/src/qm_cpu.c" > mutant.c
+    "$compiler" -std=c11 -I"$source_root/include" -I"$source_root/src" mutant.c qm_machine.o qm_media.o qm_video.o qm_sound.o "$source_root/tests/test_cpu.c" -o test-mutant 2> /dev/null ||
+        { printf 'mutant %s did not compile\n' "$mutant" >&2; exit 1; }
+    if ./test-mutant > /dev/null 2>&1; then
+        printf 'mutant %s survived\n' "$mutant" >&2
+        exit 1
+    fi
+    printf 'mutant %s caught\n' "$mutant"
+done
 expect_refusal()
 {
     expected=$1
