@@ -231,6 +231,27 @@ static bool has_video(const qm_machine *machine)
     return machine->cart->interactive || machine->cart->cps_startup;
 }
 
+/* The player, system and DIP words with every control released and the
+ * default switches. Retail play is not wired to the host buttons yet. */
+static bool released_input(uint32_t address, uint16_t *value)
+{
+    switch (address) {
+    case 0x800000: /* Players */
+    case 0x800018: /* Coins and start */
+    case 0x80001a: /* DIP A */
+        *value = 0xffff;
+        return true;
+    case 0x80001c: /* DIP B */
+        *value = 0xf4ff;
+        return true;
+    case 0x80001e: /* DIP C */
+        *value = 0x9fff;
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* Board devices answer data accesses outside program ROM and work RAM. The
  * address is 24-bit, word accesses are even, and size is 1 or 2. */
 static bool device_read(qm_machine *machine, uint32_t address, unsigned size, uint16_t *value)
@@ -262,6 +283,12 @@ static bool device_read(qm_machine *machine, uint32_t address, unsigned size, ui
         *value = (uint16_t)((system << 8) | 0xffu);
         return true;
     }
+    uint16_t released;
+    if (retail_board(machine) && released_input(address, &released) &&
+        (size == 2 || (address & 1u) == 0u)) {
+        *value = size == 2 ? released : (uint16_t)(released >> 8);
+        return true;
+    }
     uint16_t word;
     if (has_video(machine) &&
         qm_video_read_ram_word(&machine->video, address & ~UINT32_C(1), &word)) {
@@ -278,9 +305,12 @@ static bool device_write(qm_machine *machine, uint32_t address, unsigned size, u
 {
     if (size == 2 && machine->cart->interactive && address == 0x800180) {
         qm_sound_command(&machine->sound, (uint8_t)value);
-    } else if (size == 1 && machine->cart->cps_startup &&
-               address >= 0x800030 && address <= 0x800037) {
+    } else if (machine->cart->cps_startup &&
+               ((size == 1 && address >= 0x800030 && address <= 0x800037) ||
+                (size == 2 && address == 0x800030))) {
         /* Coin outputs are cabinet bookkeeping and have no guest readback. */
+    } else if (size == 2 && retail_board(machine) && address == 0x800180) {
+        /* The sound latch is accepted and discarded: no sound is emulated. */
     } else if (!has_video(machine) ||
                !(size == 1 ? qm_video_write_ram_byte(&machine->video, address, (uint8_t)value)
                            : qm_video_write(&machine->video, address, value))) {

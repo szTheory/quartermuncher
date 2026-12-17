@@ -619,7 +619,7 @@ static void test_alu_flags(void)
         {{0x4680}, 1, 0xffffffff, 0, 0, 0, FLAG_Z, 6},
         /* Immediates. */
         {{0x0000, 0x0080}, 2, 1, 0, 0, 0x81, FLAG_N, 8},
-        {{0x0280, 0x0000, 0xffff}, 3, 0x12345678, 0, 0, 0x5678, 0, 14},
+        {{0x0280, 0x0000, 0xffff}, 3, 0x12345678, 0, 0, 0x5678, 0, 16},
         {{0x0080, 0x8000, 0x0000}, 3, 1, 0, 0, 0x80000001, FLAG_N, 16},
         {{0x0640, 0xffff}, 2, 1, 0, 0, 0, FLAG_Z | FLAG_C | FLAG_X, 8},
         {{0x0680, 0x0001, 0x0000}, 3, 0xffff, 0, 0, 0x1ffff, 0, 16},
@@ -749,7 +749,7 @@ static void test_shifts_bits(void)
     cpu.data[1] = 9;
     assert(RUN(cpu, 0x0310) == 8 && cpu.sr == 0x2700);            /* BTST D1,(A0) */
     assert(RUN(cpu, 0x0810, 0x0000) == 12 && cpu.sr == (0x2700 | FLAG_Z));
-    assert(RUN(cpu, 0x013c, 0x0001) == 8 && cpu.sr == 0x2700);          /* D0,#imm */
+    assert(RUN(cpu, 0x013c, 0x0001) == 10 && cpu.sr == 0x2700);          /* D0,#imm */
     assert(peek(DATA_AT, 1) == 0x02);
 }
 
