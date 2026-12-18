@@ -12,5 +12,6 @@ trap 'exit 1' HUP INT TERM
     -I"$root/include" -I"$root/src" -I"$root/vendor/z80" "$root/tools/qm-ffight.c" \
     "$root/src/qm_ffight.c" "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" \
     "$root/src/qm_video.c" "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" \
+    "$root/src/qm_ym2151.c" "$root/src/qm_resampler.c" \
     "$work/z80.o" -o "$work/verify-ffight"
 "$work/verify-ffight" "$@"
