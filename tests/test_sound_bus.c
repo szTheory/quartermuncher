@@ -279,6 +279,43 @@ static void four_voice_gain_case(void)
     free(rom);
 }
 
+/* The four-voice authored scene keeps the absolute-boundary cadence: every
+ * frame runs, every frame is 804/805, and the cumulative emitted total equals
+ * floor(frames * 167680 * 48000 / 10^7) at each frame boundary rather than an
+ * accumulated per-frame budget. */
+static void four_voice_cumulative_case(void)
+{
+    enum { CUMULATIVE_FRAMES = 25, CUMULATIVE_BUTTONS = 5 };
+    static const uint32_t buttons[CUMULATIVE_BUTTONS] = {
+        QM_P1_START, QM_P1_COIN, QM_P1_COIN, QM_P1_START, QM_P1_RIGHT
+    };
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(PHASE2_FOUR_VOICES);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(fixture, 0, PHASE2_BYTES);
+    free(fixture);
+    qm_machine_set_oki_backend(machine, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    assert(qm_machine_reset(machine));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+
+    qm_frame frame = {0};
+    uint64_t summed = 0;
+    for (unsigned index = 0; index < CUMULATIVE_FRAMES; ++index) {
+        uint32_t input = index < CUMULATIVE_BUTTONS ? buttons[index] : 0;
+        assert(qm_machine_run_frame(machine, input, &frame));
+        assert(frame.pcm_count == SILENT_SAMPLES_LOW ||
+               frame.pcm_count == SILENT_SAMPLES_HIGH);
+        summed += frame.pcm_count;
+        uint64_t expected = (uint64_t)(index + 1u) * FRAME_CYCLES *
+                            QM_SOUND_AUDIO_RATE / QM_SOUND_MAIN_HZ;
+        assert(summed == expected);
+        assert(qm_sound_bus_pcm_emitted(sound) == expected);
+    }
+    qm_machine_destroy(machine);
+}
+
 /* Retail content advances from the absolute machine clock: after three frames
  * the derived T-state target is 180065, above the three per-frame floors
  * (180063). Retail device writes are inert and the frame stays silent. */
@@ -1406,6 +1443,7 @@ int main(void)
     absolute_clock_case();
     authored_witness_case();
     authored_four_voice_case();
+    four_voice_cumulative_case();
     pcm_slice_case();
     open_bus_port_case();
     map_case();
