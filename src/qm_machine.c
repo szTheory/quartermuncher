@@ -332,6 +332,18 @@ static bool device_read(qm_machine *machine, uint32_t address, unsigned size, ui
     return false;
 }
 
+/* The probe-only main latch write range: both byte lanes anywhere in
+ * 0x800180-0x80018f, and even words in 0x800180-0x80018e. Reads of the range
+ * stay faults. */
+static bool latch_write(uint32_t address, unsigned size)
+{
+    if (address < 0x800180u || address > 0x80018fu) /* mutate: latch-range */
+        return false;
+    if (size == 1)
+        return true;
+    return size == 2 && address <= 0x80018eu && (address & 1u) == 0u;
+}
+
 /* Record an accepted sound latch write for the probe snapshot only. */
 static void record_latch(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
 {
@@ -357,8 +369,9 @@ static bool device_write(qm_machine *machine, uint32_t address, unsigned size, u
             machine->locked_coins = ((control & 0x04u) != 0u ? 0u : (uint32_t)QM_P1_COIN) |
                                     ((control & 0x08u) != 0u ? 0u : (uint32_t)QM_P2_COIN);
         }
-    } else if (size == 2 && retail_board(machine) && address == 0x800180) {
-        /* The sound latch is accepted and discarded: no sound is emulated. */
+    } else if (retail_board(machine) && latch_write(address, size)) {
+        /* The main-side sound latch is accepted and discarded: no sound is
+         * emulated. */
         record_latch(machine, address, size, value);
     } else if (!has_video(machine) ||
                !(size == 1 ? qm_video_write_ram_byte(&machine->video, address, (uint8_t)value)

@@ -119,7 +119,6 @@ static void test_bus_refusals(void)
         {0, 1, QM_FAULT_BUS, 0},
         {ROM_PATTERN, 2, QM_FAULT_BUS, ROM_PATTERN},
         {0x800040, 1, QM_FAULT_BUS, 0x800040},
-        {0x800180, 1, QM_FAULT_BUS, 0x800180}, /* The sound latch is a word. */
         {0x92fffe, 4, QM_FAULT_BUS, 0x930000},
         {0x930000, 1, QM_FAULT_BUS, 0x930000},
         {RAM_AT + 1, 2, QM_FAULT_ALIGNMENT, RAM_AT + 1},
@@ -878,8 +877,18 @@ static void test_devices(void)
     assert(qm_machine_run_frame(machine, QM_P1_COIN | QM_P2_COIN, &frame));
     expect_inputs(bus, 0xffff, 0xfcff);
 
-    /* The sound latch is accepted and discarded. */
-    put(bus, 0x800180, 2, 0x12);
+    /* The main-side latch range accepts both byte lanes and even words and
+     * discards them; every read and everything outside the range still
+     * faults. */
+    static const struct {
+        uint32_t address;
+        unsigned size;
+    } latch_ok[] = {
+        {0x800180, 1}, {0x800181, 1}, {0x80018e, 1}, {0x80018f, 1},
+        {0x800182, 2}, {0x80018e, 2}
+    };
+    for (size_t i = 0; i < sizeof(latch_ok) / sizeof(latch_ok[0]); ++i)
+        put(bus, latch_ok[i].address, latch_ok[i].size, 0x12);
     assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count >= 804);
     uint32_t value = 0;
     static const uint32_t unreadable[] = {0x800030, 0x800180, 0x800002, 0x800020};
@@ -890,7 +899,26 @@ static void test_devices(void)
     for (size_t i = 0; i < sizeof(odd_switches) / sizeof(odd_switches[0]); ++i)
         assert(bus.read(bus.context, QM_BUS_DATA, odd_switches[i], 1, &value).kind ==
                QM_FAULT_BUS);
-    assert(bus.write(bus.context, QM_BUS_DATA, 0x800182, 2, 0).kind == QM_FAULT_BUS);
+    static const struct {
+        uint32_t address;
+        unsigned size;
+        qm_fault_kind kind;
+        uint32_t fault;
+    } latch_refused[] = {
+        {0x800080, 2, QM_FAULT_BUS, 0x800080},
+        {0x800190, 2, QM_FAULT_BUS, 0x800190},
+        {0x800181, 2, QM_FAULT_ALIGNMENT, 0x800181},
+        {0x80018f, 2, QM_FAULT_ALIGNMENT, 0x80018f}
+    };
+    /* 0x80017e is the last CPS-B register, not a latch address: the register
+     * file accepts its word while a byte there is not decoded. */
+    put(bus, 0x80017e, 2, 0);
+    assert(bus.write(bus.context, QM_BUS_DATA, 0x80017e, 1, 0).kind == QM_FAULT_BUS);
+    for (size_t i = 0; i < sizeof(latch_refused) / sizeof(latch_refused[0]); ++i) {
+        qm_bus_fault got = bus.write(bus.context, QM_BUS_DATA, latch_refused[i].address,
+                                     latch_refused[i].size, 0);
+        assert(got.kind == latch_refused[i].kind && got.address == latch_refused[i].fault);
+    }
     assert(bus.write(bus.context, QM_BUS_DATA, 0x80001c, 2, 0).kind == QM_FAULT_BUS);
     qm_machine_destroy(machine);
 }
