@@ -22,10 +22,10 @@ route=
 if [ "${1:-}" = --route ]; then
     # A route prefix is admitted only by the default match mode and --probe;
     # every other mode refuses it instead of silently ignoring it.
-    [ -n "$2" ] || usage
+    [ -n "${2:-}" ] || usage
     route=$2
     shift 2
-    case $1 in
+    case ${1:-} in
         --probe | --probe-retail) [ "$#" -eq 3 ] || usage ;;
         --oki-trace) [ "$#" -eq 4 ] || usage ;;
         --* | '') usage ;;

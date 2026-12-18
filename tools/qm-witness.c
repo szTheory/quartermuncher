@@ -638,20 +638,23 @@ static const char *probe_record_fault(unsigned long count, bool require_running)
     }
     const char *stop = strstr(probe_line, " stop=");
     const char *fault = strstr(probe_line, " fault=");
-    const char *pcs = strstr(probe_line, " pcs=");
-    const char *new_pcs = strstr(probe_line, " new_pcs=");
-    const char *progress = strstr(probe_line, " progress=");
-    const char *frames = strstr(probe_line, " frames=");
-    if (!stop || !fault || !pcs || !new_pcs || !progress || !frames)
+    if (!stop || !fault)
         return "probe record lacks a declared field";
     stop += strlen(" stop=");
-    unsigned long pcs_value = strtoul(pcs + strlen(" pcs="), NULL, 10);
-    unsigned long new_value = strtoul(new_pcs + strlen(" new_pcs="), NULL, 10);
-    unsigned long progress_value = strtoul(progress + strlen(" progress="), NULL, 10);
+    /* Every count is parsed by the one checked helper: a non-numeric value must
+     * refuse the record, never read as zero and pass a structural bound. */
+    uint64_t pcs_value = 0;
+    uint64_t new_value = 0;
+    uint64_t progress_value = 0;
+    uint64_t reported = 0;
+    if (!field_count(probe_line, " pcs=", &pcs_value) ||
+        !field_count(probe_line, " new_pcs=", &new_value) ||
+        !field_count(probe_line, " progress=", &progress_value) ||
+        !field_count(probe_line, " frames=", &reported))
+        return "probe record has a malformed count field";
     /* The core counts completed frames, so a faulting call does not advance
      * frames=: a fault record may report fewer than the calls made, never more.
      * Every other class completes every call and must agree exactly. */
-    unsigned long reported = strtoul(frames + strlen(" frames="), NULL, 10);
     bool fault_stop = strncmp(stop, "fault", 5) == 0;
     if (fault_stop ? reported > count : reported != count)
         return "probe record frames disagree with the run";
