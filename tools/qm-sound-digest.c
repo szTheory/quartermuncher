@@ -101,12 +101,14 @@ static int run_scene(unsigned frames, bool certify)
                 non_silent[i] = true;
         }
         if (certify) {
-            /* The count is the absolute frame boundary, never an accumulator. */
+            /* The count is the absolute frame boundary, never an accumulator.
+             * Report the first divergent frame by its one-based frame count. */
             uint64_t expected = (uint64_t)(i + 1u) * 167680u * 48000u / 10000000u;
             if (total != expected) {
                 qm_machine_destroy(machine);
-                fputs("Refused: the long authored run's cumulative sample total is wrong.\n",
-                      stderr);
+                fprintf(stderr,
+                        "Refused: the long authored run diverged at frame %u.\n",
+                        i + 1u);
                 return REFUSED;
             }
             qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
@@ -167,13 +169,6 @@ static int run_scene(unsigned frames, bool certify)
         if (last <= first) {
             qm_machine_destroy(machine);
             fputs("Refused: the long authored run keyed no voice.\n", stderr);
-            return REFUSED;
-        }
-        uint64_t expected = (uint64_t)frames * 167680u * 48000u / 10000000u;
-        if (total != expected) {
-            qm_machine_destroy(machine);
-            fputs("Refused: the long authored run's cumulative sample total is wrong.\n",
-                  stderr);
             return REFUSED;
         }
     }

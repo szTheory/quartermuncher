@@ -515,6 +515,42 @@ static void pcm_slice_case(void)
     qm_machine_destroy(machine);
 }
 
+/* The four-voice generator split: a mid-frame run_until followed by run_frame
+ * still ends on the absolute frame boundary and returns the exact 804/805
+ * slice, so no generator split can change the count on the OKI path. */
+static void four_voice_split_case(void)
+{
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(PHASE2_FOUR_VOICES);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(fixture, 0, PHASE2_BYTES);
+    free(fixture);
+    qm_machine_set_oki_backend(machine, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    assert(qm_machine_reset(machine));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+
+    (void)qm_machine_run_until(machine, FRAME_CYCLES + FRAME_CYCLES / 2);
+    qm_frame frame = {0};
+    for (unsigned index = 2; index <= 4; ++index) {
+        if (index == 3)
+            (void)qm_machine_run_until(machine,
+                                       (uint64_t)index * FRAME_CYCLES - FRAME_CYCLES / 4);
+        uint64_t boundary = (uint64_t)index * FRAME_CYCLES;
+        uint64_t expected = boundary * QM_SOUND_AUDIO_RATE / QM_SOUND_MAIN_HZ;
+        uint64_t previous = (uint64_t)(index - 1) * FRAME_CYCLES *
+                            QM_SOUND_AUDIO_RATE / QM_SOUND_MAIN_HZ;
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        assert(frame.cycles == boundary);
+        assert(frame.pcm_count == (size_t)(expected - previous));
+        assert(frame.pcm_count == SILENT_SAMPLES_LOW ||
+               frame.pcm_count == SILENT_SAMPLES_HIGH);
+        assert(qm_sound_bus_pcm_emitted(sound) == expected);
+    }
+    qm_machine_destroy(machine);
+}
+
 /* The register port reads open bus (0xFF) and does not sync the device; the
  * data port returns status. Coverage queries never change a reported counter. */
 static void open_bus_port_case(void)
@@ -1445,6 +1481,7 @@ int main(void)
     authored_four_voice_case();
     four_voice_cumulative_case();
     pcm_slice_case();
+    four_voice_split_case();
     open_bus_port_case();
     map_case();
     latch_case();
