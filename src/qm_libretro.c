@@ -285,7 +285,7 @@ bool retro_load_game(const struct retro_game_info *game)
     bool ffight = game && game->data && game->size >= 4 &&
                   memcmp(game->data, qm_ffight_bundle_header, 4) == 0;
     bool diagnostic = game && game->data && game->size >= 5 &&
-                      ((const uint8_t *)game->data)[4] == 2;
+                      ((const uint8_t *)game->data)[4] == 3;
     qm_machine *candidate = ffight || diagnostic ? qm_machine_create() : NULL;
     bool loaded = candidate && (ffight
         ? qm_machine_load_ffight_bundle(candidate, game->data, game->size) == QM_FFIGHT_OK

@@ -12,7 +12,8 @@ enum {
     PHASE2_GRAPHICS = 0x110080,
     PHASE2_LANE = PHASE2_GRAPHICS / 4,
     PHASE2_Z80 = PHASE2_DIRECTORY_END + 2048 + PHASE2_GRAPHICS,
-    PHASE2_SAMPLE = PHASE2_Z80 + 256,
+    PHASE2_Z80_BYTES = 0x18000,
+    PHASE2_SAMPLE = PHASE2_Z80 + PHASE2_Z80_BYTES,
     PHASE2_BYTES = PHASE2_SAMPLE + 128,
     PHASE2_NO_PRIORITY = 1u << 0,
     PHASE2_SWAP_LANES = 1u << 1,
@@ -173,9 +174,10 @@ static inline uint8_t *phase2_fixture_make(unsigned control)
     p2_code(&p, control);
 
     static const uint32_t sizes[] = {
-        512, 512, 1024, PHASE2_LANE, PHASE2_LANE, PHASE2_LANE, PHASE2_LANE, 256, 128
+        512, 512, 1024, PHASE2_LANE, PHASE2_LANE, PHASE2_LANE, PHASE2_LANE,
+        PHASE2_Z80_BYTES, 128
     };
-    const uint8_t magic[] = {'Q', 'M', 'D', '0', 2, 1, 9, 0};
+    const uint8_t magic[] = {'Q', 'M', 'D', '0', 3, 1, 9, 0};
     memcpy(fixture, magic, sizeof(magic));
     for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
         fixture[8 + i * 8] = (uint8_t)(i + 1);

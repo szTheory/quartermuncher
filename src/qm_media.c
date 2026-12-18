@@ -39,7 +39,7 @@ qm_load_result qm_media_decode(qm_cartridge *cart, const uint8_t *data, size_t l
     static const uint32_t reset_member[] = {512, 512, 1024, 8, 8, 8, 8};
     static const uint32_t interactive_member[] = {
         512, 512, 1024, QM_GRAPHICS_BYTES / 4, QM_GRAPHICS_BYTES / 4,
-        QM_GRAPHICS_BYTES / 4, QM_GRAPHICS_BYTES / 4, QM_SOUND_ROM_BYTES, QM_SAMPLE_BYTES
+        QM_GRAPHICS_BYTES / 4, QM_GRAPHICS_BYTES / 4, QM_FFIGHT_Z80_BYTES, QM_SAMPLE_BYTES
     };
     const uint8_t *member[MAX_MEMBERS];
 
@@ -47,11 +47,11 @@ qm_load_result qm_media_decode(qm_cartridge *cart, const uint8_t *data, size_t l
         return QM_LOAD_SIZE;
     if (memcmp(data, "QMD0", 4) != 0 || data[7] != 0)
         return QM_LOAD_FORMAT;
-    if (data[4] != 1 && data[4] != 2)
+    if (data[4] != 1 && data[4] != 3)
         return QM_LOAD_VERSION;
     if (data[5] != 1)
         return QM_LOAD_PROFILE;
-    bool interactive = data[4] == 2;
+    bool interactive = data[4] == 3;
     size_t count = interactive ? MAX_MEMBERS : 7;
     const uint32_t *expected_size = interactive ? interactive_member : reset_member;
     if (data[6] != count)
@@ -84,7 +84,7 @@ qm_load_result qm_media_decode(qm_cartridge *cart, const uint8_t *data, size_t l
     qm_map_swapped_words(cart->program + 1024, member[2], expected_size[2]);
     qm_map_graphics_lanes(cart->graphics, member + 3, expected_size[3]);
     if (interactive) {
-        memcpy(cart->z80, member[7], QM_SOUND_ROM_BYTES);
+        memcpy(cart->z80, member[7], QM_FFIGHT_Z80_BYTES);
         memcpy(cart->samples, member[8], QM_SAMPLE_BYTES);
     }
     cart->program_size = QM_PROGRAM_BYTES;

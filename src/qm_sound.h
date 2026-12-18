@@ -4,7 +4,7 @@
 
 #include "qm_machine.h"
 
-enum { QM_SOUND_ROM_BYTES = 256, QM_SAMPLE_BYTES = 128, QM_FRAME_PCM_CAPACITY = 806 };
+enum { QM_SAMPLE_BYTES = 128, QM_FRAME_PCM_CAPACITY = 806 };
 
 typedef struct {
     uint32_t ym_phase;
