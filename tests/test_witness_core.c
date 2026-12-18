@@ -76,7 +76,7 @@ void retro_run(void)
         const char *frame_field = "frames=4";
         const char *ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
                          " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=0"
-                         " ym_b_frame=0";
+                         " ym_b_frame=0 progress=0";
         if (strcmp(mode, "probe-waiting") == 0) {
             stop = "stop=waiting";
             counts = "pcs=2 new_pcs=0";
@@ -107,28 +107,28 @@ void retro_run(void)
             stop = "stop=running";
             counts = "pcs=70 new_pcs=3";
             ym = " ym_writes=0 ym_a=0 ym_b=0 ym_c14a=0 ym_c14b=0"
-                 " ym_status=0 ym_a_frame=0 ym_b_frame=0";
+                 " ym_status=0 ym_a_frame=0 ym_b_frame=0 progress=0";
         } else if (strcmp(mode, "probe-malformed") == 0) {
             /* A non-numeric status count must be refused. */
             stop = "stop=running";
             counts = "pcs=70 new_pcs=3";
             ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
                  " ym_c14a=0 ym_c14b=0 ym_status=abc ym_a_frame=0"
-                 " ym_b_frame=0";
+                 " ym_b_frame=0 progress=0";
         } else if (strcmp(mode, "probe-order") == 0) {
             /* A 15-digit fold is not the declared 16-digit shape. */
             stop = "stop=running";
             counts = "pcs=70 new_pcs=3";
             ym = " ym_writes=0 ym_order=0123456789abcde ym_a=0 ym_b=0"
                  " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=0"
-                 " ym_b_frame=0";
+                 " ym_b_frame=0 progress=0";
         } else if (strcmp(mode, "probe-frame") == 0) {
             /* A first-read frame after the run must be refused. */
             stop = "stop=running";
             counts = "pcs=70 new_pcs=3";
             ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
                  " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=99"
-                 " ym_b_frame=0";
+                 " ym_b_frame=0 progress=0";
         }
         if (stop)
             logger(RETRO_LOG_INFO,

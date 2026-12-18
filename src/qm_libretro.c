@@ -43,6 +43,8 @@ enum {
 static bool probe_enabled;
 static unsigned long probe_frames;
 static uint32_t probe_ring[PROBE_WINDOW];
+static uint8_t probe_progress[PROBE_WINDOW];
+static uint64_t probe_last_instructions;
 static unsigned probe_ring_count;
 static struct {
     uint32_t pc;
@@ -55,28 +57,37 @@ static void reset_probe(void)
 {
     probe_frames = 0;
     probe_ring_count = 0;
+    probe_last_instructions = 0;
     probe_seen_count = 0;
     probe_seen_overflow = false;
     memset(probe_ring, 0, sizeof(probe_ring));
+    memset(probe_progress, 0, sizeof(probe_progress));
     memset(probe_seen, 0, sizeof(probe_seen));
 }
 
-/* Record the frame boundary the just-completed frame ended on. */
+/* Record the frame boundary the just-completed frame ended on, plus whether the
+ * main CPU completed any instruction during the frame. A guest that returns to
+ * the same boundary PC every frame (a vblank-synchronized poll or a loop aligned
+ * to the frame period) is still running, so the non-periodic instruction delta
+ * is the progress witness the PC ring cannot be. */
 static void record_probe_frame(void)
 {
     if (!probe_enabled)
         return;
     ++probe_frames;
-    uint32_t pc = qm_machine_cpu_state(machine).pc;
-    probe_ring[(size_t)(probe_frames % PROBE_WINDOW)] = pc;
+    qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    size_t slot = (size_t)(probe_frames % PROBE_WINDOW);
+    probe_ring[slot] = cpu.pc;
+    probe_progress[slot] = cpu.instructions > probe_last_instructions ? 1u : 0u;
+    probe_last_instructions = cpu.instructions;
     if (probe_ring_count < PROBE_WINDOW)
         ++probe_ring_count;
     for (unsigned i = 0; i < probe_seen_count; ++i) {
-        if (probe_seen[i].pc == pc)
+        if (probe_seen[i].pc == cpu.pc)
             return;
     }
     if (probe_seen_count < PROBE_SEEN_SLOTS) {
-        probe_seen[probe_seen_count].pc = pc;
+        probe_seen[probe_seen_count].pc = cpu.pc;
         probe_seen[probe_seen_count].frame = probe_frames;
         ++probe_seen_count;
     } else {
@@ -136,9 +147,13 @@ static void emit_probe(void)
     uint32_t distinct[PROBE_WINDOW];
     unsigned pcs = 0;
     unsigned new_pcs = 0;
+    unsigned progressed = 0;
     for (unsigned i = 0; i < window; ++i) {
         uint64_t frame = probe_frames - (unsigned long)window + 1 + i;
-        uint32_t window_pc = probe_ring[(size_t)(frame % PROBE_WINDOW)];
+        size_t slot = (size_t)(frame % PROBE_WINDOW);
+        uint32_t window_pc = probe_ring[slot];
+        if (probe_progress[slot] != 0u)
+            ++progressed;
         bool seen = false;
         for (unsigned j = 0; j < pcs; ++j) {
             if (distinct[j] == window_pc) {
@@ -157,7 +172,7 @@ static void emit_probe(void)
     const char *stop;
     if (faulted)
         stop = "fault";
-    else if (probe_seen_overflow || new_pcs != 0 || pcs > 64)
+    else if (probe_seen_overflow || new_pcs != 0 || progressed != 0)
         stop = "running";
     else
         stop = "waiting";
@@ -176,6 +191,7 @@ static void emit_probe(void)
                "probe cpu=%s stop=%s frames=%lu cycles=%" PRIu64
                " pc=%06" PRIx32 " address=%06" PRIx32 " opcode=%04x fault=%s"
                " last_latch=%s last_irq=%s window=60 pcs=%u new_pcs=%u"
+               " progress=%u"
                " mode=%u iff1=%u tdeficit=%" PRIu64 " holes_r=%" PRIu32
                " holes_w=%" PRIu32 " coverage=%" PRIu32 ":%" PRIu32
                " sdigest=%016" PRIx64
@@ -185,6 +201,7 @@ static void emit_probe(void)
                " ym_b_frame=%" PRIu32 "\n",
                cpu_name, stop, probe_frames, run.cycles, pc, run.fault.address,
                (unsigned)run.fault.opcode, fault, latch, irq, pcs, new_pcs,
+               progressed,
                (unsigned)bus.interrupt_mode, (unsigned)bus.iff1, bus.deficit_max,
                bus.holes_read, bus.holes_write, bus.coverage_base_count,
                bus.coverage_prefixed_count, sdigest,

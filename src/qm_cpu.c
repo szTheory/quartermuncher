@@ -1297,6 +1297,7 @@ void qm_cpu_finish(qm_cpu *cpu)
 {
     const qm_cpu_instruction *in = &cpu->step;
     extension ext = {.address = cpu->pc + 2};
+    ++cpu->instructions;
     if (in->words > sizeof(ext.word) / sizeof(ext.word[0]) ||
         !fetch(cpu, cpu->pc + 2, in->words, ext.word))
         return;

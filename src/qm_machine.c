@@ -212,7 +212,8 @@ bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t 
 
 qm_cpu_state qm_machine_cpu_state(const qm_machine *machine)
 {
-    qm_cpu_state state = {.pc = machine->cpu.pc, .sr = machine->cpu.sr};
+    qm_cpu_state state = {.pc = machine->cpu.pc, .sr = machine->cpu.sr,
+                          .instructions = machine->cpu.instructions};
     memcpy(state.address, machine->cpu.address, sizeof(state.address));
     memcpy(state.data, machine->cpu.data, sizeof(state.data));
     return state;

@@ -632,7 +632,7 @@ static int probe(const char *core, const char *content, const char *frame_text)
     static const char *const required[] = {
         " cpu=", " stop=", " frames=", " cycles=", " pc=", " address=",
         " opcode=", " fault=", " last_latch=", " last_irq=", " window=60",
-        " pcs=", " new_pcs=", " mode=", " iff1=", " tdeficit=", " holes_r=",
+        " pcs=", " new_pcs=", " progress=", " mode=", " iff1=", " tdeficit=", " holes_r=",
         " holes_w=", " coverage=", " sdigest=", " ym_writes=", " ym_order=",
         " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=", " ym_status=",
         " ym_a_frame=", " ym_b_frame="
@@ -645,12 +645,14 @@ static int probe(const char *core, const char *content, const char *frame_text)
     const char *fault = strstr(probe_line, " fault=");
     const char *pcs = strstr(probe_line, " pcs=");
     const char *new_pcs = strstr(probe_line, " new_pcs=");
+    const char *progress = strstr(probe_line, " progress=");
     const char *frames = strstr(probe_line, " frames=");
-    if (!stop || !fault || !pcs || !new_pcs || !frames)
+    if (!stop || !fault || !pcs || !new_pcs || !progress || !frames)
         return refuse("probe record lacks a declared field");
     stop += strlen(" stop=");
     unsigned long pcs_value = strtoul(pcs + strlen(" pcs="), NULL, 10);
     unsigned long new_value = strtoul(new_pcs + strlen(" new_pcs="), NULL, 10);
+    unsigned long progress_value = strtoul(progress + strlen(" progress="), NULL, 10);
     /* The core counts completed frames, so a faulting call does not advance
      * frames=: a fault record may report fewer than the calls made, never more.
      * Every other class completes every call and must agree exactly. */
@@ -659,7 +661,7 @@ static int probe(const char *core, const char *content, const char *frame_text)
     if (fault_stop ? reported > count : reported != count)
         return refuse("probe record frames disagree with the run");
     if (strncmp(stop, "waiting", 7) == 0) {
-        if (new_value != 0 || pcs_value > 64)
+        if (new_value != 0 || progress_value != 0 || pcs_value > 64)
             return refuse("probe waiting class contradicts its counts");
     } else if (strncmp(stop, "fault", 5) == 0) {
         if (strncmp(fault + strlen(" fault="), "none", 4) == 0)

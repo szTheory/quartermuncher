@@ -17,7 +17,7 @@
 qm_ffight_result qm_test_load_retail(qm_machine *machine, const void *data, size_t size);
 
 enum { PLAYERS_WORD = 0x0000, SYSTEM_WORD = 0x0018, NO_LOCKOUT_WRITE = -1 };
-enum { SHAPE_READ, SHAPE_STOP, SHAPE_SPIN };
+enum { SHAPE_READ, SHAPE_STOP, SHAPE_SPIN, SHAPE_LOOP };
 
 static unsigned input_word; /* Low half of the address the program reads. */
 static int lockout_write;   /* Word stored at 0x800030 first, if any. */
@@ -63,6 +63,10 @@ qm_ffight_result qm_test_load_retail(qm_machine *machine, const void *data, size
         for (unsigned i = 0; i < 5; ++i)
             PUT(0x4e71);     /* NOP. */
         PUT(0x60f4);         /* BRA.s back over the five NOPs. */
+    } else if (program_shape == SHAPE_LOOP) {
+        /* BRA.s *: a running guest whose frame-boundary PC never moves. The
+         * probe must not classify it as waiting from the PC ring alone. */
+        PUT(0x60fe);
     } else if (stopping) {
         PUT(0x4afc);         /* ILLEGAL. */
     } else {
@@ -370,6 +374,7 @@ static void check_probe(void)
     assert(strncmp(probe_log, "probe cpu=main stop=waiting", 27) == 0);
     assert(strstr(probe_log, " frames=64 ") != NULL);
     assert(strstr(probe_log, " pcs=1 new_pcs=0") != NULL);
+    assert(strstr(probe_log, " progress=0") != NULL);
 
     /* A spin moves the frame-boundary PC, so a short window holds PCs first
      * seen inside it: running, with new PCs. */
@@ -384,6 +389,21 @@ static void check_probe(void)
     assert(strncmp(probe_log, "probe cpu=main stop=running", 27) == 0);
     assert(strstr(probe_log, " frames=8 ") != NULL);
     assert(strstr(probe_log, " new_pcs=0") == NULL);
+
+    /* A loop whose frame-boundary PC never moves is still running. The PC ring
+     * alone reports pcs=1 new_pcs=0; the instruction delta is the witness. */
+    load_shape(SHAPE_LOOP);
+    probe_lines = 0;
+    have_probe = false;
+    probe_log[0] = '\0';
+    for (unsigned i = 0; i < 64; ++i)
+        step(0, 0);
+    retro_unload_game();
+    assert(probe_lines == 1 && have_probe);
+    assert(strncmp(probe_log, "probe cpu=main stop=running", 27) == 0);
+    assert(strstr(probe_log, " frames=64 ") != NULL);
+    assert(strstr(probe_log, " pcs=1 new_pcs=0") != NULL);
+    assert(strstr(probe_log, " progress=0") == NULL);
 
     assert(unsetenv("QM_PROBE") == 0);
     load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);

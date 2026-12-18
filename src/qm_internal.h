@@ -35,6 +35,9 @@ typedef struct {
     uint32_t address[8];
     uint32_t data[8];
     uint16_t sr;
+    /* Completed main-CPU instructions since reset, a non-periodic progress
+     * witness for the probe. */
+    uint64_t instructions;
 } qm_cpu_state;
 
 qm_cpu_state qm_machine_cpu_state(const qm_machine *machine);
