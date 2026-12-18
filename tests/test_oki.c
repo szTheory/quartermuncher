@@ -496,6 +496,92 @@ static void resampler_interpolate_case(void)
     assert(qm_resampler_interpolate(-500, 500, 1980u, den) < 500);
 }
 
+/* The volume table is non-increasing across all sixteen indices, and every
+ * muted index (9 through 15) returns exactly zero on every call while the
+ * voice's nibble cursor still advances. */
+static void volume_zero_case(void)
+{
+    uint8_t image[128];
+    make_image(image, sizeof(image));
+
+    qm_oki oki;
+    int32_t previous = 1 << 29;
+    for (unsigned volume = 0; volume < 16u; ++volume) {
+        qm_oki_reset(&oki, image, sizeof(image));
+        start(&oki, 0, 1, (uint8_t)volume);
+        int32_t value = qm_oki_sample(&oki);
+        if (value < 0)
+            value = -value;
+        assert(value <= previous);
+        previous = value;
+    }
+    assert(previous == 0);
+
+    for (unsigned volume = 9u; volume < 16u; ++volume) {
+        qm_oki_reset(&oki, image, sizeof(image));
+        start(&oki, 0, 1, (uint8_t)volume);
+        uint32_t cursor = oki.voice[0].sample;
+        for (unsigned i = 0; i < 16u; ++i) {
+            assert(qm_oki_sample(&oki) == 0);
+            assert(oki.voice[0].sample > cursor);
+            cursor = oki.voice[0].sample;
+        }
+        assert(oki.voice[0].playing);
+    }
+}
+
+/* A level sweep from the quietest audible volume (8) down to full (0) is
+ * monotonic: each step is at least as loud as the previous. */
+static void volume_sweep_case(void)
+{
+    uint8_t image[128];
+    make_image(image, sizeof(image));
+
+    qm_oki oki;
+    int32_t previous = -1;
+    for (unsigned volume = 9u; volume-- > 0u;) {
+        qm_oki_reset(&oki, image, sizeof(image));
+        start(&oki, 0, 1, (uint8_t)volume);
+        int32_t value = qm_oki_sample(&oki);
+        if (value < 0)
+            value = -value;
+        assert(value >= previous);
+        previous = value;
+    }
+    assert(previous > 0);
+}
+
+/* No point sampling: over consecutive output indices the native position from
+ * the absolute ratio advances by zero or one, never by a fixed handful of
+ * output samples, and both a hold and an advance occur. */
+static void resampler_no_point_case(void)
+{
+    const uint64_t steps[2] = {(uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH,
+                               (uint64_t)QM_SOUND_OKI_STEP_PIN7_LOW};
+    for (unsigned r = 0; r < 2; ++r) {
+        qm_resampler resampler;
+        qm_resampler_init(&resampler, steps[r],
+                          (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN);
+        uint64_t previous = 0;
+        bool held = false;
+        bool advanced = false;
+        for (uint64_t index = 1; index <= 100u; ++index) {
+            uint64_t native = 0;
+            uint32_t fraction = 0;
+            qm_resampler_position(&resampler, index, &native, &fraction);
+            assert(native >= previous);
+            assert(native - previous <= 1u);
+            if (native == previous)
+                held = true;
+            if (native == previous + 1u)
+                advanced = true;
+            previous = native;
+        }
+        assert(held);
+        assert(advanced);
+    }
+}
+
 int main(void)
 {
     tracer_case();
@@ -509,5 +595,8 @@ int main(void)
     resampler_ratio_case();
     resampler_anchor_case();
     resampler_interpolate_case();
+    volume_zero_case();
+    volume_sweep_case();
+    resampler_no_point_case();
     return 0;
 }
