@@ -48,6 +48,12 @@ struct qm_sound_bus {
     uint64_t samples_emitted;
     uint64_t deficit_max;
     uint64_t coverage_steps;
+    /* The vendored core counts T-states in unsigned long, which is 32 bits on
+     * LLP64 (Windows) and 32-bit ARM. Moves of that counter are folded into a
+     * project-owned 64-bit origin so the absolute compare never sees a wrapped,
+     * smaller counter. Bound: the origin holds every wrap up to 2^64 T-states
+     * (~163,000 emulated years at 3.58 MHz). */
+    uint64_t cyc_wrap;
     uint32_t holes_read;
     uint32_t holes_write;
     uint32_t ym_writes;
@@ -60,6 +66,16 @@ struct qm_sound_bus {
     uint8_t pin7;
     bool irq_level;
 };
+
+/* One full turn of the core's counter. ULONG_MAX + 1 is 2^32 where unsigned
+ * long is 32 bits and wraps to 0 where it is already 64 bits, so adding it is
+ * the portable no-op on LP64 and the correct 32-bit fold elsewhere. */
+static const uint64_t CYC_WRAP = (uint64_t)((unsigned long)-1) + 1u;
+
+static uint64_t bus_cpu_cycles(const qm_sound_bus *bus)
+{
+    return bus->cyc_wrap + (uint64_t)bus->cpu->cyc;
+}
 
 /* The complete retail decode. Every unclaimed address is an observable hole:
  * reads return the open-bus value and writes are ignored, each counted, and
@@ -218,6 +234,7 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->samples_emitted = 0;
     bus->deficit_max = 0;
     bus->coverage_steps = 0;
+    bus->cyc_wrap = 0;
     bus->holes_read = 0;
     bus->holes_write = 0;
     bus->ym_writes = 0;
@@ -306,7 +323,7 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
      * authored witness's original per-cycle order. */
     for (uint64_t cycle = bus->main_cycle + 1; cycle <= main_cycle; ++cycle) {
         uint64_t target = cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ;
-        while ((uint64_t)bus->cpu->cyc < target) {
+        while (bus_cpu_cycles(bus) < target) {
             /* A held level line is re-asserted every step because the core
              * clears int_pending on acceptance. A low line clears the request. */
             if (bus->irq_level)
@@ -316,8 +333,11 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
             bool accepting = bus->cpu->int_pending && bus->cpu->iff1;
             if (!bus->cpu->halted)
                 mark_coverage(bus);
+            unsigned long before = bus->cpu->cyc;
             z80_step(bus->cpu);
-            uint64_t cyc = (uint64_t)bus->cpu->cyc;
+            if (bus->cpu->cyc < before)
+                bus->cyc_wrap += CYC_WRAP;
+            uint64_t cyc = bus_cpu_cycles(bus);
             uint64_t over = cyc > target ? cyc - target : 0;
             if (accepting) {
                 /* Exclude the 13-T-state IM 1 acceptance cost so the tracked
@@ -358,7 +378,7 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.bc = (uint16_t)(((uint16_t)cpu->b << 8) | cpu->c);
     state.de = (uint16_t)(((uint16_t)cpu->d << 8) | cpu->e);
     state.hl = (uint16_t)(((uint16_t)cpu->h << 8) | cpu->l);
-    state.tstates = (uint64_t)cpu->cyc;
+    state.tstates = bus_cpu_cycles(bus);
     state.deficit_max = bus->deficit_max;
     state.holes_read = bus->holes_read;
     state.holes_write = bus->holes_write;
