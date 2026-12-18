@@ -23,7 +23,7 @@ set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
     -c vendor/z80/z80.c -o "$work/z80.o"
 "$compiler" "$@" -O2 -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
     -Iinclude -Ivendor/libretro -Ivendor/z80 src/qm_cpu.c src/qm_machine.c src/qm_media.c src/qm_video.c \
-    src/qm_sound.c src/qm_sound_bus.c src/qm_ym2151.c src/qm_resampler.c src/qm_ffight.c src/qm_libretro.c "$work/z80.o" \
+    src/qm_sound.c src/qm_sound_bus.c src/qm_ym2151.c src/qm_oki.c src/qm_resampler.c src/qm_ffight.c src/qm_libretro.c "$work/z80.o" \
     -o "$stage/quartermuncher_libretro.so"
 "$compiler" "$@" -O2 -Iinclude -Itests tools/write-preview-fixture.c -o "$work/write-fixture"
 "$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"

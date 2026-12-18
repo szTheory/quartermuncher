@@ -93,7 +93,7 @@ build_harness()
     if [ -z "${QM_WITNESS_CORE:-}" ]; then
         compile -fPIC -shared "$root/src/qm_cpu.c" "$root/src/qm_machine.c" \
             "$root/src/qm_media.c" "$root/src/qm_video.c" "$root/src/qm_sound.c" \
-            "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
+            "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_oki.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
             "$work/z80.o" -o "$core"
     else
         printf '%s\n' 'judging the prebuilt core named by QM_WITNESS_CORE' >&2
@@ -104,7 +104,7 @@ build_harness()
 build_checkpoint()
 {
     compile "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
-        "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/tools/qm-checkpoint.c" \
+        "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_oki.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/tools/qm-checkpoint.c" \
         "$work/z80.o" -o "$work/qm-checkpoint"
 }
 
@@ -261,7 +261,7 @@ frontend()
     mkdir -p "$work/core" "$work/config" "$work/home"
     compile -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
         "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
-        "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
+        "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_oki.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
         "$work/z80.o" -o "$work/core/quartermuncher_libretro.so"
     cp "$root/packaging/quartermuncher_libretro.info" "$work/core/"
     version=$(retroarch --version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)

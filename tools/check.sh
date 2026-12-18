@@ -22,7 +22,7 @@ set -- "$@" -I"$source_root/include" -I"$source_root/vendor/z80"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/src/qm_libretro.c"
 "$compiler" "$@" -I"$source_root/tests" -fsyntax-only "$source_root/tools/write-preview-fixture.c"
 "$compiler" "$@" -I"$source_root/vendor/libretro" -fsyntax-only "$source_root/tests/test_installed_core.c"
-"$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_resampler.c" "$source_root/src/qm_ffight.c"
+"$compiler" "$@" -I"$source_root/src" -c "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" "$source_root/src/qm_ffight.c"
 
 # The vendored Z80 core is compiled once, outside the strict list, with only
 # the two conversion exceptions its upstream code needs. Sanitizer flags in
@@ -35,29 +35,31 @@ set -- "$@" -I"$source_root/include" -I"$source_root/vendor/z80"
 retail_loader=-Dqm_machine_load_ffight_bundle=qm_test_load_retail
 "$compiler" "$@" "$retail_loader" -I"$source_root/src" -I"$source_root/vendor/libretro" -c "$source_root/src/qm_libretro.c" -o retail-libretro.o
 "$compiler" "$@" -I"$source_root/src" -I"$source_root/vendor/libretro" -c "$source_root/tests/test_retail_libretro.c" -o retail-test.o
-"$compiler" "$@" retail-libretro.o retail-test.o qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o -o test-retail-libretro
+"$compiler" "$@" retail-libretro.o retail-test.o qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o -o test-retail-libretro
 ./test-retail-libretro
 
 # The shared core through dlopen, built with the same flags as the tests.
 "$compiler" "$@" -fPIC -shared -I"$source_root/src" -I"$source_root/vendor/libretro" \
     "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" \
-    "$source_root/src/qm_sound.c" "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_resampler.c" "$source_root/src/qm_ffight.c" "$source_root/src/qm_libretro.c" -o authored-core.so z80.o
+    "$source_root/src/qm_sound.c" "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" "$source_root/src/qm_ffight.c" "$source_root/src/qm_libretro.c" -o authored-core.so z80.o
 "$compiler" "$@" -I"$source_root/tests" "$source_root/tools/write-preview-fixture.c" -o write-fixture
 ./write-fixture authored.qmd
 "$compiler" "$@" -I"$source_root/vendor/libretro" "$source_root/tests/test_installed_core.c" -ldl -o test-installed
 version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$source_root/packaging/quartermuncher_libretro.info")
 ./test-installed "$work/authored-core.so" authored.qmd "$version"
 
-"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tests/test_ffight.c" -o test-ffight
-"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tools/qm-ffight.c" -o verify-ffight
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_ffight.c" -o test-ffight
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tools/qm-ffight.c" -o verify-ffight
 "$compiler" "$@" -I"$source_root/src" qm_video.o "$source_root/tests/test_video.c" -o test-video
 ./test-video
-"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tests/test_cpu.c" -o test-cpu
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_cpu.c" -o test-cpu
 ./test-cpu
-"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tests/test_sound_bus.c" -o test-sound-bus
+"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_sound_bus.c" -o test-sound-bus
 ./test-sound-bus
 "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_ym2151.c" -o test-ym2151
 ./test-ym2151
+"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" "$source_root/src/qm_oki.c" "$source_root/tests/test_oki.c" -o test-oki
+./test-oki
 # Mutation control: without the marked line, the named test must fail. Warnings
 # are not errors here, so a value the line leaves unused cannot stand in for it.
 for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
@@ -96,6 +98,7 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     machine=qm_machine.o
     bus=qm_sound_bus.o
     ym=qm_ym2151.o
+    oki=qm_oki.o
     resampler=qm_resampler.o
     case $unit in
         qm_cpu) cpu=mutant.o ;;
@@ -111,7 +114,7 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
             -I"$source_root/vendor/libretro" -c mutant.c -o mutant.o &&
         "$compiler" "$@" -Wno-error -I"$source_root/src" -I"$source_root/tests" \
             -I"$source_root/vendor/z80" ${adapter:+"$adapter"} ${ffight:+"$ffight"} \
-            "$cpu" "$machine" qm_media.o qm_video.o qm_sound.o "$ym" "$resampler" "$bus" z80.o "$set_test" -o test-mutant; } > mutant.log 2>&1 ||
+            "$cpu" "$machine" qm_media.o qm_video.o qm_sound.o "$ym" "$oki" "$resampler" "$bus" z80.o "$set_test" -o test-mutant; } > mutant.log 2>&1 ||
         { cat mutant.log; printf 'mutant %s did not compile\n' "$mutant" >&2; exit 1; }
     if (./test-mutant) > mutant.log 2>&1; then
         printf 'mutant %s survived\n' "$mutant" >&2
@@ -163,7 +166,7 @@ expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
 test "$(grep -c 'mutate: sprite-latch' "$source_root/src/qm_machine.c")" -eq 1
 sed '/mutate: sprite-latch/d' "$source_root/src/qm_machine.c" > mutant.c
 { "$compiler" "$@" -Wno-error -I"$source_root/src" -c mutant.c -o mutant.o &&
-    "$compiler" "$@" -Wno-error -I"$source_root/src" qm_ffight.o qm_cpu.o mutant.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o \
+    "$compiler" "$@" -Wno-error -I"$source_root/src" qm_ffight.o qm_cpu.o mutant.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o \
         "$source_root/tests/test_ffight.c" -o test-mutant; } > mutant.log 2>&1 ||
     { cat mutant.log; printf 'mutant sprite-latch did not compile\n' >&2; exit 1; }
 if (./test-mutant) > mutant.log 2>&1; then
@@ -179,7 +182,7 @@ if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
 else
     "$compiler" "$@" -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" \
         "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
-        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_resampler.c" \
+        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" \
         "$source_root/tests/test_speed.c" z80.o -o test-speed
     ./test-speed
     # Plant: a stall in every rendered frame must miss the floor.
@@ -188,7 +191,7 @@ else
         "$source_root/src/qm_machine.c" > mutant.c
     "$compiler" "$@" -Wno-error -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" mutant.c \
         "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
-        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_speed.c" z80.o -o test-mutant > mutant.log 2>&1 ||
+        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_speed.c" z80.o -o test-mutant > mutant.log 2>&1 ||
         { cat mutant.log; printf 'mutant speed-floor did not compile\n' >&2; exit 1; }
     status=0
     (./test-mutant) > mutant.log 2>&1 || status=$?
@@ -197,15 +200,15 @@ else
     printf 'mutant speed-floor caught\n'
 fi
 
-"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tests/test_phase1.c" -o test-phase1
-"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase1.c" -o test-phase1
+"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
 ./test-phase1
 ./test-consumer
 # The version-2 refusal must stay in the loader test, not vanish silently.
 grep -q 'QM_LOAD_VERSION' "$source_root/tests/test_phase2.c"
-"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tests/test_phase2.c" -o test-interactive
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase2.c" -o test-interactive
 ./test-interactive
-"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
 status=0
 ./qm-checkpoint > checkpoint-diagnostic 2>&1 || status=$?
 test "$status" -eq 2
@@ -213,7 +216,7 @@ grep -q '^usage:' checkpoint-diagnostic
 printf '%s\n' 'checkpoint usage refused'
 # The authored digest must be identical across two fresh processes.
 "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" \
-    qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_resampler.o z80.o \
+    qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o \
     "$source_root/tools/qm-sound-digest.c" -o qm-sound-digest
 ./qm-sound-digest > digest-a
 ./qm-sound-digest > digest-b
