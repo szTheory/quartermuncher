@@ -132,6 +132,20 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     fi
     printf 'mutant %s caught\n' "$mutant"
 done
+# Bypass control: the compile-time sound disable must be refused by the named
+# authored test. Only the stored output sample is forced to zero, so a build
+# that still passes means the sound path is not actually exercised.
+{ "$compiler" "$@" -DQM_SOUND_BYPASS=1 -I"$source_root/src" -I"$source_root/tests" \
+        -c "$source_root/src/qm_sound_bus.c" -o bypass.o &&
+    "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" \
+        qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o bypass.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o \
+        "$source_root/tests/test_sound_bus.c" -o test-bypass; } > bypass.log 2>&1 ||
+    { cat bypass.log; printf 'sound bypass did not compile\n' >&2; exit 1; }
+if (./test-bypass) > bypass.log 2>&1; then
+    printf 'sound bypass survived\n' >&2
+    exit 1
+fi
+printf 'sound bypass refused\n'
 expect_refusal()
 {
     expected=$1

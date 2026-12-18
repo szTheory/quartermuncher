@@ -223,6 +223,11 @@ static void bus_generate_to(qm_sound_bus *bus, uint64_t main_cycle)
                 mixed = INT16_MAX;
             if (mixed < INT16_MIN)
                 mixed = INT16_MIN;
+#ifdef QM_SOUND_BYPASS
+            /* Compile-time-only output disable: the clock, the devices and the
+             * sample cadence stay live; only the emitted sample is silent. */
+            mixed = 0;
+#endif
             bus->pcm_ring[bus->pcm_emitted % QM_SOUND_PCM_RING] = (int16_t)mixed;
             ++bus->pcm_emitted;
         }
@@ -280,6 +285,11 @@ static void bus_generate_to(qm_sound_bus *bus, uint64_t main_cycle)
             out = (int16_t)sum;
             bus->clip_run = 0;
         }
+#ifdef QM_SOUND_BYPASS
+        /* Compile-time-only output disable: the clock, the devices and the
+         * sample cadence stay live; only the emitted sample is silent. */
+        out = 0;
+#endif
         bus->pcm_ring[bus->pcm_emitted % QM_SOUND_PCM_RING] = out;
         ++bus->pcm_emitted;
     }
