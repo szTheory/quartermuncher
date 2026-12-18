@@ -175,9 +175,13 @@ local controls = {
   b1 = { ":IN1", "P1 Button 1", 0x800000, 0x0010 },
   b2 = { ":IN1", "P1 Button 2", 0x800000, 0x0020 },
 }
+-- Every press table is seeded with `seen = false` before any tap is installed,
+-- so the input read tap only overwrites an existing key and never grows a table
+-- inside a callback (the class that silently stops the frame notifier at this
+-- pin). A press is "seen" only when the tap replaces false with a frame number.
 local presses = {}
 for name, first, last in (os.getenv("QM_REF_ROUTE") or ""):gmatch("(%w+):(%d+)%-(%d+),") do
-  presses[#presses + 1] = { name = name, first = tonumber(first), last = tonumber(last) }
+  presses[#presses + 1] = { name = name, first = tonumber(first), last = tonumber(last), seen = false }
 end
 
 local frame = 0
