@@ -15,7 +15,7 @@ void qm_resampler_reset(qm_resampler *resampler)
 
 qm_resampler_step qm_resampler_advance(qm_resampler *resampler)
 {
-    resampler->phase += QM_RESAMPLE_STEP;
+    resampler->phase += QM_RESAMPLE_STEP; /* mutate: resampler-phase */
     uint64_t advance = resampler->phase / QM_RESAMPLE_DEN;
     resampler->phase %= QM_RESAMPLE_DEN;
     return (qm_resampler_step){(uint32_t)advance, (uint32_t)resampler->phase};

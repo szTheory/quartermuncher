@@ -67,7 +67,9 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     retail-audio:qm_libretro:retail shift-overflow:qm_cpu:cpu \
     decimal-carry:qm_cpu:cpu descriptor:qm_libretro:retail \
     latch-decode:qm_sound_bus:bus bank-select:qm_sound_bus:bus \
-    open-bus:qm_sound_bus:bus; do
+    open-bus:qm_sound_bus:bus \
+    timer-period:qm_ym2151:ym2151 irq-level:qm_ym2151:ym2151 \
+    key-on-mask:qm_ym2151:ym2151 resampler-phase:qm_resampler:ym2151; do
     mutant=${case%%:*}
     test_name=${case##*:}
     unit=${case#*:}
@@ -83,6 +85,8 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
         set_test=$source_root/tests/test_cpu.c
     elif [ "$test_name" = bus ]; then
         set_test=$source_root/tests/test_sound_bus.c
+    elif [ "$test_name" = ym2151 ]; then
+        set_test=$source_root/tests/test_ym2151.c
     else
         set_test=retail-test.o
     fi
@@ -91,11 +95,15 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     cpu=qm_cpu.o
     machine=qm_machine.o
     bus=qm_sound_bus.o
+    ym=qm_ym2151.o
+    resampler=qm_resampler.o
     case $unit in
         qm_cpu) cpu=mutant.o ;;
         qm_machine) machine=mutant.o ;;
         qm_libretro) adapter=mutant.o ;;
         qm_sound_bus) bus=mutant.o ;;
+        qm_ym2151) ym=mutant.o ;;
+        qm_resampler) resampler=mutant.o ;;
     esac
     test "$test_name" = retail || { adapter=; ffight=; }
     { "$compiler" "$@" -Wno-error ${define:+"$define"} -I"$source_root/src" \
@@ -103,7 +111,7 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
             -I"$source_root/vendor/libretro" -c mutant.c -o mutant.o &&
         "$compiler" "$@" -Wno-error -I"$source_root/src" -I"$source_root/tests" \
             -I"$source_root/vendor/z80" ${adapter:+"$adapter"} ${ffight:+"$ffight"} \
-            "$cpu" "$machine" qm_media.o qm_video.o qm_sound.o qm_ym2151.o qm_resampler.o "$bus" z80.o "$set_test" -o test-mutant; } > mutant.log 2>&1 ||
+            "$cpu" "$machine" qm_media.o qm_video.o qm_sound.o "$ym" "$resampler" "$bus" z80.o "$set_test" -o test-mutant; } > mutant.log 2>&1 ||
         { cat mutant.log; printf 'mutant %s did not compile\n' "$mutant" >&2; exit 1; }
     if (./test-mutant) > mutant.log 2>&1; then
         printf 'mutant %s survived\n' "$mutant" >&2

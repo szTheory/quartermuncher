@@ -163,7 +163,8 @@ static void update_step(qm_ym2151 *ym, unsigned channel, unsigned op)
 static void key_on(qm_ym2151 *ym, uint8_t data)
 {
     unsigned channel = (unsigned)(data & 7u);
-    unsigned mask = (unsigned)((data >> 3) & 0x0Fu);
+    unsigned mask = 0u;
+    mask = (unsigned)((data >> 3) & 0x0Fu); /* mutate: key-on-mask */
     qm_ym2151_channel *c = &ym->channels[channel];
     for (unsigned op = 0; op < QM_YM2151_OPERATORS; ++op) {
         qm_ym2151_operator *o = &ym->ops[channel][op];
@@ -199,7 +200,7 @@ static void write_timer_value(qm_ym2151 *ym, uint8_t reg, uint8_t value)
     } else {
         return; /* 0x13 is stored and unused. */
     }
-    ym->timer_a_period = 1024u - (uint32_t)ym->timer_a_value;
+    ym->timer_a_period = 1024u - (uint32_t)ym->timer_a_value; /* mutate: timer-period */
     ym->timer_b_period = 16u * (256u - (uint32_t)ym->timer_b_value);
 }
 
@@ -363,8 +364,9 @@ bool qm_ym2151_irq(const qm_ym2151 *ym)
 {
     if (!ym)
         return false;
-    return ((ym->timer_enable & 1u) != 0u && ym->timer_a_flag) ||
-           ((ym->timer_enable & 2u) != 0u && ym->timer_b_flag);
+    bool irq = false;
+    irq = ((ym->timer_enable & 1u) != 0u && ym->timer_a_flag) || ((ym->timer_enable & 2u) != 0u && ym->timer_b_flag); /* mutate: irq-level */
+    return irq;
 }
 
 /* One native-sample advance of the timers. Each timer fires at most once per
