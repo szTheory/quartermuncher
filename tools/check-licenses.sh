@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # The manifest lists every tracked file under vendor/ except vendor/SPDX.txt
 # itself, exactly once; an entry naming the manifest is refused. This audit
-# checks that set equality and the allowed identifiers. tools/check.sh calls it
-# after tools/check-release-gate.sh.
+# checks that set equality, the allowed identifiers and every source SPDX
+# header. tools/check.sh calls it after tools/check-release-gate.sh.
+# The --module mode checks a built Linux module's dynamic dependencies and
+# exports. no GPL or LGPL is a property of the input set and the link line;
+# a search of the built binary for licence strings is not the proof.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -13,19 +16,71 @@ trap 'exit 1' HUP INT TERM
 
 usage()
 {
-    printf '%s\n' "Usage: $0 [--manifest FILE]" >&2
+    printf '%s\n' "Usage: $0 [--manifest FILE] [--module PATH]" >&2
     exit 2
 }
 
 manifest=$root/vendor/SPDX.txt
+mode=audit
+module=
 case "${1:-}" in
     '') ;;
     --manifest)
         [ "$#" -eq 2 ] || usage
         manifest=$2
         ;;
+    --module)
+        [ "$#" -eq 2 ] || usage
+        mode=module
+        module=$2
+        ;;
     *) usage ;;
 esac
+
+# On a non-Linux host there is no built module to inspect.
+if [ "$mode" = module ]; then
+    if [ "$(uname -s)" != Linux ]; then
+        printf '%s\n' 'module check skipped: not Linux'
+        exit 0
+    fi
+    if [ ! -f "$module" ]; then
+        printf '%s\n' 'The module path is not a regular file.' >&2
+        exit 1
+    fi
+    if ! ldd "$module" > "$work/ldd" 2>&1; then
+        printf '%s\n' 'The module dependencies could not be read.' >&2
+        exit 1
+    fi
+    awk '{ name=$1; if ($2 == "=>") name=$3; sub(/.*\//, "", name); print name }' "$work/ldd" |
+        LC_ALL=C sort -u > "$work/deps"
+    while IFS= read -r dep; do
+        [ -n "$dep" ] || continue
+        case "$dep" in
+            libc.so.6 | libm.so.6 | libgcc_s.so.1 | ld-linux-x86-64.so.2 | linux-vdso.so.1) ;;
+            *)
+                printf 'The module depends on %s, which is not an allowed system library.\n' "$dep" >&2
+                exit 1
+                ;;
+        esac
+    done < "$work/deps"
+    if ! nm -D --defined-only "$module" > "$work/nm" 2>&1; then
+        printf '%s\n' 'The module symbols could not be read.' >&2
+        exit 1
+    fi
+    awk '{ print $3 }' "$work/nm" | LC_ALL=C sort -u > "$work/symbols"
+    while IFS= read -r symbol; do
+        [ -n "$symbol" ] || continue
+        case "$symbol" in
+            retro_* | _init | _fini) ;;
+            *)
+                printf 'The module exports %s, which is outside the retro_ set.\n' "$symbol" >&2
+                exit 1
+                ;;
+        esac
+    done < "$work/symbols"
+    printf '%s\n' 'module license check passed'
+    exit 0
+fi
 
 # The tracked vendor set, without the manifest itself.
 git -C "$root" ls-files -- vendor | grep -vx 'vendor/SPDX.txt' | LC_ALL=C sort > "$work/tracked"
