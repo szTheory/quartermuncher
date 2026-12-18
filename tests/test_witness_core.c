@@ -4,9 +4,11 @@
  * meets it and reports a guest stop during its fourth call, "resize" also meets
  * it and sends one frame of the wrong size during its fourth call, and each
  * other name breaks exactly one part of the rule. "probe-waiting",
- * "probe-running", "probe-fault" and "probe-lying" instead emit one probe line
- * during their fourth call; the last one's waiting class contradicts its counts
- * so the witness must refuse it. */
+ * "probe-running", "probe-fault", "probe-short" and "probe-lying" instead emit
+ * one probe line during their fourth call; "probe-short" reports fewer
+ * completed frames than calls for its declared fault (which the witness must
+ * accept), and "probe-lying"'s waiting class contradicts its counts so the
+ * witness must refuse it. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -64,6 +66,7 @@ void retro_run(void)
         const char *stop = NULL;
         const char *fault = "fault=none";
         const char *counts = NULL;
+        const char *frame_field = "frames=4";
         if (strcmp(mode, "probe-waiting") == 0) {
             stop = "stop=waiting";
             counts = "pcs=2 new_pcs=0";
@@ -74,16 +77,23 @@ void retro_run(void)
             stop = "stop=fault";
             fault = "fault=opcode";
             counts = "pcs=4 new_pcs=1";
+        } else if (strcmp(mode, "probe-short") == 0) {
+            /* A fault stops the frame, so the core reports fewer completed
+             * frames than the calls made; the witness must accept that. */
+            stop = "stop=fault";
+            fault = "fault=opcode";
+            counts = "pcs=3 new_pcs=1";
+            frame_field = "frames=3";
         } else if (strcmp(mode, "probe-lying") == 0) {
             stop = "stop=waiting";
             counts = "pcs=8 new_pcs=3";
         }
         if (stop)
             logger(RETRO_LOG_INFO,
-                   "probe cpu=main %s frames=4 cycles=670720 pc=000100"
+                   "probe cpu=main %s %s cycles=670720 pc=000100"
                    " address=000000 opcode=4e71 %s last_latch=none last_irq=none"
                    " window=60 %s\n",
-                   stop, fault, counts);
+                   stop, frame_field, fault, counts);
     }
     size_t frames = (size_t)(due(calls) - due(calls - 1));
     unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;

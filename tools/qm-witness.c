@@ -578,7 +578,12 @@ static int probe(const char *core, const char *content, const char *frame_text)
     stop += strlen(" stop=");
     unsigned long pcs_value = strtoul(pcs + strlen(" pcs="), NULL, 10);
     unsigned long new_value = strtoul(new_pcs + strlen(" new_pcs="), NULL, 10);
-    if (strtoul(frames + strlen(" frames="), NULL, 10) != count)
+    /* The core counts completed frames, so a faulting call does not advance
+     * frames=: a fault record may report fewer than the calls made, never more.
+     * Every other class completes every call and must agree exactly. */
+    unsigned long reported = strtoul(frames + strlen(" frames="), NULL, 10);
+    bool fault_stop = strncmp(stop, "fault", 5) == 0;
+    if (fault_stop ? reported > count : reported != count)
         return refuse("probe record frames disagree with the run");
     if (strncmp(stop, "waiting", 7) == 0) {
         if (new_value != 0 || pcs_value > 64)

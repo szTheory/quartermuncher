@@ -443,6 +443,12 @@ case $1 in
     printf 'QMFFprobe-lying' > "$work/probe-lying.qmff"
     expect 2 'probe contradiction refused' "$work/probe-lying.qmff" --probe 4
     grep -q 'probe waiting class contradicts its counts' "$work/control.log"
+    # A fault stops its frame, so the core reports fewer completed frames than
+    # the calls made; that is the declared class, not a disagreement.
+    printf 'QMFFprobe-short' > "$work/probe-short.qmff"
+    expect 0 'probe fault with fewer completed frames accepted' \
+        "$work/probe-short.qmff" --probe 4
+    grep -q '^probe cpu=main stop=fault .*frames=3 ' "$work/control.log"
 
     # The stand-in shows one picture throughout, so only its guest stop in call
     # 4 can keep the later mark from matching.
