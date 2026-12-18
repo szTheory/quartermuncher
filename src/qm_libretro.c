@@ -106,7 +106,9 @@ static const char *fault_name(qm_fault_kind kind)
     case QM_FAULT_FRAME: return "frame";
     case QM_FAULT_OPCODE: return "opcode";
     case QM_FAULT_CPU_STATE: return "cpu-state";
-    case QM_FAULT_SOUND: return "sound";
+    /* The replacement sound bus counts decode holes and never faults, so no
+     * producer of QM_FAULT_SOUND exists; a future one must be re-wired here. */
+    case QM_FAULT_SOUND:
     case QM_FAULT_NONE: break;
     }
     return "none";
@@ -125,7 +127,9 @@ static void emit_probe(void)
     uint64_t sdigest = qm_sound_bus_digest(sound);
     bool faulted = run.state == QM_RUN_FAULT;
     const char *fault = faulted ? fault_name(run.fault.kind) : "none";
-    const char *cpu_name = faulted && run.fault.kind == QM_FAULT_SOUND ? "sound" : "main";
+    /* Only the main CPU can fault in this phase; the sound bus counts decode
+     * holes instead of producing QM_FAULT_SOUND. */
+    const char *cpu_name = "main";
     uint32_t pc = faulted ? run.fault.pc : cpu.pc;
 
     unsigned window = probe_frames < PROBE_WINDOW ? (unsigned)probe_frames
