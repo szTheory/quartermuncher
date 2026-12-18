@@ -211,15 +211,25 @@ int main(int argc, char **argv)
     step(&api, 0);
     assert(!nonzero_pcm && low == 0x00ff00u);
 
+    /* No audio callback arrives without a run: an unload, a reload and the
+     * next unload each leave the batch count where the last completed frame
+     * left it. The reload's first frame is silent and the batch count resumes
+     * at one callback per run with the 804/805 sample shape. */
+    unsigned before_unload = audio_calls;
     api.unload_game();
+    assert(audio_calls == before_unload);
     bytes = read_fixture(argv[2], &size);
     game.data = bytes;
     game.size = size;
     assert(api.load_game(&game));
     free(bytes);
+    unsigned before_reload = audio_calls;
     step(&api, 0);
     assert(!nonzero_pcm && low == 0x00ff00u);
+    assert(audio_calls == before_reload + 1);
+    unsigned before_reload_unload = audio_calls;
     api.unload_game();
+    assert(audio_calls == before_reload_unload);
 
     /* The first sound program byte is the first payload after the graphics.
      * The retired control planted 0xFF as the first sound opcode and expected a
@@ -245,10 +255,15 @@ int main(int argc, char **argv)
     assert(!nonzero_pcm);
     assert(errors == errors_before_loop);
     assert(strstr(error_log, "guest stopped") == NULL && strchr(error_log, '/') == NULL);
+    /* The JR -2 run is the only callback since the reload, so this count is
+     * recorded fresh here and must survive the final unload and deinit. */
+    unsigned before_final_unload = audio_calls;
     api.unload_game();
+    assert(audio_calls == before_final_unload);
     api.deinit();
+    assert(audio_calls == before_final_unload);
     assert(dlclose(module) == 0);
 
-    puts("Installed libretro probe observed coin, start, sprite motion, timed audio, reset, reload and retail refusal");
+    puts("Installed libretro probe observed coin, start, sprite motion, timed audio, reset, reload, retail refusal and no audio callback after unload");
     return EXIT_SUCCESS;
 }
