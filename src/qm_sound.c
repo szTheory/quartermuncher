@@ -135,7 +135,20 @@ static void oki_clock(qm_sound *sound, const uint8_t *samples)
         sound->oki_step = 48;
 }
 
-static void produce_sample(qm_sound *sound, const uint8_t *samples)
+void qm_sound_write_ym(qm_sound *sound, uint8_t value, bool is_data)
+{
+    if (is_data)
+        ym_data(sound, value);
+    else
+        sound->ym_register = value;
+}
+
+void qm_sound_write_oki(qm_sound *sound, const uint8_t *samples, uint8_t value)
+{
+    oki_data(sound, samples, value);
+}
+
+void qm_sound_tick(qm_sound *sound, const uint8_t *samples)
 {
     static const unsigned gain[] = {32, 22, 16, 11, 8, 6, 4, 3, 2, 0, 0, 0, 0, 0, 0, 0};
     sound->oki_clock += OKI_HZ;
@@ -152,13 +165,13 @@ static void z80_write(qm_sound *sound, const uint8_t *samples, unsigned addr)
 {
     switch (addr) {
     case 0xf000:
-        sound->ym_register = sound->a;
+        qm_sound_write_ym(sound, sound->a, false);
         break;
     case 0xf001:
-        ym_data(sound, sound->a);
+        qm_sound_write_ym(sound, sound->a, true);
         break;
     case 0xf002:
-        oki_data(sound, samples, sound->a);
+        qm_sound_write_oki(sound, samples, sound->a);
         break;
     default:
         sound->fault_address = (uint16_t)addr;
@@ -285,7 +298,7 @@ uint64_t qm_sound_advance(qm_sound *sound, const uint8_t *rom, const uint8_t *sa
         sound->pcm_clock += QM_AUDIO_RATE;
         if (sound->pcm_clock >= MAIN_HZ) {
             sound->pcm_clock -= MAIN_HZ;
-            produce_sample(sound, samples);
+            qm_sound_tick(sound, samples);
         }
     }
     return cycles;

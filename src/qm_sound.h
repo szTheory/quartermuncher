@@ -43,4 +43,10 @@ uint64_t qm_sound_advance(qm_sound *sound, const uint8_t *rom, const uint8_t *sa
                           uint64_t cycles);
 void qm_sound_command(qm_sound *sound, uint8_t command);
 
+/* Device entry points. The sound bus forwards guest writes here and ticks one
+ * sample per absolute-clock deadline. */
+void qm_sound_write_ym(qm_sound *sound, uint8_t value, bool is_data);
+void qm_sound_write_oki(qm_sound *sound, const uint8_t *samples, uint8_t value);
+void qm_sound_tick(qm_sound *sound, const uint8_t *samples);
+
 #endif
