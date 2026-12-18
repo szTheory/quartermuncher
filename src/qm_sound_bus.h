@@ -9,6 +9,7 @@ enum {
     QM_SOUND_RAM_BYTES = 0x800,
     QM_SOUND_MAIN_HZ = 10000000,
     QM_SOUND_Z80_HZ = 3579545,
+    QM_SOUND_AUDIO_RATE = 48000,
     QM_SOUND_IRQ_ACCEPT_TSTATES = 13
 };
 
@@ -24,6 +25,7 @@ typedef struct {
     uint64_t tstates;
     uint64_t deficit_max;
     uint32_t holes_read, holes_write;
+    uint32_t ym_writes, oki_writes, device_writes;
     uint32_t coverage_opcodes;
     uint64_t coverage_steps;
     uint8_t iff1, iff2, interrupt_mode, bank, pin7;

@@ -13,6 +13,9 @@ enum {
     FIXED_ROM_BYTES = 0x8000,
     RAM_BASE = 0xD000,
     RAM_END = 0xD7FF,
+    YM_REGISTER_PORT = 0xF000,
+    YM_DATA_PORT = 0xF001,
+    OKI_PORT = 0xF002,
     COMMAND_LATCH_PORT = 0xF008,
     FADE_LATCH_PORT = 0xF00A,
     COMMAND_LATCH_BASE = 0x800180,
@@ -26,15 +29,19 @@ enum {
 struct qm_sound_bus {
     struct z80 *cpu;
     const uint8_t *rom;     /* Borrowed fixed 32 KiB image. */
-    const uint8_t *samples; /* Borrowed sample ROM; the device tick is plan 02. */
-    qm_sound *devices;      /* Authored backend, or NULL for retail stubs. */
+    const uint8_t *samples; /* Borrowed sample ROM for the authored device. */
+    qm_sound *devices;      /* Borrowed authored backend, or NULL for retail stubs. */
     uint8_t ram[QM_SOUND_RAM_BYTES];
     uint8_t coverage[COVERAGE_BYTES];
     uint64_t main_cycle;
+    uint64_t samples_emitted;
     uint64_t deficit_max;
     uint64_t coverage_steps;
     uint32_t holes_read;
     uint32_t holes_write;
+    uint32_t ym_writes;
+    uint32_t oki_writes;
+    uint32_t device_writes;
     uint32_t coverage_opcodes;
     uint8_t command_latch;
     uint8_t fade_latch;
@@ -52,6 +59,10 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
         return bus->rom ? bus->rom[address] : (uint8_t)OPEN_BUS_VALUE;
     if (address >= RAM_BASE && address <= RAM_END)
         return bus->ram[address - RAM_BASE];
+    /* Device data reads are inert for both content kinds this phase. They are
+     * decoded ports, not open-bus holes. */
+    if (address == YM_REGISTER_PORT || address == YM_DATA_PORT || address == OKI_PORT)
+        return 0;
     if (address == COMMAND_LATCH_PORT)
         return bus->command_latch;
     if (address == FADE_LATCH_PORT)
@@ -65,6 +76,20 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
     qm_sound_bus *bus = context;
     if (address >= RAM_BASE && address <= RAM_END) {
         bus->ram[address - RAM_BASE] = value;
+        return;
+    }
+    if (address == YM_REGISTER_PORT || address == YM_DATA_PORT) {
+        ++bus->ym_writes;
+        ++bus->device_writes;
+        if (bus->devices)
+            qm_sound_write_ym(bus->devices, value, address == YM_DATA_PORT);
+        return;
+    }
+    if (address == OKI_PORT) {
+        ++bus->oki_writes;
+        ++bus->device_writes;
+        if (bus->devices)
+            qm_sound_write_oki(bus->devices, bus->samples, value);
         return;
     }
     ++bus->holes_write;
@@ -129,10 +154,14 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     memset(bus->ram, 0, sizeof(bus->ram));
     memset(bus->coverage, 0, sizeof(bus->coverage));
     bus->main_cycle = 0;
+    bus->samples_emitted = 0;
     bus->deficit_max = 0;
     bus->coverage_steps = 0;
     bus->holes_read = 0;
     bus->holes_write = 0;
+    bus->ym_writes = 0;
+    bus->oki_writes = 0;
+    bus->device_writes = 0;
     bus->coverage_opcodes = 0;
     bus->command_latch = 0;
     bus->fade_latch = 0;
@@ -175,33 +204,45 @@ static void mark_coverage(qm_sound_bus *bus)
 
 void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
 {
-    if (!bus || !bus->cpu)
+    if (!bus || !bus->cpu || main_cycle <= bus->main_cycle)
         return;
-    /* Absolute integer target. 167680 main cycles are 60021.81 Z80 T-states, so
-     * the target is derived from the absolute clock and never drifts. The next
-     * sample deadline joins this ordering seam in plan 02. */
-    uint64_t target = main_cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ;
-    while ((uint64_t)bus->cpu->cyc < target) {
-        /* A held level line is re-asserted every step because the core clears
-         * int_pending on acceptance. A low line clears the pending request. */
-        if (bus->irq_level)
-            z80_gen_int(bus->cpu, 0);
-        else
-            bus->cpu->int_pending = false;
-        bool accepting = bus->cpu->int_pending && bus->cpu->iff1;
-        if (!bus->cpu->halted)
-            mark_coverage(bus);
-        z80_step(bus->cpu);
-        uint64_t cyc = (uint64_t)bus->cpu->cyc;
-        uint64_t over = cyc > target ? cyc - target : 0;
-        if (accepting) {
-            /* Exclude the 13-T-state IM 1 acceptance cost so the tracked value
-             * measures instruction overshoot only. */
-            over = over > (uint64_t)QM_SOUND_IRQ_ACCEPT_TSTATES
-                 ? over - (uint64_t)QM_SOUND_IRQ_ACCEPT_TSTATES : 0;
+    /* Both deadlines are derived from the same absolute main-cycle clock in
+     * main-cycle order: the Z80 target in T-states and the sample index in
+     * 48 kHz samples. The target never accumulates per frame, so nothing drifts.
+     * Step the core before ticking a sample at the same cycle, matching the
+     * authored witness's original per-cycle order. */
+    for (uint64_t cycle = bus->main_cycle + 1; cycle <= main_cycle; ++cycle) {
+        uint64_t target = cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ;
+        while ((uint64_t)bus->cpu->cyc < target) {
+            /* A held level line is re-asserted every step because the core
+             * clears int_pending on acceptance. A low line clears the request. */
+            if (bus->irq_level)
+                z80_gen_int(bus->cpu, 0);
+            else
+                bus->cpu->int_pending = false;
+            bool accepting = bus->cpu->int_pending && bus->cpu->iff1;
+            if (!bus->cpu->halted)
+                mark_coverage(bus);
+            z80_step(bus->cpu);
+            uint64_t cyc = (uint64_t)bus->cpu->cyc;
+            uint64_t over = cyc > target ? cyc - target : 0;
+            if (accepting) {
+                /* Exclude the 13-T-state IM 1 acceptance cost so the tracked
+                 * value measures instruction overshoot only. */
+                over = over > (uint64_t)QM_SOUND_IRQ_ACCEPT_TSTATES
+                     ? over - (uint64_t)QM_SOUND_IRQ_ACCEPT_TSTATES : 0;
+            }
+            if (over > bus->deficit_max)
+                bus->deficit_max = over;
         }
-        if (over > bus->deficit_max)
-            bus->deficit_max = over;
+        if (bus->devices) {
+            uint64_t sample = cycle * (uint64_t)QM_SOUND_AUDIO_RATE /
+                              (uint64_t)QM_SOUND_MAIN_HZ;
+            while (bus->samples_emitted < sample) {
+                qm_sound_tick(bus->devices, bus->samples);
+                ++bus->samples_emitted;
+            }
+        }
     }
     bus->main_cycle = main_cycle;
 }
@@ -228,6 +269,9 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.deficit_max = bus->deficit_max;
     state.holes_read = bus->holes_read;
     state.holes_write = bus->holes_write;
+    state.ym_writes = bus->ym_writes;
+    state.oki_writes = bus->oki_writes;
+    state.device_writes = bus->device_writes;
     state.coverage_opcodes = bus->coverage_opcodes;
     state.coverage_steps = bus->coverage_steps;
     state.iff1 = cpu->iff1 ? 1u : 0u;

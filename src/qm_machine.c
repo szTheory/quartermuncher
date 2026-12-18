@@ -191,7 +191,8 @@ bool qm_machine_reset(qm_machine *machine)
         memset(&machine->video, 0, sizeof(machine->video));
     machine->video.authored_object = machine->cart->interactive;
     memset(&machine->sound, 0, sizeof(machine->sound));
-    qm_sound_bus_reset(machine->sound_bus, machine->cart->z80, machine->cart->samples, NULL);
+    qm_sound_bus_reset(machine->sound_bus, machine->cart->z80, machine->cart->samples,
+                       machine->cart->interactive ? &machine->sound : NULL);
 
     machine->cpu.bus.code_limit = machine->cart->program_size;
     bool loaded = qm_cpu_reset(&machine->cpu);
@@ -376,8 +377,11 @@ static void record_latch(qm_machine *machine, uint32_t address, unsigned size, u
 
 static bool device_write(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
 {
-    if (size == 2 && machine->cart->interactive && address == 0x800180) {
-        qm_sound_command(&machine->sound, (uint8_t)value);
+    if ((machine->cart->interactive || machine->cart->cps_startup) &&
+        latch_write(address, size)) {
+        /* One accepted latch rule for authored and retail content: route the
+         * main latch by byte lane and range, then record the probe snapshot. */
+        qm_sound_bus_latch_write(machine->sound_bus, address, size, value);
         record_latch(machine, address, size, value);
     } else if (machine->cart->cps_startup &&
                ((size == 1 && address >= 0x800030 && address <= 0x800037) ||
@@ -389,11 +393,6 @@ static bool device_write(qm_machine *machine, uint32_t address, unsigned size, u
             machine->locked_coins = ((control & 0x04u) != 0u ? 0u : (uint32_t)QM_P1_COIN) |
                                     ((control & 0x08u) != 0u ? 0u : (uint32_t)QM_P2_COIN);
         }
-    } else if (retail_board(machine) && latch_write(address, size)) {
-        /* Route the accepted main latch by byte lane and range, then record the
-         * probe snapshot as before. */
-        qm_sound_bus_latch_write(machine->sound_bus, address, size, value);
-        record_latch(machine, address, size, value);
     } else if (!has_video(machine) ||
                !(size == 1 ? qm_video_write_ram_byte(&machine->video, address, (uint8_t)value)
                            : qm_video_write(&machine->video, address, value))) {
@@ -525,22 +524,12 @@ static void update_raster(qm_machine *machine)
 
 static void advance_to(qm_machine *machine, uint64_t cycle)
 {
-    if (retail_board(machine)) {
-        /* Retail sound runs from the machine's absolute clock. */
+    /* Authored and retail content share one absolute-clock sound-bus advance.
+     * The bus owns the Z80 and its derived T-state target; the machine only
+     * advances the clock it already trusts. */
+    if (machine->cart->interactive || retail_board(machine))
         qm_sound_bus_advance(machine->sound_bus, cycle);
-        machine->cycles = cycle;
-    } else if (machine->cart->interactive) {
-        uint64_t delta = cycle - machine->cycles;
-        uint64_t advanced = qm_sound_advance(&machine->sound, machine->cart->z80,
-                                             machine->cart->samples, delta);
-        machine->cycles += advanced;
-        if (machine->sound.fault) {
-            stop(machine, QM_FAULT_SOUND, machine->sound.fault_address);
-            machine->fault.opcode = machine->sound.opcode;
-        }
-    } else {
-        machine->cycles = cycle;
-    }
+    machine->cycles = cycle;
 }
 
 qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
