@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* The CPS-1 sound bus: a vendored general Z80 core plus the fixed ROM, 2 KiB
- * RAM and latch decode. Retail advance is stepped from the machine's absolute
- * main-cycle clock, so the Z80 target is derived, never accumulated. */
+/* The CPS-1 sound bus: a vendored general Z80 core plus the complete retail
+ * decode: fixed ROM, the 16 KiB bank window, 2 KiB RAM, the YM/OKI/bank/pin
+ * ports and the two read-only latches. Retail advance is stepped from the
+ * machine's absolute main-cycle clock, so the Z80 target is derived, never
+ * accumulated. */
 #include "qm_sound_bus.h"
 
 #include "z80.h"
@@ -11,11 +13,17 @@
 
 enum {
     FIXED_ROM_BYTES = 0x8000,
+    BANK_BASE = 0x8000,
+    BANK_END = 0xBFFF,
+    BANK_ENTRY_BASE = 0x10000,
+    BANK_BYTES = 0x4000,
     RAM_BASE = 0xD000,
     RAM_END = 0xD7FF,
     YM_REGISTER_PORT = 0xF000,
     YM_DATA_PORT = 0xF001,
     OKI_PORT = 0xF002,
+    BANK_SELECT_PORT = 0xF004,
+    PIN7_PORT = 0xF006,
     COMMAND_LATCH_PORT = 0xF008,
     FADE_LATCH_PORT = 0xF00A,
     COMMAND_LATCH_BASE = 0x800180,
@@ -50,13 +58,25 @@ struct qm_sound_bus {
     bool irq_level;
 };
 
-/* Fixed decode for this tracer slice. Every unclaimed address is an observable
- * hole: reads return the open-bus value, writes are ignored, neither faults. */
+/* The complete retail decode. Every unclaimed address is an observable hole:
+ * reads return the open-bus value and writes are ignored, each counted, and
+ * neither faults. A read of the bank-select or pin-7 port is such a hole
+ * because the reference map decodes only writes there. */
 static uint8_t bus_read_byte(void *context, uint16_t address)
 {
     qm_sound_bus *bus = context;
     if (address < FIXED_ROM_BYTES)
         return bus->rom ? bus->rom[address] : (uint8_t)OPEN_BUS_VALUE;
+    if (address >= BANK_BASE && address <= BANK_END) {
+        /* bank is masked to one bit, so the window entry stays inside the
+         * 0x18000 image whatever the guest wrote. */
+        if (!bus->rom)
+            return (uint8_t)OPEN_BUS_VALUE;
+        uint32_t offset = (uint32_t)BANK_ENTRY_BASE +
+                          (uint32_t)(bus->bank & 1u) * (uint32_t)BANK_BYTES +
+                          (uint32_t)(address - BANK_BASE);
+        return bus->rom[offset];
+    }
     if (address >= RAM_BASE && address <= RAM_END)
         return bus->ram[address - RAM_BASE];
     /* Device data reads are inert for both content kinds this phase. They are
@@ -68,7 +88,7 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
     if (address == FADE_LATCH_PORT)
         return bus->fade_latch;
     ++bus->holes_read;
-    return (uint8_t)OPEN_BUS_VALUE;
+    return (uint8_t)OPEN_BUS_VALUE; /* mutate: open-bus */
 }
 
 static void bus_write_byte(void *context, uint16_t address, uint8_t value)
@@ -92,6 +112,16 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
             qm_sound_write_oki(bus->devices, bus->samples, value);
         return;
     }
+    if (address == BANK_SELECT_PORT) {
+        bus->bank = (uint8_t)(value & 1u); /* mutate: bank-select */
+        return;
+    }
+    if (address == PIN7_PORT) {
+        bus->pin7 = (uint8_t)(value & 1u);
+        return;
+    }
+    /* Writes to ROM, the latches and every other undeclared address are
+     * ignored and counted; they never fault the guest. */
     ++bus->holes_write;
 }
 
