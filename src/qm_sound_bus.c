@@ -91,7 +91,9 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
     if (address == FADE_LATCH_PORT)
         return bus->fade_latch;
     ++bus->holes_read;
-    return (uint8_t)OPEN_BUS_VALUE; /* mutate: open-bus */
+    uint8_t open = 0;
+    open = (uint8_t)OPEN_BUS_VALUE; /* mutate: open-bus */
+    return open;
 }
 
 /* The same decode without any observable side effect: the coverage peek must
@@ -234,10 +236,11 @@ void qm_sound_bus_latch_write(qm_sound_bus *bus, uint32_t address, unsigned size
                               uint16_t value)
 {
     (void)size; /* The accepted lane always carries its byte in the low half. */
-    if (address >= COMMAND_LATCH_BASE && address <= COMMAND_LATCH_END)
+    if (address >= COMMAND_LATCH_BASE && address <= COMMAND_LATCH_END) {
         bus->command_latch = (uint8_t)(value & 0xFFu); /* mutate: latch-decode */
-    else if (address >= FADE_LATCH_BASE && address <= FADE_LATCH_END)
+    } else if (address >= FADE_LATCH_BASE && address <= FADE_LATCH_END) {
         bus->fade_latch = (uint8_t)(value & 0xFFu);
+    }
 }
 
 uint8_t qm_sound_bus_read_ram(const qm_sound_bus *bus, uint16_t address)

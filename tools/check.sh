@@ -63,7 +63,9 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     latch-range:qm_machine:cpu \
     adapter-coin:qm_libretro:retail frame-video:qm_libretro:retail \
     retail-audio:qm_libretro:retail shift-overflow:qm_cpu:cpu \
-    decimal-carry:qm_cpu:cpu descriptor:qm_libretro:retail; do
+    decimal-carry:qm_cpu:cpu descriptor:qm_libretro:retail \
+    latch-decode:qm_sound_bus:bus bank-select:qm_sound_bus:bus \
+    open-bus:qm_sound_bus:bus; do
     mutant=${case%%:*}
     test_name=${case##*:}
     unit=${case#*:}
@@ -77,6 +79,8 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     # test-cpu links as source; the retail test links its prebuilt objects.
     if [ "$test_name" = cpu ]; then
         set_test=$source_root/tests/test_cpu.c
+    elif [ "$test_name" = bus ]; then
+        set_test=$source_root/tests/test_sound_bus.c
     else
         set_test=retail-test.o
     fi
@@ -84,15 +88,20 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     ffight=qm_ffight.o
     cpu=qm_cpu.o
     machine=qm_machine.o
+    bus=qm_sound_bus.o
     case $unit in
         qm_cpu) cpu=mutant.o ;;
         qm_machine) machine=mutant.o ;;
         qm_libretro) adapter=mutant.o ;;
+        qm_sound_bus) bus=mutant.o ;;
     esac
     test "$test_name" = retail || { adapter=; ffight=; }
-    { "$compiler" "$@" -Wno-error ${define:+"$define"} -I"$source_root/src" -I"$source_root/vendor/libretro" -c mutant.c -o mutant.o &&
-        "$compiler" "$@" -Wno-error -I"$source_root/src" ${adapter:+"$adapter"} ${ffight:+"$ffight"} \
-            "$cpu" "$machine" qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$set_test" -o test-mutant; } > mutant.log 2>&1 ||
+    { "$compiler" "$@" -Wno-error ${define:+"$define"} -I"$source_root/src" \
+            -I"$source_root/tests" -I"$source_root/vendor/z80" \
+            -I"$source_root/vendor/libretro" -c mutant.c -o mutant.o &&
+        "$compiler" "$@" -Wno-error -I"$source_root/src" -I"$source_root/tests" \
+            -I"$source_root/vendor/z80" ${adapter:+"$adapter"} ${ffight:+"$ffight"} \
+            "$cpu" "$machine" qm_media.o qm_video.o qm_sound.o "$bus" z80.o "$set_test" -o test-mutant; } > mutant.log 2>&1 ||
         { cat mutant.log; printf 'mutant %s did not compile\n' "$mutant" >&2; exit 1; }
     if (./test-mutant) > mutant.log 2>&1; then
         printf 'mutant %s survived\n' "$mutant" >&2
@@ -182,6 +191,8 @@ fi
 "$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
 ./test-phase1
 ./test-consumer
+# The version-2 refusal must stay in the loader test, not vanish silently.
+grep -q 'QM_LOAD_VERSION' "$source_root/tests/test_phase2.c"
 "$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$source_root/tests/test_phase2.c" -o test-interactive
 ./test-interactive
 "$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
@@ -190,6 +201,14 @@ status=0
 test "$status" -eq 2
 grep -q '^usage:' checkpoint-diagnostic
 printf '%s\n' 'checkpoint usage refused'
+# The authored digest must be identical across two fresh processes.
+"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" \
+    qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o \
+    "$source_root/tools/qm-sound-digest.c" -o qm-sound-digest
+./qm-sound-digest > digest-a
+./qm-sound-digest > digest-b
+cmp digest-a digest-b
+printf '%s\n' 'sound digest stable'
 # An inherited prebuilt core must not stand in for the checkout.
 QM_WITNESS_CORE="$work/inherited-core.so" "$source_root/tools/retail-witness.sh" --authored
 
@@ -219,9 +238,11 @@ test ! -e recipe-out
 printf '%s\n' 'reference recipe refusals passed'
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
-    "$compiler" "$@" -I"$source_root/src" -I"$source_root/vendor/libretro" --analyze -Xanalyzer -analyzer-werror \
+    "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" -I"$source_root/vendor/libretro" --analyze -Xanalyzer -analyzer-werror \
         "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/src/qm_sound_bus.c" \
         "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c" \
+        "$source_root/tools/qm-sound-digest.c" \
         "$source_root/tests/test_cpu.c" "$source_root/src/qm_libretro.c" "$source_root/tools/qm-witness.c" \
         "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c" \
         "$source_root/tests/test_witness_core.c" "$source_root/tests/test_speed.c"
