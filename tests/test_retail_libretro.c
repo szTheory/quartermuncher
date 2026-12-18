@@ -23,6 +23,7 @@ static unsigned input_word; /* Low half of the address the program reads. */
 static int lockout_write;   /* Word stored at 0x800030 first, if any. */
 static bool stopping;       /* The program ends in an illegal instruction. */
 static int program_shape;   /* SHAPE_READ unless a probe-class test overrides it. */
+static bool sound_bearing;  /* Plant the minimal OKI start program for one load. */
 
 static size_t put_words(uint8_t *program, size_t at, const uint16_t *words, size_t count)
 {
@@ -75,6 +76,19 @@ qm_ffight_result qm_test_load_retail(qm_machine *machine, const void *data, size
     cart->program_size = 0x100;
     cart->cps_startup = true;
     cart->cps_b_04 = true;
+    if (sound_bearing) {
+        /* Select sample 0, start voice 0 at volume 0, then halt; entry 0 has a
+         * 24-bit big-endian start of 16 and stop of 79 over non-zero data. */
+        size_t z80_pc = 0;
+        p2_z80_write(cart->z80, &z80_pc, 0xf002, 0x80);
+        p2_z80_write(cart->z80, &z80_pc, 0xf002, 0x10);
+        cart->z80[z80_pc++] = 0x76;
+        cart->samples[2] = 16;
+        cart->samples[5] = 79;
+        for (size_t i = 16; i < 80; ++i)
+            cart->samples[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+        sound_bearing = false;
+    }
     qm_machine_install_cart(machine, cart);
     return QM_FFIGHT_OK;
 }
@@ -95,6 +109,7 @@ static unsigned batches;
 static uint64_t frames_run; /* Since the last load or reset. */
 static uint64_t samples_run;
 static bool nonzero_pcm;
+static unsigned nonzero_frames; /* Non-silent frames in the sound-bearing run. */
 static size_t batch_size;
 static const struct retro_input_descriptor *descriptors; /* Borrowed from the core. */
 static unsigned polled_ids[2]; /* One bit per id polled on each port. */
@@ -174,6 +189,15 @@ static void load(unsigned word, int lockout, bool stop)
     frames_run = samples_run = 0;
 }
 
+/* Load the retail cartridge with the minimal OKI start program planted; the
+ * loader clears the flag as it builds the cartridge. */
+static void load_sound(void)
+{
+    sound_bearing = true;
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
+    sound_bearing = false;
+}
+
 /* Load a program of the requested shape; the adapter reads the shape once,
  * while building the cartridge, so it is restored immediately. */
 static void load_shape(int shape)
@@ -201,6 +225,27 @@ static void step(unsigned port, unsigned mask)
     retro_run();
     assert(videos == total && polls == polled && batches == batch);
     assert(!nonzero_pcm && (batch_size == 804 || batch_size == 805));
+    samples_run += batch_size;
+    ++frames_run;
+    assert(samples_run == frames_run * 167680 * 48000 / 10000000);
+}
+
+/* One frame of the sound-bearing cartridge: the same batch and cumulative
+ * assertions as step, but it records whether the frame was non-silent instead
+ * of requiring silence. */
+static void step_sound(unsigned port, unsigned mask)
+{
+    unsigned total = videos + 1;
+    unsigned polled = polls + 1;
+    pad[0] = pad[1] = 0;
+    pad[port] = mask;
+    unsigned batch = batches + 1;
+    nonzero_pcm = false;
+    retro_run();
+    assert(videos == total && polls == polled && batches == batch);
+    assert(batch_size == 804 || batch_size == 805);
+    if (nonzero_pcm)
+        ++nonzero_frames;
     samples_run += batch_size;
     ++frames_run;
     assert(samples_run == frames_run * 167680 * 48000 / 10000000);
@@ -312,6 +357,21 @@ static void check_silence_after_diagnostic(void)
     load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
     step(0, 0);
     step(0, 0);
+}
+
+/* The sound-bearing retail cartridge is non-silent at least once through the
+ * adapter, and the zero-content cartridge loaded afterwards is silent again. */
+static void check_sound(void)
+{
+    nonzero_frames = 0;
+    load_sound();
+    for (unsigned i = 0; i < 20; ++i)
+        step_sound(0, 0);
+    assert(nonzero_frames >= 1);
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
+    step(0, 0);
+    step(0, 0);
+    printf("retail adapter sound: nonzero_frames=%u\n", nonzero_frames);
 }
 
 /* The adapter admits authored content at version 3 and refuses version 2 with
@@ -460,6 +520,7 @@ int main(void)
 
     check_silence();
     check_silence_after_diagnostic();
+    check_sound();
     check_version_refusal();
 
     /* The silence continues, without a gap in the total, after a guest stop and
