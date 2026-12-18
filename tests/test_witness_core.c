@@ -3,7 +3,10 @@
  * the name of one behaviour: "silent" meets the retail audio rule, "stop" also
  * meets it and reports a guest stop during its fourth call, "resize" also meets
  * it and sends one frame of the wrong size during its fourth call, and each
- * other name breaks exactly one part of the rule. */
+ * other name breaks exactly one part of the rule. "probe-waiting",
+ * "probe-running", "probe-fault" and "probe-lying" instead emit one probe line
+ * during their fourth call; the last one's waiting class contradicts its counts
+ * so the witness must refuse it. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -56,6 +59,32 @@ void retro_run(void)
     ++calls;
     if (calls == 4 && logger && strcmp(mode, "stop") == 0)
         logger(RETRO_LOG_ERROR, "stand-in guest stopped\n");
+    if (calls == 4 && logger) {
+        /* One declared probe record per mode, with every required field. */
+        const char *stop = NULL;
+        const char *fault = "fault=none";
+        const char *counts = NULL;
+        if (strcmp(mode, "probe-waiting") == 0) {
+            stop = "stop=waiting";
+            counts = "pcs=2 new_pcs=0";
+        } else if (strcmp(mode, "probe-running") == 0) {
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+        } else if (strcmp(mode, "probe-fault") == 0) {
+            stop = "stop=fault";
+            fault = "fault=opcode";
+            counts = "pcs=4 new_pcs=1";
+        } else if (strcmp(mode, "probe-lying") == 0) {
+            stop = "stop=waiting";
+            counts = "pcs=8 new_pcs=3";
+        }
+        if (stop)
+            logger(RETRO_LOG_INFO,
+                   "probe cpu=main %s frames=4 cycles=670720 pc=000100"
+                   " address=000000 opcode=4e71 %s last_latch=none last_irq=none"
+                   " window=60 %s\n",
+                   stop, fault, counts);
+    }
     size_t frames = (size_t)(due(calls) - due(calls - 1));
     unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;
     video(pixels, width, HEIGHT, WIDTH * sizeof(uint32_t));

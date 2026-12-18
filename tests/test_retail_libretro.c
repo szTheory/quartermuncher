@@ -72,6 +72,9 @@ static unsigned errors;
 static uint32_t pixel;
 static bool blank;
 static char error_log[256];
+static char probe_log[256];
+static unsigned probe_lines;
+static bool have_probe;
 static unsigned batches;
 static uint64_t frames_run; /* Since the last load or reset. */
 static uint64_t samples_run;
@@ -91,13 +94,23 @@ static size_t on_audio(const int16_t *samples, size_t frames)
 
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
-    if (level != RETRO_LOG_ERROR)
-        return;
-    ++errors;
+    char line[256] = {0};
     va_list args;
     va_start(args, format);
-    vsnprintf(error_log, sizeof(error_log), format, args);
+    if (level == RETRO_LOG_ERROR)
+        vsnprintf(error_log, sizeof(error_log), format, args);
+    else
+        vsnprintf(line, sizeof(line), format, args);
     va_end(args);
+    if (level == RETRO_LOG_ERROR) {
+        ++errors;
+        return;
+    }
+    if (strncmp(line, "probe ", 6) == 0) {
+        ++probe_lines;
+        have_probe = true;
+        snprintf(probe_log, sizeof(probe_log), "%s", line);
+    }
 }
 
 static bool frontend(unsigned command, void *data)
@@ -275,6 +288,33 @@ static void check_silence_after_diagnostic(void)
     step(0, 0);
 }
 
+/* With QM_PROBE the adapter emits one path-free fault-classified record at
+ * unload; without it, none appears. */
+static void check_probe(void)
+{
+    assert(setenv("QM_PROBE", "1", 1) == 0);
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, true);
+    probe_lines = 0;
+    have_probe = false;
+    probe_log[0] = '\0';
+    step(0, 0);
+    assert(blank);
+    retro_unload_game();
+    assert(probe_lines == 1 && have_probe);
+    assert(strncmp(probe_log, "probe cpu=main stop=fault", 25) == 0);
+    assert(strstr(probe_log, " fault=opcode") != NULL);
+    assert(strchr(probe_log, '/') == NULL);
+
+    assert(unsetenv("QM_PROBE") == 0);
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
+    probe_lines = 0;
+    have_probe = false;
+    probe_log[0] = '\0';
+    step(0, 0);
+    retro_unload_game();
+    assert(probe_lines == 0 && !have_probe);
+}
+
 int main(void)
 {
     retro_set_environment(frontend);
@@ -325,6 +365,8 @@ int main(void)
     for (unsigned i = 0; i < 8; ++i)
         step(0, 0);
     assert(blank && errors == 2);
+
+    check_probe();
 
     retro_deinit();
     puts("authored retail controls, coin lockout, video, silence and guest stop passed");

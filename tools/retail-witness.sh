@@ -433,6 +433,17 @@ case $1 in
         --match "$work/silent.bgra" 1 1 6 0
     grep -q '^witness audio not silent and complete ' "$work/control.log"
 
+    # The probe line and its three stop classes, then a record whose waiting
+    # class contradicts its counts, which the witness must refuse.
+    for mode in waiting running fault; do
+        printf 'QMFFprobe-%s' "$mode" > "$work/probe-$mode.qmff"
+        expect 0 "probe $mode accepted" "$work/probe-$mode.qmff" --probe 4
+        grep -q "^probe cpu=main stop=$mode " "$work/control.log"
+    done
+    printf 'QMFFprobe-lying' > "$work/probe-lying.qmff"
+    expect 2 'probe contradiction refused' "$work/probe-lying.qmff" --probe 4
+    grep -q 'probe waiting class contradicts its counts' "$work/control.log"
+
     # The stand-in shows one picture throughout, so only its guest stop in call
     # 4 can keep the later mark from matching.
     mkdir "$work/sweep-stop"
