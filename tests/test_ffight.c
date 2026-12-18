@@ -502,6 +502,16 @@ static void test_retail_frame(void)
     assert(qm_machine_reset(machine));
     assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count == 804);
 
+    /* A mid-frame advance inside the next frame must not shift the slice: the
+     * frame still ends on its boundary and the cumulative total is the absolute
+     * clock difference (804 + 805), never a per-call count. */
+    samples = (uint64_t)frame.pcm_count;
+    qm_run_result mid = qm_machine_run_until(machine, FRAME + FRAME / 2);
+    assert(mid.state == QM_RUN_RUNNING || mid.state == QM_RUN_WAITING);
+    assert(mid.cycles == FRAME + FRAME / 2);
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    expect_silence(&frame, 2, &samples);
+
     /* The word operand is sign-extended, out of this program. */
     put_word(cart->program, 0x3a, 0x8000);
     assert(qm_machine_reset(machine));

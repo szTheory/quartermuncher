@@ -364,18 +364,27 @@ static void timer_sync_case(void)
     assert(qm_ym2151_irq(&ym));
 }
 
-/* The declared ratio: one output sample advances one or two natives, and the
- * accumulator advances exactly 614400/715909 per output over a long run. */
+/* The declared ratio: one output sample adds exactly 715909/614400 native
+ * samples to the accumulator, advances one or two natives, and the accumulator
+ * advances exactly that ratio over a long run. */
 static void resampler_ratio_case(void)
 {
+    assert(QM_RESAMPLE_STEP == 715909);
+    assert(QM_RESAMPLE_DEN == 614400);
     qm_resampler resampler;
     qm_resampler_reset(&resampler);
     qm_resampler_step first = qm_resampler_advance(&resampler);
     assert(first.native_advance == 1u);
     assert(first.fraction == (uint32_t)(QM_RESAMPLE_STEP - QM_RESAMPLE_DEN));
+    /* The raw phase step is the declared numerator, in 1/614400 native units. */
+    assert(resampler.phase == (uint64_t)(QM_RESAMPLE_STEP - QM_RESAMPLE_DEN));
     uint64_t total = first.native_advance;
     for (unsigned i = 0; i < 1000; ++i) {
+        uint64_t before = resampler.phase;
         qm_resampler_step step = qm_resampler_advance(&resampler);
+        uint64_t advanced = before + (uint64_t)QM_RESAMPLE_STEP;
+        assert(step.native_advance == (uint32_t)(advanced / QM_RESAMPLE_DEN));
+        assert(step.fraction == (uint32_t)(advanced % QM_RESAMPLE_DEN));
         assert(step.native_advance == 1u || step.native_advance == 2u);
         total += step.native_advance;
     }
@@ -395,6 +404,103 @@ static void resampler_interpolation_case(void)
     assert(mid != resampler.prev && mid != resampler.current);
 }
 
+/* The 48 kHz count is the absolute-clock difference at the frame boundary, not
+ * a per-call accumulator: every frame slice is 804 or 805 and the total after
+ * N frames is floor(N * 167680 * 48000 / 10000000), however many generator
+ * calls produced the native samples inside each frame. */
+static void frame_count_case(void)
+{
+    enum { FRAME_CYCLES = 167680, FRAMES = 3600, MAIN_HZ = 10000000 };
+    uint64_t previous = 0;
+    for (unsigned frame = 1; frame <= FRAMES; ++frame) {
+        uint64_t boundary = (uint64_t)frame * FRAME_CYCLES;
+        uint64_t count = boundary * QM_AUDIO_RATE / MAIN_HZ;
+        uint64_t slice = count - previous;
+        assert(slice == 804u || slice == 805u);
+        previous = count;
+    }
+    assert(previous == (uint64_t)FRAMES * FRAME_CYCLES * QM_AUDIO_RATE / MAIN_HZ);
+    assert((uint64_t)FRAME_CYCLES * QM_AUDIO_RATE / MAIN_HZ == 804u);
+}
+
+/* A local explicit-field fold over the same device and resampler state the bus
+ * digests (never the struct, a pointer or padding). */
+static uint64_t fold_word(uint64_t hash, uint64_t word)
+{
+    return (hash ^ word) * UINT64_C(0x100000001b3);
+}
+
+static uint64_t fold_bytes(uint64_t hash, const uint8_t *bytes, size_t size)
+{
+    for (size_t offset = 0; offset + 8 <= size; offset += 8) {
+        uint64_t word = 0;
+        for (unsigned i = 0; i < 8; ++i)
+            word |= (uint64_t)bytes[offset + i] << (8 * i);
+        hash = fold_word(hash, word);
+    }
+    return hash;
+}
+
+static uint64_t device_digest(const qm_ym2151 *ym, const qm_resampler *resampler)
+{
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    hash = fold_bytes(hash, ym->regs, sizeof(ym->regs));
+    hash = fold_word(hash, (uint64_t)ym->address);
+    hash = fold_word(hash, (uint64_t)ym->keyed);
+    hash = fold_word(hash, ym->native_index);
+    hash = fold_word(hash, ym->busy_until_cycle);
+    hash = fold_word(hash, (uint64_t)ym->timer_a_value);
+    hash = fold_word(hash, (uint64_t)ym->timer_b_value);
+    hash = fold_word(hash, (uint64_t)ym->timer_a_period);
+    hash = fold_word(hash, (uint64_t)ym->timer_b_period);
+    hash = fold_word(hash, (uint64_t)ym->timer_a_remaining);
+    hash = fold_word(hash, (uint64_t)ym->timer_b_remaining);
+    hash = fold_word(hash, (uint64_t)ym->timer_a_expiries);
+    hash = fold_word(hash, (uint64_t)ym->timer_b_expiries);
+    hash = fold_word(hash, (uint64_t)ym->timer_mode);
+    hash = fold_word(hash, (uint64_t)ym->timer_enable);
+    hash = fold_word(hash, ym->timer_a_running ? 1u : 0u);
+    hash = fold_word(hash, ym->timer_b_running ? 1u : 0u);
+    hash = fold_word(hash, ym->timer_a_flag ? 1u : 0u);
+    hash = fold_word(hash, ym->timer_b_flag ? 1u : 0u);
+    hash = fold_word(hash, resampler->phase);
+    hash = fold_word(hash, (uint64_t)(uint32_t)resampler->prev);
+    hash = fold_word(hash, (uint64_t)(uint32_t)resampler->current);
+    return hash;
+}
+
+/* Two freshly reset devices agree; changing one folded field changes the
+ * digest and folding the same state again is stable. */
+static void digest_sensitivity_case(void)
+{
+    qm_ym2151 first;
+    qm_ym2151 second;
+    qm_resampler first_resampler;
+    qm_resampler second_resampler;
+    qm_ym2151_reset(&first);
+    qm_ym2151_reset(&second);
+    qm_resampler_reset(&first_resampler);
+    qm_resampler_reset(&second_resampler);
+
+    uint64_t base = device_digest(&first, &first_resampler);
+    assert(base != 0);
+    assert(base == device_digest(&second, &second_resampler));
+    assert(base == device_digest(&first, &first_resampler));
+
+    /* Programming timer A changes the folded register bytes, value and period. */
+    write_reg(&second, 0x10u, 0x90u);
+    write_reg(&second, 0x11u, 0x00u);
+    uint64_t timer_changed = device_digest(&second, &second_resampler);
+    assert(timer_changed != base);
+    assert(timer_changed == device_digest(&second, &second_resampler));
+
+    /* One resampler output step changes the folded accumulator phase. */
+    (void)qm_resampler_advance(&first_resampler);
+    uint64_t phase_changed = device_digest(&first, &first_resampler);
+    assert(phase_changed != base);
+    assert(phase_changed == device_digest(&first, &first_resampler));
+}
+
 int main(void)
 {
     reset_case();
@@ -410,5 +516,7 @@ int main(void)
     timer_sync_case();
     resampler_ratio_case();
     resampler_interpolation_case();
+    frame_count_case();
+    digest_sensitivity_case();
     return 0;
 }

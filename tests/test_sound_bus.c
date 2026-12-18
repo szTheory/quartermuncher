@@ -235,7 +235,9 @@ static void authored_witness_case(void)
 }
 
 /* A mid-frame run_until must not shift the slice origin: run_frame still ends
- * on the next frame boundary and returns exactly 804 or 805 samples. */
+ * on the next frame boundary and returns exactly the absolute-clock difference.
+ * The cumulative total stays floor(frames * 167680 * 48000 / 10000000), so the
+ * count is independent of how many generator calls split the frame. */
 static void pcm_slice_case(void)
 {
     static const uint8_t halt[] = {0x76};
@@ -249,13 +251,26 @@ static void pcm_slice_case(void)
     memcpy(cart->z80, halt, sizeof(halt));
     qm_machine_install_cart(machine, cart);
     assert(qm_machine_reset(machine));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
 
     (void)qm_machine_run_until(machine, FRAME_CYCLES + FRAME_CYCLES / 2);
     qm_frame frame = {0};
-    assert(qm_machine_run_frame(machine, 0, &frame));
-    assert(frame.cycles == 2 * FRAME_CYCLES);
-    assert(frame.pcm_count == SILENT_SAMPLES_LOW || frame.pcm_count == SILENT_SAMPLES_HIGH);
-    assert(frame.pcm_count <= 806);
+    for (unsigned index = 2; index <= 4; ++index) {
+        if (index == 3)
+            (void)qm_machine_run_until(machine, (uint64_t)index * FRAME_CYCLES -
+                                                 FRAME_CYCLES / 4);
+        uint64_t boundary = (uint64_t)index * FRAME_CYCLES;
+        uint64_t count = boundary * QM_SOUND_AUDIO_RATE / QM_SOUND_MAIN_HZ;
+        uint64_t previous = (uint64_t)(index - 1) * FRAME_CYCLES *
+                            QM_SOUND_AUDIO_RATE / QM_SOUND_MAIN_HZ;
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        assert(frame.cycles == boundary);
+        assert(frame.pcm_count == count - previous);
+        assert(frame.pcm_count == SILENT_SAMPLES_LOW || frame.pcm_count == SILENT_SAMPLES_HIGH);
+        assert(frame.pcm_count <= 806);
+        assert(qm_sound_bus_pcm_emitted(sound) == count);
+    }
     qm_machine_destroy(machine);
 }
 
