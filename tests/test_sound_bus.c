@@ -8,6 +8,7 @@
 #include "phase2_fixture.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -201,6 +202,83 @@ static bool has_signal(const qm_frame *frame)
     return false;
 }
 
+/* The one final saturation the bus applies to the linear sum. */
+static int16_t clamp_sample(int32_t value)
+{
+    if (value > INT16_MAX)
+        return INT16_MAX;
+    if (value < INT16_MIN)
+        return INT16_MIN;
+    return (int16_t)value;
+}
+
+/* The declared gains are applied exactly once. The same YM-only program drives
+ * the authored backend (no gain, no OKI device) and the four-voice backend with
+ * an idle OKI source. At every unsaturated sample the authored PCM is the raw
+ * interpolated YM value, and the four-voice PCM must be that value through the
+ * declared QM_SOUND_YM_GAIN_Q15 once: no second application and no OKI term. */
+static void four_voice_gain_case(void)
+{
+    uint8_t *rom = calloc(QM_FFIGHT_Z80_BYTES, 1);
+    assert(rom);
+    size_t pc = 0;
+    static const uint8_t ym_writes[] = {
+        0x20, 0xc7, 0x28, 0x4a,
+        0x60, 32, 0x68, 32, 0x70, 32, 0x78, 32,
+        0x80, 0x1f, 0x88, 0x1f, 0x90, 0x1f, 0x98, 0x1f,
+        0xa0, 0x00, 0xa8, 0x00, 0xb0, 0x00, 0xb8, 0x00,
+        0xc0, 0x00, 0xc8, 0x00, 0xd0, 0x00, 0xd8, 0x00,
+        0xe0, 0x0f, 0xe8, 0x0f, 0xf0, 0x0f, 0xf8, 0x0f,
+        0x08, 0x78
+    };
+    for (size_t i = 0; i + 1 < sizeof(ym_writes); i += 2) {
+        pc = z80_ld_a_imm(rom, pc, ym_writes[i]);
+        pc = z80_ld_mem_a(rom, pc, 0xF000);
+        pc = z80_ld_a_imm(rom, pc, ym_writes[i + 1]);
+        pc = z80_ld_mem_a(rom, pc, 0xF001);
+    }
+    size_t loop = pc;
+    pc = z80_nop(rom, pc);
+    size_t branch = z80_jr(rom, pc, 0x18);
+    z80_patch_jr(rom, branch, loop);
+    assert(pc < QM_FFIGHT_Z80_BYTES);
+
+    qm_sound_bus *authored = qm_sound_bus_init();
+    qm_sound_bus *four = qm_sound_bus_init();
+    assert(authored && four);
+    qm_sound_bus_reset(authored, rom, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_AUTHORED);
+    qm_sound_bus_reset(four, rom, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    for (uint64_t cycle = 1; cycle <= FRAME_CYCLES; ++cycle) {
+        qm_sound_bus_advance(authored, cycle);
+        qm_sound_bus_advance(four, cycle);
+    }
+    uint64_t count = qm_sound_bus_pcm_emitted(four);
+    assert(count == qm_sound_bus_pcm_emitted(authored));
+    assert(count == SILENT_SAMPLES_LOW || count == SILENT_SAMPLES_HIGH);
+    uint32_t saturated = 0;
+    uint32_t compared = 0;
+    bool nonzero = false;
+    for (uint64_t i = 0; i < count; ++i) {
+        int16_t raw = qm_sound_bus_pcm_at(authored, i);
+        int16_t mixed = qm_sound_bus_pcm_at(four, i);
+        if (mixed != 0)
+            nonzero = true;
+        if (raw == INT16_MAX || raw == INT16_MIN) {
+            ++saturated;
+            continue;
+        }
+        assert(mixed == clamp_sample((int32_t)raw * QM_SOUND_YM_GAIN_Q15 / 32768));
+        ++compared;
+    }
+    assert(nonzero);
+    assert(compared > 0);
+    assert(saturated < (uint32_t)count);
+    printf("four-voice gain: compared=%u saturated=%u\n", compared, saturated);
+    qm_sound_bus_dispose(authored);
+    qm_sound_bus_dispose(four);
+    free(rom);
+}
+
 /* Retail content advances from the absolute machine clock: after three frames
  * the derived T-state target is 180065, above the three per-frame floors
  * (180063). Retail device writes are inert and the frame stays silent. */
@@ -258,6 +336,106 @@ static void authored_witness_case(void)
     assert(frame.pcm_count == SILENT_SAMPLES_LOW || frame.pcm_count == SILENT_SAMPLES_HIGH);
     assert(has_signal(&frame));
     qm_machine_destroy(machine);
+}
+
+/* The authored four-voice positive control: the new fixture control selects the
+ * qm_oki backend, starts masks 1/2/4/8 from entries inside the 128-byte member,
+ * reports the invalid start by sample number and re-triggers on a 9.348 ms
+ * cadence. Over 300 bounded frames every frame in the keyed span is non-silent,
+ * differs from the PHASE2_NO_OKI control (so the OKI term is non-zero), and
+ * advances the OKI write and non-zero counters. Frames before the first OKI
+ * command are byte-identical to the control. */
+static void authored_four_voice_case(void)
+{
+    enum {
+        FOUR_VOICE_FRAMES = 300,
+        FOUR_VOICE_BUTTONS = 5
+    };
+    static const uint32_t buttons[FOUR_VOICE_BUTTONS] = {
+        QM_P1_START, QM_P1_COIN, QM_P1_COIN, QM_P1_START, QM_P1_RIGHT
+    };
+    qm_machine *mixed = qm_machine_create();
+    qm_machine *control = qm_machine_create();
+    uint8_t *mixed_fixture = phase2_fixture_make(PHASE2_FOUR_VOICES);
+    uint8_t *control_fixture =
+        phase2_fixture_make(PHASE2_FOUR_VOICES | PHASE2_NO_OKI);
+    assert(mixed && control && mixed_fixture && control_fixture);
+    assert(qm_machine_load(mixed, mixed_fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    assert(qm_machine_load(control, control_fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(mixed_fixture, 0, PHASE2_BYTES);
+    free(mixed_fixture);
+    memset(control_fixture, 0, PHASE2_BYTES);
+    free(control_fixture);
+    /* Both four-voice runs select qm_oki before reset. */
+    qm_machine_set_oki_backend(mixed, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    qm_machine_set_oki_backend(control, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    assert(qm_machine_reset(mixed));
+    assert(qm_machine_reset(control));
+
+    qm_frame frame = {0};
+    qm_frame control_frame = {0};
+    uint32_t first_cmd_frame = 0;
+    uint32_t previous_writes = 0;
+    uint64_t previous_nonzero = 0;
+    int32_t peak = 0;
+    bool differed = false;
+    for (unsigned index = 0; index < FOUR_VOICE_FRAMES; ++index) {
+        uint32_t input = index < FOUR_VOICE_BUTTONS ? buttons[index] : 0;
+        assert(qm_machine_run_frame(mixed, input, &frame));
+        assert(qm_machine_run_frame(control, input, &control_frame));
+        assert(frame.pcm_count == control_frame.pcm_count);
+        assert(frame.pcm_count == SILENT_SAMPLES_LOW ||
+               frame.pcm_count == SILENT_SAMPLES_HIGH);
+        for (size_t s = 0; s < frame.pcm_count; ++s) {
+            int32_t value = frame.pcm[s];
+            if (value < 0)
+                value = -value;
+            if (value > peak)
+                peak = value;
+        }
+
+        qm_sound_bus_state state = qm_machine_sound_bus_state(mixed);
+        bool before_first_command = first_cmd_frame == 0u && state.oki_writes == 0u;
+        if (before_first_command) {
+            assert(memcmp(frame.pcm, control_frame.pcm,
+                          frame.pcm_count * sizeof(*frame.pcm)) == 0);
+        } else {
+            if (first_cmd_frame == 0u)
+                first_cmd_frame = index + 1u;
+            uint32_t delta = state.oki_writes - previous_writes;
+            assert(delta >= 1u);
+            if (index + 1u > first_cmd_frame)
+                assert(delta >= 4u);
+            /* Every post-command frame advances the non-zero OKI samples. */
+            assert(state.oki_nonzero > previous_nonzero);
+            /* The mixed scene differs from PHASE2_NO_OKI while a voice plays. */
+            if (memcmp(frame.pcm, control_frame.pcm,
+                       frame.pcm_count * sizeof(*frame.pcm)) != 0)
+                differed = true;
+        }
+        previous_writes = state.oki_writes;
+        previous_nonzero = state.oki_nonzero;
+    }
+    assert(first_cmd_frame != 0u);
+    assert(differed);
+
+    qm_sound_bus *sound = qm_machine_sound_bus(mixed);
+    assert(sound);
+    /* Each valid start adds exactly its own voice bit; the invalid start on
+     * voice 3 leaves the status at 0xF0 and starts nothing. */
+    assert(qm_sound_bus_read_ram(sound, 0xD010) == 0xF1);
+    assert(qm_sound_bus_read_ram(sound, 0xD011) == 0xF3);
+    assert(qm_sound_bus_read_ram(sound, 0xD012) == 0xF7);
+    assert(qm_sound_bus_read_ram(sound, 0xD013) == 0xFF);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(mixed);
+    assert(state.oki_invalids == 1u);
+    assert(state.oki_last_invalid == 4u);
+    assert(state.oki_playing_mask != 0u);
+    assert(state.clip_run_max <= (uint32_t)QM_SOUND_CLIP_RUN_LIMIT);
+    printf("authored four-voice: peak=%d clip_samples=%u clip_run_max=%u\n",
+           (int)peak, state.clip_samples, state.clip_run_max);
+    qm_machine_destroy(mixed);
+    qm_machine_destroy(control);
 }
 
 /* A mid-frame run_until must not shift the slice origin: run_frame still ends
@@ -1227,6 +1405,7 @@ int main(void)
     qm_machine_destroy(machine);
     absolute_clock_case();
     authored_witness_case();
+    authored_four_voice_case();
     pcm_slice_case();
     open_bus_port_case();
     map_case();
@@ -1242,6 +1421,7 @@ int main(void)
     four_voice_reset_case();
     four_voice_digest_case();
     four_voice_muted_case();
+    four_voice_gain_case();
     mid_playback_pin7_case();
     oki_rate_case();
     return 0;

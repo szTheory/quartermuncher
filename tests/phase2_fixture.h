@@ -22,7 +22,10 @@ enum {
     PHASE2_NO_OKI = 1u << 4,
     /* Programs and loads both OPM timers before key-on; member sizes and the
      * QMD0 v3 header are unchanged. */
-    PHASE2_TIMERS = 1u << 5
+    PHASE2_TIMERS = 1u << 5,
+    /* Four independent OKI voices from five phrase entries inside the same
+     * 128-byte sample member, plus an invalid entry that starts nothing. */
+    PHASE2_FOUR_VOICES = 1u << 6
 };
 
 typedef struct {
@@ -280,19 +283,65 @@ static inline uint8_t *phase2_fixture_make(unsigned control)
         p2_z80_ym(sound, &pc, 0x14, 0x0f);
     }
     p2_z80_ym(sound, &pc, 0x08, (control & PHASE2_NO_YM) != 0u ? 0 : 0x78);
-    p2_z80_write(sound, &pc, 0xf002, 0x81);
-    p2_z80_write(sound, &pc, 0xf002, (control & PHASE2_NO_OKI) != 0u ? 0 : 0x10);
-    static const uint8_t duration[] = {
-        0x0e, 96,   /* LD C,96 */
-        0x06, 0,    /* outer: LD B,0 */
-        0x10, 0xfe, /* inner: DJNZ inner */
-        0x0d,       /* DEC C */
-        0x20, 0xf9  /* JR NZ,outer */
-    };
-    memcpy(sound + pc, duration, sizeof(duration));
-    pc += sizeof(duration);
-    p2_z80_ym(sound, &pc, 0x08, 0);
-    sound[pc] = 0x76; /* HALT */
+    if ((control & PHASE2_FOUR_VOICES) != 0u) {
+        /* Four-voice scene: one invalid start on voice 3 (start == stop starts
+         * nothing), then the four valid voices with masks 1/2/4/8. Each start
+         * is a select first half followed by a second half gated to zero under
+         * PHASE2_NO_OKI; because the select is pending, the zero byte is still
+         * consumed as a second half and starts no voice. The status read after
+         * each start stores the real 0xF0 | bits byte in RAM. */
+        static const unsigned selects[4] = {0x80u, 0x81u, 0x82u, 0x83u};
+        static const unsigned seconds[4] = {0x10u, 0x21u, 0x42u, 0x83u};
+        static const unsigned stores[4] = {0xd010u, 0xd011u, 0xd012u, 0xd013u};
+        p2_z80_write(sound, &pc, 0xf002, 0x84);
+        p2_z80_write(sound, &pc, 0xf002,
+                     (control & PHASE2_NO_OKI) != 0u ? 0u : 0x80u);
+        for (unsigned v = 0; v < 4; ++v) {
+            p2_z80_write(sound, &pc, 0xf002, (uint8_t)selects[v]);
+            p2_z80_write(sound, &pc, 0xf002,
+                         (control & PHASE2_NO_OKI) != 0u ? 0u : (uint8_t)seconds[v]);
+            p2_z80_read(sound, &pc, 0xf002);
+            p2_z80_store_a(sound, &pc, stores[v]);
+        }
+        /* Re-trigger loop: re-emit the four valid starts (status is not read
+         * again), then a 33,462-T-state delay = 9.348 ms at 3,579,545 Hz. That
+         * is shorter than the shortest phrase (voice 3: 40 bytes = 10.6 ms) and
+         * shorter than one frame (16.768 ms), so no frame lies inside a gap and
+         * the shared YM key-on is never turned off. */
+        size_t loop = pc;
+        for (unsigned v = 0; v < 4; ++v) {
+            p2_z80_write(sound, &pc, 0xf002, (uint8_t)selects[v]);
+            p2_z80_write(sound, &pc, 0xf002,
+                         (control & PHASE2_NO_OKI) != 0u ? 0u : (uint8_t)seconds[v]);
+        }
+        static const uint8_t burst[] = {
+            0x0e, 10,   /* LD C,10 */
+            0x06, 0,    /* outer: LD B,0 */
+            0x10, 0xfe, /* inner: DJNZ inner */
+            0x0d,       /* DEC C */
+            0x20, 0xf9  /* JR NZ,outer */
+        };
+        memcpy(sound + pc, burst, sizeof(burst));
+        pc += sizeof(burst);
+        size_t jump = pc;
+        sound[pc++] = 0x18; /* JR loop */
+        sound[pc++] = 0;
+        sound[jump + 1] = (uint8_t)((int)loop - (int)(jump + 2));
+    } else {
+        p2_z80_write(sound, &pc, 0xf002, 0x81);
+        p2_z80_write(sound, &pc, 0xf002, (control & PHASE2_NO_OKI) != 0u ? 0 : 0x10);
+        static const uint8_t duration[] = {
+            0x0e, 96,   /* LD C,96 */
+            0x06, 0,    /* outer: LD B,0 */
+            0x10, 0xfe, /* inner: DJNZ inner */
+            0x0d,       /* DEC C */
+            0x20, 0xf9  /* JR NZ,outer */
+        };
+        memcpy(sound + pc, duration, sizeof(duration));
+        pc += sizeof(duration);
+        p2_z80_ym(sound, &pc, 0x08, 0);
+        sound[pc++] = 0x76; /* HALT */
+    }
 
     /* Fixed-ROM marker, then one byte in each bank entry of the 0x18000 image. */
     sound[0x7fff] = 0x11;
@@ -300,10 +349,29 @@ static inline uint8_t *phase2_fixture_make(unsigned control)
     sound[0x14000] = 0x80;
 
     uint8_t *sample = fixture + PHASE2_SAMPLE;
-    sample[10] = 16;
-    sample[13] = 79;
-    for (size_t i = 16; i < 80; ++i)
-        sample[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+    if ((control & PHASE2_FOUR_VOICES) != 0u) {
+        /* Five 8-byte entries at bytes 0-39: four valid 24-bit big-endian
+         * start/stop pairs sharing the data at 40-127, and entry 4 invalid
+         * (start == stop). The distinct phrase lengths stagger the four voices. */
+        static const uint32_t starts[5] = {40u, 56u, 72u, 88u, 40u};
+        static const uint32_t stops[5] = {127u, 127u, 127u, 127u, 40u};
+        for (unsigned entry = 0; entry < 5; ++entry) {
+            size_t base = (size_t)entry * 8u;
+            sample[base + 0u] = (uint8_t)((starts[entry] >> 16) & 0xFFu);
+            sample[base + 1u] = (uint8_t)((starts[entry] >> 8) & 0xFFu);
+            sample[base + 2u] = (uint8_t)(starts[entry] & 0xFFu);
+            sample[base + 3u] = (uint8_t)((stops[entry] >> 16) & 0xFFu);
+            sample[base + 4u] = (uint8_t)((stops[entry] >> 8) & 0xFFu);
+            sample[base + 5u] = (uint8_t)(stops[entry] & 0xFFu);
+        }
+        for (size_t i = 40; i < 128; ++i)
+            sample[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+    } else {
+        sample[10] = 16;
+        sample[13] = 79;
+        for (size_t i = 16; i < 80; ++i)
+            sample[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+    }
     return fixture;
 }
 
