@@ -5,6 +5,7 @@
 #include "qm_cpu.h"
 #include "qm_machine.h"
 #include "qm_sound.h"
+#include "qm_sound_bus.h"
 
 enum {
     QM_PROGRAM_BYTES = 2048,
@@ -65,6 +66,11 @@ typedef struct {
 } qm_probe_state;
 
 qm_probe_state qm_machine_probe_state(const qm_machine *machine);
+
+/* The instance-owned sound bus, borrowed for tests, the probe and tools. The
+ * by-value snapshot is diagnostics only. */
+qm_sound_bus *qm_machine_sound_bus(qm_machine *machine);
+qm_sound_bus_state qm_machine_sound_bus_state(const qm_machine *machine);
 
 typedef struct {
     uint32_t pc;
