@@ -182,7 +182,7 @@ fi
 "$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
 ./test-phase1
 ./test-consumer
-"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$source_root/tests/test_phase2.c" -o test-interactive
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$source_root/tests/test_phase2.c" -o test-interactive
 ./test-interactive
 "$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o z80.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
 status=0

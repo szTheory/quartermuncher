@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#include "qm_internal.h"
 #include "qm_machine.h"
 #include "phase2_fixture.h"
 
@@ -94,21 +95,36 @@ static observation run_scene(unsigned control)
     return result;
 }
 
-static void sound_cpu_stop(void)
+/* The old planted 0xFF fault is retired: the general core executes 0xFF as
+ * RST 38h, so a valid control reads an unmapped address instead. The bus counts
+ * one decode hole, returns 0xFF, and the guest stores it in RAM without a
+ * fault. */
+static void sound_bus_hole(void)
 {
+    /* A retail restart vector and a main CPU that stops immediately. */
+    static const uint8_t idle[] = {
+        0x00, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08,
+        0x4e, 0x72, 0x27, 0x00 /* STOP. */
+    };
+    /* LD A,(0xE000); LD (0xD000),A; HALT */
+    static const uint8_t hole[] = {0x3a, 0x00, 0xe0, 0x32, 0x00, 0xd0, 0x76};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
     qm_machine *machine = qm_machine_create();
-    uint8_t *fixture = phase2_fixture_make(0);
-    assert(machine && fixture);
-    fixture[PHASE2_Z80] = 0xff;
-    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
-    free(fixture);
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = 0x100;
+    cart->interactive = false;
+    cart->cps_startup = true;
+    memcpy(cart->z80, hole, sizeof(hole));
+    qm_machine_install_cart(machine, cart);
     assert(qm_machine_reset(machine));
-    qm_frame frame;
-    assert(!qm_machine_run_frame(machine, 0, &frame));
-    qm_run_result fault = qm_machine_run_until(machine, 0);
-    assert(fault.state == QM_RUN_FAULT && fault.fault.kind == QM_FAULT_SOUND);
-    assert(fault.cycles == 3 && fault.fault.cycle == 3);
-    assert(fault.fault.address == 0 && fault.fault.opcode == 0xff);
+
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.holes_read == 1);
+    assert(state.holes_write == 0);
+    assert(qm_sound_bus_read_ram(qm_machine_sound_bus(machine), 0xd000) == 0xff);
     qm_machine_destroy(machine);
 }
 
@@ -135,6 +151,6 @@ int main(void)
     assert(ym_start != oki_start);
     for (size_t i = 0; i < mixed.count; ++i)
         assert(mixed.pcm[i] == ym.pcm[i] + oki.pcm[i]);
-    sound_cpu_stop();
+    sound_bus_hole();
     return 0;
 }

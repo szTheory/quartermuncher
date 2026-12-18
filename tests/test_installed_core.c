@@ -210,26 +210,30 @@ int main(int argc, char **argv)
     assert(!nonzero_pcm && low == 0x00ff00u);
     api.unload_game();
 
-    /* The first sound program byte is the first payload after the graphics. */
+    /* The first sound program byte is the first payload after the graphics.
+     * The retired control planted 0xFF as the first sound opcode and expected a
+     * sound fault; the general core executes 0xFF as RST 38h, so a valid
+     * infinite program is now the meaningful negative. JR -2 loops forever,
+     * never keys a device, and the frame still completes with silent PCM and
+     * no guest stop. */
     bytes = read_fixture(argv[2], &size);
     const size_t first_z80_opcode = 80 + 2048 + 0x110080;
-    assert(size > first_z80_opcode);
-    bytes[first_z80_opcode] = 0xff;
+    assert(size > first_z80_opcode + 1);
+    bytes[first_z80_opcode] = 0x18;     /* JR */
+    bytes[first_z80_opcode + 1] = 0xfe; /* -2: branch to self */
     game.data = bytes;
     game.size = size;
+    error_log[0] = '\0';
     assert(api.load_game(&game));
     free(bytes);
-    unsigned before_fault = videos;
-    unsigned errors_before_fault = errors;
+    unsigned before_loop = videos;
+    unsigned errors_before_loop = errors;
+    nonzero_pcm = false;
     api.run();
-    assert(videos == before_fault + 1 && polls == videos && audio_calls == before_fault);
-    assert(high == 0 && low == 0 && marker_destination == 0);
-    assert(errors == errors_before_fault + 1);
-    assert(strstr(error_log, "QuarterMuncher guest stopped at cycle ") == error_log);
-    assert(strstr(error_log, "opcode 00ff)") != NULL && strchr(error_log, '/') == NULL);
-    api.run();
-    assert(videos == before_fault + 2 && polls == videos && audio_calls == before_fault);
-    assert(errors == errors_before_fault + 1);
+    assert(videos == before_loop + 1 && polls == videos && audio_calls == before_loop + 1);
+    assert(!nonzero_pcm);
+    assert(errors == errors_before_loop);
+    assert(strstr(error_log, "guest stopped") == NULL && strchr(error_log, '/') == NULL);
     api.unload_game();
     api.deinit();
     assert(dlclose(module) == 0);
