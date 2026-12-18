@@ -4,6 +4,7 @@
 #include "qm_video.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -446,6 +447,26 @@ static void expect_silence(const qm_frame *frame, uint64_t frames, uint64_t *sam
     assert(*samples == frames * 167680 * QM_AUDIO_RATE / 10000000);
 }
 
+/* Frame number `frames` since reset is complete and paced, and the running
+ * non-zero count and absolute peak include it. The caller owns the clip
+ * assertion. */
+static void expect_sound(const qm_frame *frame, uint64_t frames, uint64_t *samples,
+                         uint64_t *nonzero, int *peak)
+{
+    assert(frame->pcm_count == 804 || frame->pcm_count == 805);
+    for (size_t i = 0; i < frame->pcm_count; ++i) {
+        int value = frame->pcm[i];
+        if (value != 0)
+            ++*nonzero;
+        if (value < 0)
+            value = -value;
+        if (value > *peak)
+            *peak = value;
+    }
+    *samples += frame->pcm_count;
+    assert(*samples == frames * 167680 * QM_AUDIO_RATE / 10000000);
+}
+
 static void test_retail_frame(void)
 {
     enum { FRAME = 167680 };
@@ -531,6 +552,51 @@ static void test_retail_frame(void)
     qm_machine_destroy(machine);
 }
 
+/* A retail-shaped cartridge whose Z80 program starts one OKI voice is
+ * non-silent, complete and clip-bounded. The zero-content cartridges remain the
+ * silence negatives. */
+static void test_retail_sound_frame(void)
+{
+    static const uint16_t vectors[] = {0x00ff, 0x8000, 0x0000, 0x0008};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    put_words(cart->program, 0, vectors, sizeof(vectors) / sizeof(vectors[0]));
+    put_word(cart->program, 8, 0x60fe); /* BRA.s *: a running retail guest. */
+    cart->program_size = 0x100;
+    cart->cps_startup = true;
+    cart->interactive = false;
+    /* Select sample 0, start voice 0 at volume 0, then halt. */
+    size_t pc = 0;
+    p2_z80_write(cart->z80, &pc, 0xf002, 0x80);
+    p2_z80_write(cart->z80, &pc, 0xf002, 0x10);
+    cart->z80[pc++] = 0x76;
+    /* Entry 0: a 24-bit big-endian start of 16 and stop of 79, then non-zero
+     * alternating nibbles across the phrase, mirroring the authored shape. */
+    cart->samples[2] = 16;
+    cart->samples[5] = 79;
+    for (size_t i = 16; i < 80; ++i)
+        cart->samples[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    qm_frame frame;
+    uint64_t samples = 0;
+    uint64_t nonzero = 0;
+    int peak = 0;
+    for (unsigned i = 1; i <= 30; ++i) {
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        expect_sound(&frame, i, &samples, &nonzero, &peak);
+    }
+    assert(nonzero > 0);
+    assert(peak <= INT16_MAX);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.clip_run_max <= 4u);
+    printf("retail sound frame: nonzero=%llu peak=%d clip_run_max=%u\n",
+           (unsigned long long)nonzero, peak, state.clip_run_max);
+    qm_machine_destroy(machine);
+}
+
 /* A frame shows the sprite table copied at the previous vblank. */
 static void test_sprite_latch(void)
 {
@@ -613,6 +679,7 @@ static void test_silence_after_diagnostic(void)
 int main(void)
 {
     test_retail_frame();
+    test_retail_sound_frame();
     test_silence_after_diagnostic();
     test_sprite_latch();
     test_startup_devices();
