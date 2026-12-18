@@ -475,6 +475,21 @@ case $1 in
     printf 'QMFFprobe-deficit' > "$work/probe-deficit.qmff"
     expect 2 'probe deficit refused' "$work/probe-deficit.qmff" --probe 4
     grep -q 'probe T-state deficit exceeds its bound' "$work/control.log"
+    # Each YM field is required and bounded: a missing fold, a non-numeric
+    # count, a fold that is not 16 hex digits, and a first-read frame past the
+    # run are each refused path-free.
+    printf 'QMFFprobe-noym' > "$work/probe-noym.qmff"
+    expect 2 'probe missing YM field refused' "$work/probe-noym.qmff" --probe 4
+    grep -q 'probe record lacks a declared field' "$work/control.log"
+    printf 'QMFFprobe-malformed' > "$work/probe-malformed.qmff"
+    expect 2 'probe malformed YM count refused' "$work/probe-malformed.qmff" --probe 4
+    grep -q 'probe YM count is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-order' > "$work/probe-order.qmff"
+    expect 2 'probe short YM order refused' "$work/probe-order.qmff" --probe 4
+    grep -q 'probe YM write order is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-frame' > "$work/probe-frame.qmff"
+    expect 2 'probe out-of-run timer frame refused' "$work/probe-frame.qmff" --probe 4
+    grep -q 'probe timer frame is outside the run' "$work/control.log"
 
     # The stand-in shows one picture throughout, so only its guest stop in call
     # 4 can keep the later mark from matching.

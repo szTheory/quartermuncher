@@ -209,6 +209,57 @@ static bool parse_count(const char *text, unsigned long *value)
     return true;
 }
 
+/* Read the unsigned decimal value of one " NAME=<digits>" field of the probe
+ * record. The digits must end at a delimiter, so a field cannot borrow another
+ * field's value. */
+static bool field_count(const char *line, const char *name, uint64_t *value)
+{
+    const char *at = strstr(line, name);
+    if (!at)
+        return false;
+    at += strlen(name);
+    uint64_t parsed = 0;
+    size_t digits = 0;
+    while (at[digits] >= '0' && at[digits] <= '9') {
+        uint64_t digit = (uint64_t)(at[digits] - '0');
+        if (parsed > (UINT64_MAX - digit) / 10)
+            return false;
+        parsed = parsed * 10 + digit;
+        ++digits;
+    }
+    if (digits == 0 || (at[digits] != ' ' && at[digits] != '\n' && at[digits] != '\0'))
+        return false;
+    *value = parsed;
+    return true;
+}
+
+/* Read the exactly 16-hex-digit YM write-order fold. */
+static bool field_order(const char *line, uint64_t *value)
+{
+    const char *at = strstr(line, " ym_order=");
+    if (!at)
+        return false;
+    at += strlen(" ym_order=");
+    uint64_t parsed = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        char c = at[i];
+        unsigned digit;
+        if (c >= '0' && c <= '9')
+            digit = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            digit = (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            digit = (unsigned)(c - 'A' + 10);
+        else
+            return false;
+        parsed = (parsed << 4) | digit;
+    }
+    if (at[16] != ' ' && at[16] != '\n' && at[16] != '\0')
+        return false;
+    *value = parsed;
+    return true;
+}
+
 static int refuse(const char *reason)
 {
     fprintf(stderr, "Refused: %s.\n", reason);
@@ -582,7 +633,9 @@ static int probe(const char *core, const char *content, const char *frame_text)
         " cpu=", " stop=", " frames=", " cycles=", " pc=", " address=",
         " opcode=", " fault=", " last_latch=", " last_irq=", " window=60",
         " pcs=", " new_pcs=", " mode=", " iff1=", " tdeficit=", " holes_r=",
-        " holes_w=", " coverage=", " sdigest="
+        " holes_w=", " coverage=", " sdigest=", " ym_writes=", " ym_order=",
+        " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=", " ym_status=",
+        " ym_a_frame=", " ym_b_frame="
     };
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
         if (!strstr(probe_line, required[i]))
@@ -623,6 +676,28 @@ static int probe(const char *core, const char *content, const char *frame_text)
         return refuse("probe record lacks a declared field");
     if (deficit >= 24)
         return refuse("probe T-state deficit exceeds its bound");
+    /* The YM fields are bounded counts, never free text: each parses as an
+     * unsigned decimal, the two first-read frames stay inside the run, and the
+     * write-order fold is exactly 16 hexadecimal digits. */
+    static const char *const counts[] = {
+        " ym_writes=", " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=",
+        " ym_status=", " ym_a_frame=", " ym_b_frame="
+    };
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        uint64_t unused;
+        if (!field_count(probe_line, counts[i], &unused))
+            return refuse("probe YM count is missing or malformed");
+    }
+    uint64_t frame_a, frame_b, order;
+    if (!field_count(probe_line, " ym_a_frame=", &frame_a) ||
+        !field_count(probe_line, " ym_b_frame=", &frame_b))
+        return refuse("probe YM count is missing or malformed");
+    if (frame_a > reported || frame_b > reported)
+        return refuse("probe timer frame is outside the run");
+    if (!field_order(probe_line, &order))
+        return refuse("probe YM write order is missing or malformed");
+    (void)order; /* Presence and shape are the witness's concern; the fold's
+                  * value is judged against the reference in the probe record. */
     fputs(probe_line, stdout);
     return EXIT_SUCCESS;
 }

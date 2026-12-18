@@ -11,7 +11,9 @@
  * "probe-short" reports fewer completed frames than calls for its declared
  * fault (which the witness must accept), "probe-deficit" declares a T-state
  * deficit at the bound so the witness must refuse it, and "probe-lying"'s
- * waiting class contradicts its counts so the witness must refuse it. */
+ * waiting class contradicts its counts so the witness must refuse it.
+ * "probe-noym", "probe-malformed", "probe-order" and "probe-frame" each break
+ * one YM field the witness must require and bound. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -72,6 +74,9 @@ void retro_run(void)
         const char *fault = "fault=none";
         const char *counts = NULL;
         const char *frame_field = "frames=4";
+        const char *ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
+                         " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=0"
+                         " ym_b_frame=0";
         if (strcmp(mode, "probe-waiting") == 0) {
             stop = "stop=waiting";
             counts = "pcs=2 new_pcs=0";
@@ -97,14 +102,41 @@ void retro_run(void)
         } else if (strcmp(mode, "probe-lying") == 0) {
             stop = "stop=waiting";
             counts = "pcs=8 new_pcs=3";
+        } else if (strcmp(mode, "probe-noym") == 0) {
+            /* A record without the write-order fold must be refused. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            ym = " ym_writes=0 ym_a=0 ym_b=0 ym_c14a=0 ym_c14b=0"
+                 " ym_status=0 ym_a_frame=0 ym_b_frame=0";
+        } else if (strcmp(mode, "probe-malformed") == 0) {
+            /* A non-numeric status count must be refused. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
+                 " ym_c14a=0 ym_c14b=0 ym_status=abc ym_a_frame=0"
+                 " ym_b_frame=0";
+        } else if (strcmp(mode, "probe-order") == 0) {
+            /* A 15-digit fold is not the declared 16-digit shape. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            ym = " ym_writes=0 ym_order=0123456789abcde ym_a=0 ym_b=0"
+                 " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=0"
+                 " ym_b_frame=0";
+        } else if (strcmp(mode, "probe-frame") == 0) {
+            /* A first-read frame after the run must be refused. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
+                 " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=99"
+                 " ym_b_frame=0";
         }
         if (stop)
             logger(RETRO_LOG_INFO,
                    "probe cpu=main %s %s cycles=670720 pc=000100"
                    " address=000000 opcode=4e71 %s last_latch=none last_irq=none"
                    " window=60 %s mode=1 iff1=1 tdeficit=%lu holes_r=0 holes_w=0"
-                   " coverage=1:0 sdigest=0000000000000000\n",
-                   stop, frame_field, fault, counts, deficit);
+                   " coverage=1:0 sdigest=0000000000000000%s\n",
+                   stop, frame_field, fault, counts, deficit, ym);
     }
     size_t frames = (size_t)(due(calls) - due(calls - 1));
     unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;
