@@ -31,6 +31,7 @@ enum {
     FADE_LATCH_BASE = 0x800188,
     FADE_LATCH_END = 0x80018F,
     COVERAGE_BYTES = 32,
+    COVERAGE_MAPS = 5,
     OPEN_BUS_VALUE = 0xFF
 };
 
@@ -40,7 +41,9 @@ struct qm_sound_bus {
     const uint8_t *samples; /* Borrowed sample ROM for the authored device. */
     qm_sound *devices;      /* Borrowed authored backend, or NULL for retail stubs. */
     uint8_t ram[QM_SOUND_RAM_BYTES];
-    uint8_t coverage[COVERAGE_BYTES];
+    /* One 256-bit map each: unprefixed then the CB, ED, DD and FD prefixes. */
+    uint8_t coverage[COVERAGE_MAPS][COVERAGE_BYTES];
+    uint32_t coverage_counts[COVERAGE_MAPS];
     uint64_t main_cycle;
     uint64_t samples_emitted;
     uint64_t deficit_max;
@@ -89,6 +92,31 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
         return bus->fade_latch;
     ++bus->holes_read;
     return (uint8_t)OPEN_BUS_VALUE; /* mutate: open-bus */
+}
+
+/* The same decode without any observable side effect: the coverage peek must
+ * not touch the hole counters or the guest memory. A hole reads open bus. */
+static uint8_t bus_peek_byte(const qm_sound_bus *bus, uint16_t address)
+{
+    if (address < FIXED_ROM_BYTES)
+        return bus->rom ? bus->rom[address] : (uint8_t)OPEN_BUS_VALUE;
+    if (address >= BANK_BASE && address <= BANK_END) {
+        if (!bus->rom)
+            return (uint8_t)OPEN_BUS_VALUE;
+        uint32_t offset = (uint32_t)BANK_ENTRY_BASE +
+                          (uint32_t)(bus->bank & 1u) * (uint32_t)BANK_BYTES +
+                          (uint32_t)(address - BANK_BASE);
+        return bus->rom[offset];
+    }
+    if (address >= RAM_BASE && address <= RAM_END)
+        return bus->ram[address - RAM_BASE];
+    if (address == YM_REGISTER_PORT || address == YM_DATA_PORT || address == OKI_PORT)
+        return 0;
+    if (address == COMMAND_LATCH_PORT)
+        return bus->command_latch;
+    if (address == FADE_LATCH_PORT)
+        return bus->fade_latch;
+    return (uint8_t)OPEN_BUS_VALUE;
 }
 
 static void bus_write_byte(void *context, uint16_t address, uint8_t value)
@@ -183,6 +211,7 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->devices = devices;
     memset(bus->ram, 0, sizeof(bus->ram));
     memset(bus->coverage, 0, sizeof(bus->coverage));
+    memset(bus->coverage_counts, 0, sizeof(bus->coverage_counts));
     bus->main_cycle = 0;
     bus->samples_emitted = 0;
     bus->deficit_max = 0;
@@ -218,18 +247,49 @@ uint8_t qm_sound_bus_read_ram(const qm_sound_bus *bus, uint16_t address)
     return bus->ram[address - RAM_BASE];
 }
 
-/* Mark the opcode byte at PC before it executes. Allocation free and the guest
- * memory is never touched. */
-static void mark_coverage(qm_sound_bus *bus)
+/* Map a prefix byte to its coverage map, or -1 when it has none. */
+static int coverage_slot(uint8_t prefix)
 {
-    uint8_t opcode = bus->cpu->read_byte(bus->cpu->userdata, bus->cpu->pc);
+    switch (prefix) {
+    case 0x00: return 0;
+    case 0xCB: return 1;
+    case 0xED: return 2;
+    case 0xDD: return 3;
+    case 0xFD: return 4;
+    default: return -1;
+    }
+}
+
+static void mark_bitmap(qm_sound_bus *bus, int slot, uint8_t opcode)
+{
     uint8_t mask = (uint8_t)(1u << (opcode & 7u));
-    uint8_t *byte = &bus->coverage[opcode >> 3];
+    uint8_t *byte = &bus->coverage[slot][opcode >> 3];
     if ((*byte & mask) == 0u) {
         *byte |= mask;
-        ++bus->coverage_opcodes;
+        ++bus->coverage_counts[slot];
+    }
+}
+
+/* Mark the opcode byte at PC before it executes. The peek decodes the full map
+ * without counting a hole, so diagnostics never change a reported counter. The
+ * core executes an internal NOP without a fetch while halted, so that state is
+ * skipped: 0x76 is recorded only when the HALT is actually fetched. */
+static void mark_coverage(qm_sound_bus *bus)
+{
+    uint8_t opcode = bus_peek_byte(bus, bus->cpu->pc);
+    mark_bitmap(bus, 0, opcode);
+    int slot = coverage_slot(opcode);
+    if (slot > 0) {
+        uint8_t second = bus_peek_byte(bus, (uint16_t)(bus->cpu->pc + 1u));
+        mark_bitmap(bus, slot, second);
     }
     ++bus->coverage_steps;
+}
+
+void qm_sound_bus_set_irq(qm_sound_bus *bus, bool level)
+{
+    if (bus)
+        bus->irq_level = level;
 }
 
 void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
@@ -302,8 +362,11 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.ym_writes = bus->ym_writes;
     state.oki_writes = bus->oki_writes;
     state.device_writes = bus->device_writes;
-    state.coverage_opcodes = bus->coverage_opcodes;
+    state.coverage_opcodes = bus->coverage_counts[0];
     state.coverage_steps = bus->coverage_steps;
+    state.coverage_base_count = bus->coverage_counts[0];
+    state.coverage_prefixed_count = bus->coverage_counts[1] + bus->coverage_counts[2] +
+                                    bus->coverage_counts[3] + bus->coverage_counts[4];
     state.iff1 = cpu->iff1 ? 1u : 0u;
     state.iff2 = cpu->iff2 ? 1u : 0u;
     state.interrupt_mode = cpu->interrupt_mode;
@@ -312,4 +375,75 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.command_latch = bus->command_latch;
     state.fade_latch = bus->fade_latch;
     return state;
+}
+
+bool qm_sound_bus_opcode_seen(const qm_sound_bus *bus, uint8_t prefix, uint8_t opcode)
+{
+    if (!bus)
+        return false;
+    int slot = coverage_slot(prefix);
+    if (slot < 0)
+        return false;
+    uint8_t mask = (uint8_t)(1u << (opcode & 7u));
+    return (bus->coverage[slot][opcode >> 3] & mask) != 0u;
+}
+
+uint32_t qm_sound_bus_coverage_count(const qm_sound_bus *bus, uint8_t prefix)
+{
+    if (!bus)
+        return 0;
+    int slot = coverage_slot(prefix);
+    return slot < 0 ? 0 : bus->coverage_counts[slot];
+}
+
+/* The same canonical fold as tools/qm-checkpoint.c: consecutive little-endian
+ * 64-bit words of the folded bytes. Each scalar is one word. */
+static uint64_t digest_word(uint64_t hash, uint64_t word)
+{
+    return (hash ^ word) * UINT64_C(0x100000001b3);
+}
+
+static uint64_t digest_bytes(uint64_t hash, const uint8_t *bytes, size_t size)
+{
+    for (size_t offset = 0; offset + 8 <= size; offset += 8) {
+        uint64_t word = 0;
+        for (unsigned i = 0; i < 8; ++i)
+            word |= (uint64_t)bytes[offset + i] << (8 * i);
+        hash = digest_word(hash, word);
+    }
+    return hash;
+}
+
+uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
+{
+    if (!bus || !bus->cpu)
+        return 0;
+    const struct z80 *cpu = bus->cpu;
+    uint8_t flags = (uint8_t)((cpu->sf ? 0x80u : 0u) | (cpu->zf ? 0x40u : 0u) |
+                              (cpu->yf ? 0x20u : 0u) | (cpu->hf ? 0x10u : 0u) |
+                              (cpu->xf ? 0x08u : 0u) | (cpu->pf ? 0x04u : 0u) |
+                              (cpu->nf ? 0x02u : 0u) | (cpu->cf ? 0x01u : 0u));
+    uint64_t hash = UINT64_C(0xcbf29ce484222325);
+    hash = digest_word(hash, (uint64_t)cpu->pc);
+    hash = digest_word(hash, (uint64_t)cpu->sp);
+    hash = digest_word(hash, (uint64_t)(((uint16_t)cpu->a << 8) | flags));
+    hash = digest_word(hash, (uint64_t)(((uint16_t)cpu->b << 8) | cpu->c));
+    hash = digest_word(hash, (uint64_t)(((uint16_t)cpu->d << 8) | cpu->e));
+    hash = digest_word(hash, (uint64_t)(((uint16_t)cpu->h << 8) | cpu->l));
+    hash = digest_word(hash, (uint64_t)cpu->ix);
+    hash = digest_word(hash, (uint64_t)cpu->iy);
+    hash = digest_word(hash, cpu->iff1 ? 1u : 0u);
+    hash = digest_word(hash, cpu->iff2 ? 1u : 0u);
+    hash = digest_word(hash, (uint64_t)cpu->interrupt_mode);
+    hash = digest_word(hash, (uint64_t)bus->bank);
+    hash = digest_word(hash, (uint64_t)bus->pin7);
+    hash = digest_word(hash, (uint64_t)bus->command_latch);
+    hash = digest_word(hash, (uint64_t)bus->fade_latch);
+    hash = digest_bytes(hash, bus->ram, sizeof(bus->ram));
+    hash = digest_word(hash, (uint64_t)bus->holes_read);
+    hash = digest_word(hash, (uint64_t)bus->holes_write);
+    hash = digest_word(hash, (uint64_t)bus->ym_writes);
+    hash = digest_word(hash, (uint64_t)bus->oki_writes);
+    hash = digest_bytes(hash, bus->coverage[0], sizeof(bus->coverage));
+    return hash;
 }

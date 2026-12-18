@@ -318,6 +318,102 @@ static void read_twice_case(void)
     qm_machine_destroy(machine);
 }
 
+/* A held level INT is accepted again after every handler EI: the retail IM 1
+ * contract. The handler increments a RAM counter, then EI and RETI; the core
+ * sets iff1 at the end of the EI step, so the next acceptance happens one
+ * instruction later on the RETI. Returns the sound digest after the line drops
+ * and the core drains. The 13-cycle IM 1 acceptance cost is excluded from the
+ * tracked deficit, so the < 24 instruction-overshoot bound matches the no-IRQ
+ * retail probe. */
+static uint64_t im1_scenario(void)
+{
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+
+    /* DI; IM 1; EI; LD SP,0xD7FF; HALT; JR -3 (back to the HALT). */
+    static const uint8_t program[] = {0xF3, 0xED, 0x56, 0xFB, 0x31,
+                                      0xFF, 0xD7, 0x76, 0x18, 0xFD};
+    /* Handler at 0x0038: LD HL,0xD000; INC (HL); EI; RETI. */
+    static const uint8_t handler[] = {0x21, 0x00, 0xD0, 0x34, 0xFB, 0xED, 0x4D};
+    memcpy(cart->z80, program, sizeof(program));
+    memcpy(cart->z80 + 0x38, handler, sizeof(handler));
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    qm_sound_bus_set_irq(sound, true);
+
+    bool saw_mode = false;
+    bool saw_counter = false;
+    bool saw_iff1 = false;
+    qm_sound_bus_state state = {0};
+    for (uint64_t cycle = 1; cycle <= FRAME_CYCLES; ++cycle) {
+        qm_sound_bus_advance(sound, cycle);
+        state = qm_machine_sound_bus_state(machine);
+        uint8_t counter = qm_sound_bus_read_ram(sound, 0xD000);
+        if (state.interrupt_mode == 1)
+            saw_mode = true;
+        if (counter >= 2)
+            saw_counter = true;
+        /* iff1 is set at the end of the handler's EI step, never at the frame
+         * boundary, where the last acceptance has already cleared it. */
+        if (counter >= 1 && state.iff1 == 1)
+            saw_iff1 = true;
+    }
+    assert(saw_mode);
+    assert(saw_counter);
+    assert(saw_iff1);
+    assert(state.interrupt_mode == 1);
+    assert(state.deficit_max < DEFICIT_LIMIT);
+
+    /* Held-line coverage: the reset/IM/EI/SP/handler opcodes, and the ED
+     * prefixed IM 1 and RETI. The instruction following EI is LD SP, so the
+     * HALT is not fetched while the line stays high; with no interrupt to wake
+     * a halted core, JR is never fetched at all. */
+    assert(qm_sound_bus_opcode_seen(sound, 0x00, 0xF3)); /* DI */
+    assert(qm_sound_bus_opcode_seen(sound, 0x00, 0xED)); /* IM 1 prefix */
+    assert(qm_sound_bus_opcode_seen(sound, 0x00, 0xFB)); /* EI */
+    assert(qm_sound_bus_opcode_seen(sound, 0x00, 0x31)); /* LD SP */
+    assert(qm_sound_bus_opcode_seen(sound, 0x00, 0x21)); /* LD HL */
+    assert(qm_sound_bus_opcode_seen(sound, 0x00, 0x34)); /* INC (HL) */
+    assert(qm_sound_bus_opcode_seen(sound, 0xED, 0x56)); /* IM 1 */
+    assert(qm_sound_bus_opcode_seen(sound, 0xED, 0x4D)); /* RETI */
+    assert(!qm_sound_bus_opcode_seen(sound, 0x00, 0x76)); /* HALT */
+    assert(!qm_sound_bus_opcode_seen(sound, 0x00, 0x18)); /* JR */
+    assert(qm_sound_bus_coverage_count(sound, 0x00) >= 6);
+    assert(qm_sound_bus_coverage_count(sound, 0xED) >= 2);
+
+    /* Drop the line: the handler drains, RETI returns to the HALT, and the
+     * halted core stays at 0x0007 with no further handler entry. */
+    qm_sound_bus_set_irq(sound, false);
+    for (uint64_t cycle = FRAME_CYCLES + 1; cycle <= 2 * FRAME_CYCLES; ++cycle)
+        qm_sound_bus_advance(sound, cycle);
+    uint8_t drained = qm_sound_bus_read_ram(sound, 0xD000);
+    for (uint64_t cycle = 2 * FRAME_CYCLES + 1; cycle <= 3 * FRAME_CYCLES; ++cycle)
+        qm_sound_bus_advance(sound, cycle);
+    assert(qm_sound_bus_read_ram(sound, 0xD000) == drained);
+    assert(qm_sound_bus_opcode_seen(sound, 0x00, 0x76)); /* HALT now fetched. */
+    assert(!qm_sound_bus_opcode_seen(sound, 0x00, 0x18)); /* JR still never. */
+    assert(qm_machine_sound_bus_state(machine).interrupt_mode == 1);
+
+    uint64_t digest = qm_sound_bus_digest(sound);
+    qm_machine_destroy(machine);
+    return digest;
+}
+
+static void im1_case(void)
+{
+    uint64_t first = im1_scenario();
+    uint64_t second = im1_scenario();
+    assert(first == second);
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -354,5 +450,6 @@ int main(void)
     map_case();
     latch_case();
     read_twice_case();
+    im1_case();
     return 0;
 }
