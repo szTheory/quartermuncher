@@ -59,7 +59,26 @@ typedef struct {
     qm_ym2151_operator ops[QM_YM2151_CHANNELS][QM_YM2151_OPERATORS];
     qm_ym2151_channel channels[QM_YM2151_CHANNELS];
     uint64_t native_index;
+    /* Absolute main-cycle deadline: one native sample is 64 master clocks,
+     * which rounds to 179 main cycles at 10 MHz against a 3.579545 MHz YM. */
     uint64_t busy_until_cycle;
+    /* Timer state. The values are the programmed register fields; the periods
+     * are native samples. A timer runs while its 0x14 load bit is high; the
+     * expiry flags set status bits 0/1 and the level IRQ while enabled. */
+    uint16_t timer_a_value;    /* 10-bit value from 0x10 (high) and 0x11 (low). */
+    uint8_t timer_b_value;     /* 8-bit value from 0x12. */
+    uint32_t timer_a_period;   /* 1024 - timer A value, native samples. */
+    uint32_t timer_b_period;   /* 16 * (256 - timer B value), native samples. */
+    uint32_t timer_a_remaining;
+    uint32_t timer_b_remaining;
+    uint32_t timer_a_expiries;
+    uint32_t timer_b_expiries;
+    uint8_t timer_mode;        /* The last 0x14 write, for load rising edges. */
+    uint8_t timer_enable;      /* bit 0 timer A IRQ, bit 1 timer B IRQ. */
+    bool timer_a_running;
+    bool timer_b_running;
+    bool timer_a_flag;
+    bool timer_b_flag;
 } qm_ym2151;
 
 void qm_ym2151_reset(qm_ym2151 *ym);
@@ -67,13 +86,13 @@ void qm_ym2151_reset(qm_ym2151 *ym);
  * current main cycle is carried so the busy deadline can be anchored in the
  * same clock as the bus. */
 void qm_ym2151_write(qm_ym2151 *ym, uint8_t value, bool is_data, uint64_t now_main_cycle);
-/* Status byte: busy and the two timer flags. Nothing is set until the timer
- * plan programs a source, so a fresh device reads zero. */
+/* Status byte: bit 7 busy, bit 1 timer B, bit 0 timer A. */
 uint8_t qm_ym2151_status(const qm_ym2151 *ym, uint64_t now_main_cycle);
-/* The level timer interrupt line. Low until a timer plan enables a source. */
+/* The level timer interrupt line: high while an enabled timer flag is set. */
 bool qm_ym2151_irq(const qm_ym2151 *ym);
-/* Advance the device clock to an absolute native-sample index. The bus remains
- * the only audio producer: this brings timer-visible state current. */
+/* Bring timer state current to an absolute native-sample index through the
+ * same per-sample advance used by qm_ym2151_sample. Convenience only: the bus
+ * produces every native sample through qm_ym2151_sample. */
 void qm_ym2151_sync(qm_ym2151 *ym, uint64_t native_index);
 /* Generate one native sample and advance one native index. Mono: pan is a
  * declared per-side gain folded into the mono downmix. */

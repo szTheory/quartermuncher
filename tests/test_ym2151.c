@@ -224,6 +224,115 @@ static void status_case(void)
         assert(qm_ym2151_sample(&ym) == 0);
 }
 
+/* Program both timers with the retail values, load and enable them, and check
+ * the declared native-sample periods, the status bits and the level IRQ. */
+static void timer_case(void)
+{
+    qm_ym2151 ym;
+    qm_ym2151_reset(&ym);
+    write_reg(&ym, 0x10u, 0x90u); /* Timer A high: 0x90 << 2 = 576. */
+    write_reg(&ym, 0x11u, 0x00u);
+    write_reg(&ym, 0x12u, 0xF5u); /* Timer B: 245. */
+    write_reg(&ym, 0x14u, 0x0Fu); /* Load and enable both. */
+    assert(ym.timer_a_value == 576u);
+    assert(ym.timer_b_value == 245u);
+    assert(ym.timer_a_period == 448u);
+    assert(ym.timer_b_period == 176u);
+
+    for (unsigned i = 1; i < 176u; ++i) {
+        (void)qm_ym2151_sample(&ym);
+        assert((qm_ym2151_status(&ym, 1000u) & 0x03u) == 0u);
+    }
+    (void)qm_ym2151_sample(&ym); /* Native sample 176: timer B. */
+    assert(qm_ym2151_status(&ym, 1000u) == 0x02u);
+    assert(ym.timer_b_expiries == 1u);
+
+    for (unsigned i = 177u; i < 448u; ++i)
+        (void)qm_ym2151_sample(&ym);
+    (void)qm_ym2151_sample(&ym); /* Native sample 448: timer A. */
+    assert(qm_ym2151_status(&ym, 1000u) == 0x03u);
+    assert(ym.timer_a_expiries == 1u);
+    assert(ym.timer_b_expiries == 2u);
+    assert(qm_ym2151_irq(&ym));
+
+    /* Enable is separate from reset: a mode write without a reset bit keeps the
+     * line high; only the matching reset bit clears it. */
+    write_reg(&ym, 0x14u, 0x0Fu);
+    assert(qm_ym2151_status(&ym, 1000u) == 0x03u);
+    assert(qm_ym2151_irq(&ym));
+    write_reg(&ym, 0x14u, 0x1Fu); /* Reset timer A only. */
+    assert(qm_ym2151_status(&ym, 1000u) == 0x02u);
+    assert(qm_ym2151_irq(&ym)); /* Timer B still holds the line. */
+    write_reg(&ym, 0x14u, 0x2Fu); /* Reset timer B only. */
+    assert(qm_ym2151_status(&ym, 1000u) == 0x00u);
+    assert(!qm_ym2151_irq(&ym));
+
+    /* Clearing the load bits stops both timers. */
+    uint32_t a_stopped = ym.timer_a_expiries;
+    uint32_t b_stopped = ym.timer_b_expiries;
+    write_reg(&ym, 0x14u, 0x00u);
+    for (unsigned i = 0; i < 512u; ++i)
+        (void)qm_ym2151_sample(&ym);
+    assert(ym.timer_a_expiries == a_stopped);
+    assert(ym.timer_b_expiries == b_stopped);
+}
+
+/* Busy is bit 7 after a data write for the full 179 main cycles, and never
+ * after an address write, including a write just before a native boundary. */
+static void busy_case(void)
+{
+    qm_ym2151 ym;
+    qm_ym2151_reset(&ym);
+    /* Cycle 178 is the last main cycle of the first native sample. */
+    qm_ym2151_write(&ym, 0x20u, false, 178u);
+    assert((qm_ym2151_status(&ym, 178u) & 0x80u) == 0u);
+    assert((qm_ym2151_status(&ym, 356u) & 0x80u) == 0u);
+
+    qm_ym2151_write(&ym, 0x00u, true, 178u);
+    assert((qm_ym2151_status(&ym, 178u) & 0x80u) != 0u);
+    assert((qm_ym2151_status(&ym, 356u) & 0x80u) != 0u); /* now + 178. */
+    assert((qm_ym2151_status(&ym, 357u) & 0x80u) == 0u); /* now + 179. */
+}
+
+/* The timer enable bits are 2/3 and the reset bits 4/5: a reset-B write never
+ * clears timer A and a reset-A write never clears timer B. */
+static void mode_bits_case(void)
+{
+    qm_ym2151 ym;
+    qm_ym2151_reset(&ym);
+    write_reg(&ym, 0x10u, 0x90u);
+    write_reg(&ym, 0x11u, 0x00u);
+    write_reg(&ym, 0x12u, 0xF5u);
+    write_reg(&ym, 0x14u, 0x0Fu);
+    for (unsigned i = 0; i < 448u; ++i)
+        (void)qm_ym2151_sample(&ym);
+    assert(qm_ym2151_status(&ym, 1000u) == 0x03u);
+
+    write_reg(&ym, 0x14u, 0x2Fu); /* Reset B; A must stay set. */
+    assert((qm_ym2151_status(&ym, 1000u) & 0x01u) != 0u);
+    assert((qm_ym2151_status(&ym, 1000u) & 0x02u) == 0u);
+    assert(qm_ym2151_irq(&ym));
+
+    write_reg(&ym, 0x14u, 0x1Fu); /* Reset A. */
+    assert(qm_ym2151_status(&ym, 1000u) == 0x00u);
+    assert(!qm_ym2151_irq(&ym));
+
+    /* A timer that is loaded but not enabled sets the status bit at its period
+     * and never raises the IRQ. */
+    qm_ym2151_reset(&ym);
+    write_reg(&ym, 0x10u, 0x90u);
+    write_reg(&ym, 0x11u, 0x00u);
+    write_reg(&ym, 0x14u, 0x01u); /* Load timer A, IRQ enable off. */
+    for (unsigned i = 0; i < 448u; ++i)
+        (void)qm_ym2151_sample(&ym);
+    assert((qm_ym2151_status(&ym, 1000u) & 0x01u) != 0u);
+    assert(!qm_ym2151_irq(&ym));
+    write_reg(&ym, 0x14u, 0x05u); /* Enable A; the held flag raises the line. */
+    assert(qm_ym2151_irq(&ym));
+    write_reg(&ym, 0x14u, 0x15u); /* Reset A. */
+    assert(!qm_ym2151_irq(&ym));
+}
+
 /* The declared ratio: one output sample advances one or two natives, and the
  * accumulator advances exactly 614400/715909 per output over a long run. */
 static void resampler_ratio_case(void)
@@ -264,6 +373,9 @@ int main(void)
     pan_case();
     inert_modulation_case();
     status_case();
+    timer_case();
+    busy_case();
+    mode_bits_case();
     resampler_ratio_case();
     resampler_interpolation_case();
     return 0;

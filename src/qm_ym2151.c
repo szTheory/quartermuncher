@@ -9,8 +9,9 @@
  * the rate steps, the key scaling and the busy/noise/LFO handling are project
  * choices bounded to the observed retail route. LFO 0x18-0x1B and noise 0x0F
  * are stored and inert here because the retail program never enables them;
- * PMS/AMS 0x38-0x3F are stored zeros. Timers, status and the level IRQ land in
- * the timer plan. No floating point, no sin()/exp(): only static integer
+ * PMS/AMS 0x38-0x3F are stored zeros. Timer A/B, the status byte, the data-write
+ * busy window and the level IRQ live here; the bus ORs the YM level into its
+ * held Z80 line. No floating point, no sin()/exp(): only static integer
  * tables and fixed-width arithmetic. */
 #include "qm_ym2151.h"
 
@@ -19,7 +20,11 @@
 enum {
     QM_YM_ENV_MAX = 32767,      /* Q15 full envelope level. */
     QM_YM_WAVE_STEPS = 64,      /* Quarter-wave table entries. */
-    QM_YM_PITCH_DIVISOR = 55930391 /* mHz per 55,930.390625 Hz native sample. */
+    QM_YM_PITCH_DIVISOR = 55930391, /* mHz per 55,930.390625 Hz native sample. */
+    /* One native sample is 64 master clocks: ceil(64 * 10000000 / 3579545) is
+     * 179 main cycles. Busy is anchored in main cycles so a data write just
+     * before a native boundary still keeps the full window. */
+    QM_YM_BUSY_MAIN_CYCLES = 179
 };
 
 /* Envelope stages. */
@@ -180,6 +185,56 @@ static void key_on(qm_ym2151 *ym, uint8_t data)
         ym->keyed = (uint8_t)(ym->keyed & (uint8_t)~(1u << channel));
 }
 
+/* 0x10/0x11 form a 10-bit timer A value; 0x12 is the 8-bit timer B value. */
+static void write_timer_value(qm_ym2151 *ym, uint8_t reg, uint8_t value)
+{
+    if (reg == 0x10u) {
+        ym->timer_a_value = (uint16_t)(((uint32_t)value << 2) |
+                                       ((uint32_t)ym->timer_a_value & 3u));
+    } else if (reg == 0x11u) {
+        ym->timer_a_value = (uint16_t)((ym->timer_a_value & 0x3FCu) |
+                                       ((uint16_t)value & 3u));
+    } else if (reg == 0x12u) {
+        ym->timer_b_value = value;
+    } else {
+        return; /* 0x13 is stored and unused. */
+    }
+    ym->timer_a_period = 1024u - (uint32_t)ym->timer_a_value;
+    ym->timer_b_period = 16u * (256u - (uint32_t)ym->timer_b_value);
+}
+
+/* Register 0x14: load A/B = bits 0/1, enable A/B = bits 2/3, reset A/B =
+ * bits 4/5 and CSM = bit 7. A reset bit clears that timer's flag. A load bit
+ * starts and reloads its timer on the rising edge only, so the retail
+ * 0x1F/0x2F acknowledgement writes keep both timers free-running instead of
+ * restarting timer B on every timer A service. A cleared load bit stops it. */
+static void write_mode(qm_ym2151 *ym, uint8_t value)
+{
+    uint8_t previous = ym->timer_mode;
+    ym->timer_mode = value;
+    ym->timer_enable = (uint8_t)(((value & 0x04u) != 0u ? 1u : 0u) |
+                                 ((value & 0x08u) != 0u ? 2u : 0u));
+    if ((value & 0x10u) != 0u)
+        ym->timer_a_flag = false;
+    if ((value & 0x20u) != 0u)
+        ym->timer_b_flag = false;
+
+    bool load_a = (value & 0x01u) != 0u;
+    bool load_b = (value & 0x02u) != 0u;
+    if (load_a && (previous & 0x01u) == 0u) {
+        ym->timer_a_remaining = ym->timer_a_period;
+        ym->timer_a_running = true;
+    } else if (!load_a) {
+        ym->timer_a_running = false;
+    }
+    if (load_b && (previous & 0x02u) == 0u) {
+        ym->timer_b_remaining = ym->timer_b_period;
+        ym->timer_b_running = true;
+    } else if (!load_b) {
+        ym->timer_b_running = false;
+    }
+}
+
 static void write_data(qm_ym2151 *ym, uint8_t value)
 {
     uint8_t reg = ym->address;
@@ -188,10 +243,17 @@ static void write_data(qm_ym2151 *ym, uint8_t value)
         key_on(ym, value);
         return;
     }
+    if (reg == 0x14u) {
+        write_mode(ym, value);
+        return;
+    }
+    if (reg >= 0x10u && reg <= 0x13u) {
+        write_timer_value(ym, reg, value);
+        return;
+    }
     if (reg < 0x20u) {
-        /* 0x0F noise, 0x10-0x14 timers and 0x18-0x1B LFO are bounded file
-         * entries. Noise and LFO are inert on this route; the timer plan owns
-         * 0x10-0x14 and the busy flag. */
+        /* 0x0F noise and 0x18-0x1B LFO are bounded file entries, stored and
+         * inert on this route. */
         return;
     }
     if (reg < 0x28u) {
@@ -265,14 +327,18 @@ void qm_ym2151_reset(qm_ym2151 *ym)
             ym->ops[channel][op].tl_gain = 32767u;
             ym->ops[channel][op].sustain = d1l_table[0];
         }
+    /* Timer register defaults: value 0 gives 1024 and 4096 native samples. */
+    ym->timer_a_period = 1024u;
+    ym->timer_b_period = 16u * 256u;
 }
 
 void qm_ym2151_write(qm_ym2151 *ym, uint8_t value, bool is_data, uint64_t now_main_cycle)
 {
-    (void)now_main_cycle; /* The busy window is anchored by the timer plan. */
     if (!ym)
         return;
     if (is_data) {
+        /* Only a data write marks the chip busy; an address write does not. */
+        ym->busy_until_cycle = now_main_cycle + (uint64_t)QM_YM_BUSY_MAIN_CYCLES;
         write_data(ym, value);
         return;
     }
@@ -281,23 +347,56 @@ void qm_ym2151_write(qm_ym2151 *ym, uint8_t value, bool is_data, uint64_t now_ma
 
 uint8_t qm_ym2151_status(const qm_ym2151 *ym, uint64_t now_main_cycle)
 {
-    (void)ym;
-    (void)now_main_cycle;
-    /* Busy (bit 7) and the timer flags (bits 1 and 0) land with the timer plan;
-     * a fresh device must read zero so the authored status control holds. */
-    return 0;
+    if (!ym)
+        return 0;
+    uint8_t status = 0;
+    if (now_main_cycle < ym->busy_until_cycle)
+        status = (uint8_t)(status | 0x80u);
+    if (ym->timer_b_flag)
+        status = (uint8_t)(status | 0x02u);
+    if (ym->timer_a_flag)
+        status = (uint8_t)(status | 0x01u);
+    return status;
 }
 
 bool qm_ym2151_irq(const qm_ym2151 *ym)
 {
-    (void)ym;
-    return false;
+    if (!ym)
+        return false;
+    return ((ym->timer_enable & 1u) != 0u && ym->timer_a_flag) ||
+           ((ym->timer_enable & 2u) != 0u && ym->timer_b_flag);
+}
+
+/* One native-sample advance of the timers. Each timer fires at most once per
+ * call and reloads its bounded period, so there is no unbounded catch-up. */
+static void advance_timers(qm_ym2151 *ym)
+{
+    if (ym->timer_a_running && ym->timer_a_remaining > 0u) {
+        --ym->timer_a_remaining;
+        if (ym->timer_a_remaining == 0u) {
+            ym->timer_a_flag = true;
+            ++ym->timer_a_expiries;
+            ym->timer_a_remaining = ym->timer_a_period;
+        }
+    }
+    if (ym->timer_b_running && ym->timer_b_remaining > 0u) {
+        --ym->timer_b_remaining;
+        if (ym->timer_b_remaining == 0u) {
+            ym->timer_b_flag = true;
+            ++ym->timer_b_expiries;
+            ym->timer_b_remaining = ym->timer_b_period;
+        }
+    }
 }
 
 void qm_ym2151_sync(qm_ym2151 *ym, uint64_t native_index)
 {
-    if (ym && native_index > ym->native_index)
-        ym->native_index = native_index;
+    if (!ym)
+        return;
+    while (ym->native_index < native_index) {
+        advance_timers(ym);
+        ++ym->native_index;
+    }
 }
 
 static void envelope_step(qm_ym2151_operator *o)
@@ -421,6 +520,7 @@ int32_t qm_ym2151_sample(qm_ym2151 *ym)
 {
     if (!ym)
         return 0;
+    advance_timers(ym);
     int32_t mix = 0;
     for (unsigned channel = 0; channel < QM_YM2151_CHANNELS; ++channel)
         mix += channel_sample(ym, channel);
