@@ -414,6 +414,59 @@ static void im1_case(void)
     assert(first == second);
 }
 
+/* The digest replay control: the same twelve-frame authored scene twice from
+ * fresh machines must yield an identical sound-state digest and an identical
+ * FNV-1a 64 fold over the 16-bit little-endian PCM byte stream. */
+static const uint32_t digest_buttons[] = {
+    QM_P1_START, QM_P1_COIN, QM_P1_COIN, QM_P1_START, QM_P1_RIGHT
+};
+
+static uint64_t pcm_fold(uint64_t hash, int16_t sample)
+{
+    uint16_t word = (uint16_t)sample;
+    hash = (hash ^ (uint64_t)(word & 0xFFu)) * UINT64_C(0x100000001b3);
+    hash = (hash ^ (uint64_t)(word >> 8)) * UINT64_C(0x100000001b3);
+    return hash;
+}
+
+static uint64_t digest_scene(uint64_t *pcm_out)
+{
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(0);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(fixture, 0, PHASE2_BYTES);
+    free(fixture);
+    assert(qm_machine_reset(machine));
+
+    uint64_t pcm = UINT64_C(0xcbf29ce484222325);
+    qm_frame frame = {0};
+    for (size_t i = 0; i < 12; ++i) {
+        uint32_t input = i < sizeof(digest_buttons) / sizeof(digest_buttons[0])
+                       ? digest_buttons[i] : 0;
+        assert(qm_machine_run_frame(machine, input, &frame));
+        for (size_t s = 0; s < frame.pcm_count; ++s)
+            pcm = pcm_fold(pcm, frame.pcm[s]);
+    }
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    uint64_t digest = qm_sound_bus_digest(sound);
+    qm_machine_destroy(machine);
+    *pcm_out = pcm;
+    return digest;
+}
+
+static void digest_replay_case(void)
+{
+    uint64_t first_pcm = 0, second_pcm = 0;
+    uint64_t first = digest_scene(&first_pcm);
+    uint64_t second = digest_scene(&second_pcm);
+    assert(first != 0);
+    assert(first_pcm != 0);
+    assert(first == second);
+    assert(first_pcm == second_pcm);
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -451,5 +504,6 @@ int main(void)
     latch_case();
     read_twice_case();
     im1_case();
+    digest_replay_case();
     return 0;
 }
