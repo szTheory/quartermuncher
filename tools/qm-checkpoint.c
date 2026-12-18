@@ -259,7 +259,7 @@ static bool read_route_inputs(const char *path, unsigned frames, uint32_t *butto
         unsigned first = 0, last = 0;
         int items = sscanf(line + offset, "%31s %31s %u %u %7s", keyword, control,
                            &first, &last, trailer);
-        if (items == 1 && strcmp(keyword, "mark") == 0)
+        if (strcmp(keyword, "mark") == 0)
             continue;
         if (items != 4 || strcmp(keyword, "press") != 0) {
             ok = false;
