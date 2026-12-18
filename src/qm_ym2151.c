@@ -260,8 +260,11 @@ void qm_ym2151_reset(qm_ym2151 *ym)
         return;
     memset(ym, 0, sizeof(*ym));
     for (unsigned channel = 0; channel < QM_YM2151_CHANNELS; ++channel)
-        for (unsigned op = 0; op < QM_YM2151_OPERATORS; ++op)
+        for (unsigned op = 0; op < QM_YM2151_OPERATORS; ++op) {
+            /* Register defaults: TL 0 is full gain and D1L 0 is 0 dB. */
             ym->ops[channel][op].tl_gain = 32767u;
+            ym->ops[channel][op].sustain = d1l_table[0];
+        }
 }
 
 void qm_ym2151_write(qm_ym2151 *ym, uint8_t value, bool is_data, uint64_t now_main_cycle)

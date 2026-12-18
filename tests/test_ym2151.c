@@ -91,6 +91,7 @@ static void reset_case(void)
             assert(ym.ops[channel][op].step == 0u);
             assert(ym.ops[channel][op].env == 0u);
             assert(ym.ops[channel][op].tl_gain == 32767u);
+            assert(ym.ops[channel][op].sustain == 32767u);
             assert(ym.ops[channel][op].stage == 0u);
             assert(!ym.ops[channel][op].keyed);
         }
