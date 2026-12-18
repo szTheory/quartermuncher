@@ -37,6 +37,7 @@ struct qm_machine {
     unsigned step_cycles_left;
     qm_fault fault;
     qm_cps_b_read cps_b_read;
+    qm_probe_state probe;
     qm_graphics_observer graphics_observer;
     void *graphics_context;
     bool loaded;
@@ -126,6 +127,7 @@ void qm_machine_install_cart(qm_machine *machine, qm_cartridge *cart)
     machine->cycles = 0;
     machine->fault = (qm_fault){0};
     machine->cps_b_read = (qm_cps_b_read){0};
+    machine->probe = (qm_probe_state){0};
 }
 
 const qm_cartridge *qm_machine_cartridge(const qm_machine *machine)
@@ -167,6 +169,7 @@ bool qm_machine_reset(qm_machine *machine)
     machine->locked_coins = 0; /* Nothing is locked until the guest writes. */
     machine->fault = (qm_fault){0};
     machine->cps_b_read = (qm_cps_b_read){0};
+    machine->probe = (qm_probe_state){0};
     machine->pending_irq = false;
     /* The pinned reference raises retail IRQ2 at whole frame periods. The
      * authored diagnostic keeps its vblank at line 240 of each period. */
@@ -211,6 +214,11 @@ qm_cpu_bus qm_machine_bus(const qm_machine *machine)
 qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine)
 {
     return machine->cps_b_read;
+}
+
+qm_probe_state qm_machine_probe_state(const qm_machine *machine)
+{
+    return machine->probe;
 }
 
 void qm_machine_observe_graphics(qm_machine *machine, qm_graphics_observer observer,
@@ -324,10 +332,21 @@ static bool device_read(qm_machine *machine, uint32_t address, unsigned size, ui
     return false;
 }
 
+/* Record an accepted sound latch write for the probe snapshot only. */
+static void record_latch(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
+{
+    machine->probe.have_latch = true;
+    machine->probe.latch_cycle = machine->cycles;
+    machine->probe.latch_address = address;
+    machine->probe.latch_value = value;
+    machine->probe.latch_size = (uint8_t)size;
+}
+
 static bool device_write(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
 {
     if (size == 2 && machine->cart->interactive && address == 0x800180) {
         qm_sound_command(&machine->sound, (uint8_t)value);
+        record_latch(machine, address, size, value);
     } else if (machine->cart->cps_startup &&
                ((size == 1 && address >= 0x800030 && address <= 0x800037) ||
                 (size == 2 && address == 0x800030))) {
@@ -340,6 +359,7 @@ static bool device_write(qm_machine *machine, uint32_t address, unsigned size, u
         }
     } else if (size == 2 && retail_board(machine) && address == 0x800180) {
         /* The sound latch is accepted and discarded: no sound is emulated. */
+        record_latch(machine, address, size, value);
     } else if (!has_video(machine) ||
                !(size == 1 ? qm_video_write_ram_byte(&machine->video, address, (uint8_t)value)
                            : qm_video_write(&machine->video, address, value))) {
@@ -502,6 +522,9 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
             if (machine->pending_irq && IRQ_LEVEL > mask) {
                 machine->step_cycles_left = qm_cpu_exception(&machine->cpu, IRQ_LEVEL);
                 machine->pending_irq = false;
+                machine->probe.have_irq = true;
+                machine->probe.irq_cycle = machine->cycles;
+                machine->probe.irq_level = (uint8_t)IRQ_LEVEL;
             } else if (machine->cpu.stopped) {
                 if ((IRQ_LEVEL > mask || machine->cart->interactive || retail_board(machine)) &&
                     machine->vblank_scheduled && machine->next_vblank < deadline) {

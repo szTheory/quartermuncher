@@ -4,6 +4,8 @@
 #include "qm_machine.h"
 
 #include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
@@ -32,6 +34,146 @@ static bool progress_logged;
 static uint64_t retail_cycles;
 static uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
 
+/* Probe-only instrumentation for the declared 60-second route. None of this
+ * reaches the guest, a frame, or any run result: it is read back only to emit
+ * one log line when QM_PROBE names a run. */
+enum {
+    PROBE_WINDOW = 60,
+    PROBE_SEEN_SLOTS = 4096 /* Above the 3,600-frame declared maximum. */
+};
+static bool probe_enabled;
+static unsigned long probe_frames;
+static uint32_t probe_ring[PROBE_WINDOW];
+static unsigned probe_ring_count;
+static struct {
+    uint32_t pc;
+    uint64_t frame;
+} probe_seen[PROBE_SEEN_SLOTS];
+static unsigned probe_seen_count;
+static bool probe_seen_overflow;
+
+static void reset_probe(void)
+{
+    probe_frames = 0;
+    probe_ring_count = 0;
+    probe_seen_count = 0;
+    probe_seen_overflow = false;
+    memset(probe_ring, 0, sizeof(probe_ring));
+    memset(probe_seen, 0, sizeof(probe_seen));
+}
+
+/* Record the frame boundary the just-completed frame ended on. */
+static void record_probe_frame(void)
+{
+    if (!probe_enabled)
+        return;
+    ++probe_frames;
+    uint32_t pc = qm_machine_cpu_state(machine).pc;
+    probe_ring[(size_t)(probe_frames % PROBE_WINDOW)] = pc;
+    if (probe_ring_count < PROBE_WINDOW)
+        ++probe_ring_count;
+    for (unsigned i = 0; i < probe_seen_count; ++i) {
+        if (probe_seen[i].pc == pc)
+            return;
+    }
+    if (probe_seen_count < PROBE_SEEN_SLOTS) {
+        probe_seen[probe_seen_count].pc = pc;
+        probe_seen[probe_seen_count].frame = probe_frames;
+        ++probe_seen_count;
+    } else {
+        /* A declared run cannot saturate this table; if it ever does, the
+         * classification fails safe to running. */
+        probe_seen_overflow = true;
+    }
+}
+
+static uint64_t probe_first_seen(uint32_t pc, uint64_t fallback)
+{
+    for (unsigned i = 0; i < probe_seen_count; ++i) {
+        if (probe_seen[i].pc == pc)
+            return probe_seen[i].frame;
+    }
+    return fallback;
+}
+
+static const char *fault_name(qm_fault_kind kind)
+{
+    switch (kind) {
+    case QM_FAULT_ALIGNMENT: return "alignment";
+    case QM_FAULT_BUS: return "bus";
+    case QM_FAULT_VECTOR: return "vector";
+    case QM_FAULT_FRAME: return "frame";
+    case QM_FAULT_OPCODE: return "opcode";
+    case QM_FAULT_CPU_STATE: return "cpu-state";
+    case QM_FAULT_SOUND: return "sound";
+    case QM_FAULT_NONE: break;
+    }
+    return "none";
+}
+
+/* One path-free key=value line for the declared record. */
+static void emit_probe(void)
+{
+    if (!probe_enabled || !machine)
+        return;
+    qm_run_result run = qm_machine_run_until(machine, 0);
+    qm_probe_state probe = qm_machine_probe_state(machine);
+    qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    bool faulted = run.state == QM_RUN_FAULT;
+    const char *fault = faulted ? fault_name(run.fault.kind) : "none";
+    const char *cpu_name = faulted && run.fault.kind == QM_FAULT_SOUND ? "sound" : "main";
+    uint32_t pc = faulted ? run.fault.pc : cpu.pc;
+
+    unsigned window = probe_frames < PROBE_WINDOW ? (unsigned)probe_frames
+                                                  : (unsigned)PROBE_WINDOW;
+    uint64_t window_start = window ? probe_frames - (unsigned long)window + 1 : 0;
+    uint32_t distinct[PROBE_WINDOW];
+    unsigned pcs = 0;
+    unsigned new_pcs = 0;
+    for (unsigned i = 0; i < window; ++i) {
+        uint64_t frame = probe_frames - (unsigned long)window + 1 + i;
+        uint32_t window_pc = probe_ring[(size_t)(frame % PROBE_WINDOW)];
+        bool seen = false;
+        for (unsigned j = 0; j < pcs; ++j) {
+            if (distinct[j] == window_pc) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+            distinct[pcs++] = window_pc;
+    }
+    for (unsigned j = 0; j < pcs; ++j) {
+        if (probe_first_seen(distinct[j], window_start) >= window_start)
+            ++new_pcs;
+    }
+
+    const char *stop;
+    if (faulted)
+        stop = "fault";
+    else if (probe_seen_overflow || new_pcs != 0 || pcs > 64)
+        stop = "running";
+    else
+        stop = "waiting";
+
+    char latch[48] = "none";
+    char irq[48] = "none";
+    if (probe.have_latch)
+        snprintf(latch, sizeof(latch), "%" PRIu64 ":%06" PRIx32 ":%u:%04x",
+                 probe.latch_cycle, probe.latch_address, (unsigned)probe.latch_size,
+                 (unsigned)probe.latch_value);
+    if (probe.have_irq)
+        snprintf(irq, sizeof(irq), "%" PRIu64 ":%u", probe.irq_cycle,
+                 (unsigned)probe.irq_level);
+    if (logger)
+        logger(RETRO_LOG_INFO,
+               "probe cpu=%s stop=%s frames=%lu cycles=%" PRIu64
+               " pc=%06" PRIx32 " address=%06" PRIx32 " opcode=%04x fault=%s"
+               " last_latch=%s last_irq=%s window=60 pcs=%u new_pcs=%u\n",
+               cpu_name, stop, probe_frames, run.cycles, pc, run.fault.address,
+               (unsigned)run.fault.opcode, fault, latch, irq, pcs, new_pcs);
+}
+
 void retro_set_environment(retro_environment_t callback)
 {
     environment = callback;
@@ -59,6 +201,7 @@ void retro_init(void)
 
 void retro_unload_game(void)
 {
+    emit_probe();
     qm_machine_destroy(machine);
     machine = NULL;
     first_frame = false;
@@ -67,6 +210,8 @@ void retro_unload_game(void)
     progress_logged = false;
     retail_cycles = 0;
     silent_clock = 0;
+    probe_enabled = false;
+    reset_probe();
 }
 
 void retro_deinit(void)
@@ -149,6 +294,8 @@ bool retro_load_game(const struct retro_game_info *game)
         return false;
     }
     retro_unload_game();
+    const char *probe = getenv("QM_PROBE");
+    probe_enabled = probe && probe[0] != '\0' && strcmp(probe, "0") != 0;
     machine = candidate;
     retail = ffight;
     install_input_descriptors();
@@ -173,6 +320,7 @@ void retro_reset(void)
         progress_logged = false;
         retail_cycles = 0;
         silent_clock = 0;
+        reset_probe();
     }
 }
 
@@ -291,6 +439,7 @@ void retro_run(void)
         logger(RETRO_LOG_INFO, "QuarterMuncher completed guest frame at cycle %llu\n",
                (unsigned long long)frame.cycles);
     first_frame = true;
+    record_probe_frame();
 }
 
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }

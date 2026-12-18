@@ -16,6 +16,7 @@ enum {
     PIXELS = WIDTH * HEIGHT,
     FRAME_BYTES = PIXELS * 4,
     FRAME_LIMIT = 1789,
+    PROBE_LIMIT = 3600,
     CONTENT_LIMIT = 0x350008, /* The prepared bundle is the largest content. */
     PRESS_LIMIT = 64,
     MARK_LIMIT = 16,
@@ -28,6 +29,11 @@ static uint32_t screen[PIXELS];
 static bool have_video;
 static bool bad_video;
 static bool guest_stopped;
+
+/* The one probe record a --probe run carries back from the core. */
+static char probe_line[512];
+static unsigned probe_lines;
+static bool have_probe;
 
 /* Retail content must deliver one batch of silence per call, at the frame
  * rate of 167680 cycles of a 10 MHz clock and 48000 samples per second. */
@@ -65,6 +71,11 @@ static void on_log(enum retro_log_level level, const char *format, ...)
     if (strstr(line, "guest stopped")) {
         guest_stopped = true;
         fputs(line, stdout);
+    }
+    if (strncmp(line, "probe ", 6) == 0) {
+        ++probe_lines;
+        have_probe = true;
+        snprintf(probe_line, sizeof(probe_line), "%s", line);
     }
 }
 
@@ -530,6 +541,58 @@ static int sweep(const char *core, const char *content, const char *directory)
                                                                           : EXIT_FAILURE;
 }
 
+/* Run the declared probe bound and judge its one record: every declared field
+ * is present, the frames agree with the run, and the class fits its counts. */
+static int probe(const char *core, const char *content, const char *frame_text)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
+        return refuse("probe frame is outside 1..3600");
+    if (setenv("QM_PROBE", "1", 1) != 0)
+        return refuse("probe environment could not be set");
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0)
+        return status;
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    if (probe_lines != 1 || !have_probe)
+        return refuse("probe record is missing or repeated");
+    static const char *const required[] = {
+        " cpu=", " stop=", " frames=", " cycles=", " pc=", " address=",
+        " opcode=", " fault=", " last_latch=", " last_irq=", " window=60",
+        " pcs=", " new_pcs="
+    };
+    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+        if (!strstr(probe_line, required[i]))
+            return refuse("probe record lacks a declared field");
+    }
+    const char *stop = strstr(probe_line, " stop=");
+    const char *fault = strstr(probe_line, " fault=");
+    const char *pcs = strstr(probe_line, " pcs=");
+    const char *new_pcs = strstr(probe_line, " new_pcs=");
+    const char *frames = strstr(probe_line, " frames=");
+    if (!stop || !fault || !pcs || !new_pcs || !frames)
+        return refuse("probe record lacks a declared field");
+    stop += strlen(" stop=");
+    unsigned long pcs_value = strtoul(pcs + strlen(" pcs="), NULL, 10);
+    unsigned long new_value = strtoul(new_pcs + strlen(" new_pcs="), NULL, 10);
+    if (strtoul(frames + strlen(" frames="), NULL, 10) != count)
+        return refuse("probe record frames disagree with the run");
+    if (strncmp(stop, "waiting", 7) == 0) {
+        if (new_value != 0 || pcs_value > 64)
+            return refuse("probe waiting class contradicts its counts");
+    } else if (strncmp(stop, "fault", 5) == 0) {
+        if (strncmp(fault + strlen(" fault="), "none", 4) == 0)
+            return refuse("probe fault class lacks a fault");
+    } else if (strncmp(stop, "running", 7) != 0) {
+        return refuse("probe record has an unknown stop class");
+    }
+    fputs(probe_line, stdout);
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 5 && strcmp(argv[3], "--route") == 0) {
@@ -540,6 +603,8 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
+    if (argc == 5 && strcmp(argv[3], "--probe") == 0)
+        return probe(argv[1], argv[2], argv[4]);
     if (argc == 6 && strcmp(argv[3], "--capture") == 0)
         return capture(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 9 && strcmp(argv[3], "--match") == 0)
@@ -547,6 +612,7 @@ int main(int argc, char **argv)
     if (argc == 5 && strcmp(argv[3], "--sweep") == 0)
         return sweep(argv[1], argv[2], argv[4]);
     fputs("usage: qm-witness CORE CONTENT [--route FILE] --capture FRAME OUT\n"
+          "       qm-witness CORE CONTENT [--route FILE] --probe FRAMES\n"
           "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n"
           "       qm-witness CORE CONTENT --route FILE --sweep REFDIR\n",
           stderr);

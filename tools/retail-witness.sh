@@ -11,16 +11,23 @@ usage()
         '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
         '       tools/retail-witness.sh --state-selftest BUNDLE' \
         '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' \
+        '       tools/retail-witness.sh [--route FILE] --probe BUNDLE FRAMES' \
         '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
     exit 2
 }
 
 route=
 if [ "${1:-}" = --route ]; then
-    [ "$#" -eq 7 ] && [ -n "$2" ] || usage
+    # A route prefix is admitted only by the default match mode and --probe;
+    # every other mode refuses it instead of silently ignoring it.
+    [ -n "$2" ] || usage
     route=$2
     shift 2
-    case $1 in --* | '') usage ;; esac
+    case $1 in
+        --probe) [ "$#" -eq 3 ] || usage ;;
+        --* | '') usage ;;
+        *) [ "$#" -eq 5 ] || usage ;;
+    esac
 fi
 
 case "${1:-}" in
@@ -35,6 +42,14 @@ case "${1:-}" in
         case $3 in '' | *[!0-9]* | 0*) usage ;; esac
         if [ "${#3}" -gt 4 ] || [ "$3" -gt 1789 ]; then
             printf '%s\n' 'frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --probe)
+        [ "$#" -eq 3 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 4 ] || [ "$3" -gt 3600 ]; then
+            printf '%s\n' 'probe frame cap refused' >&2
             exit 2
         fi
         ;;
@@ -330,6 +345,13 @@ case $1 in
     ;;
 --frontend)
     frontend "$2" "$3" "$4"
+    ;;
+--probe)
+    if [ -n "$route" ]; then
+        witness "$2" --route "$route" --probe "$3"
+    else
+        witness "$2" --probe "$3"
+    fi
     ;;
 --state)
     checkpoint --compare "$2" "$3"

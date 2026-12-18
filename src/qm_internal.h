@@ -50,6 +50,22 @@ typedef struct {
 
 qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine);
 
+/* Probe-only by-value snapshot of the last accepted sound latch write and the
+ * last sound interrupt taken. Non-semantic: the machine never reads it back and
+ * no guest or run result depends on it. */
+typedef struct {
+    bool have_latch;
+    uint64_t latch_cycle;
+    uint32_t latch_address;
+    uint16_t latch_value;
+    uint8_t latch_size;
+    bool have_irq;
+    uint64_t irq_cycle;
+    uint8_t irq_level;
+} qm_probe_state;
+
+qm_probe_state qm_machine_probe_state(const qm_machine *machine);
+
 typedef struct {
     uint32_t pc;
     uint32_t address;
