@@ -7,6 +7,8 @@
  * the pending first half, the counters and the native index so a reset
  * contributes exactly zero. That divergence is exercised by reset_case. */
 #include "qm_oki.h"
+#include "qm_resampler.h"
+#include "qm_sound_bus.h"
 
 #include <assert.h>
 #include <string.h>
@@ -379,6 +381,119 @@ static void pin7_case(void)
     assert(oki.voice[0].count == before.count);
     assert(oki.voice[0].volume == before.volume);
     assert(oki.voice[0].playing == before.playing);
+    assert(qm_oki_divisor(&oki) == 165u);
+
+    /* Restoring pin 7 high mid-playback also leaves every field untouched. */
+    qm_oki_pin7(&oki, true);
+    assert(qm_oki_divisor(&oki) == 132u);
+    assert(oki.voice[0].signal == before.signal);
+    assert(oki.voice[0].step == before.step);
+    assert(oki.voice[0].sample == before.sample);
+    assert(oki.voice[0].playing == before.playing);
+}
+
+/* Both OKI ratios are the exact reduced fraction of (1,000,000 / divisor) to
+ * 48 kHz: pin 7 high is 625/3960 (= 125/792) and low is 500/3960 (= 125/990).
+ * The absolute position is index * step / den, with the fraction in 0..den-1,
+ * over 1001 consecutive output indices for each divisor. */
+static void resampler_ratio_case(void)
+{
+    assert(QM_OKI_DIVISOR_PIN7_HIGH == 132);
+    assert(QM_OKI_DIVISOR_PIN7_LOW == 165);
+    assert(QM_SOUND_OKI_STEP_PIN7_HIGH == 625);
+    assert(QM_SOUND_OKI_STEP_PIN7_LOW == 500);
+    assert(QM_SOUND_OKI_RESAMPLE_DEN == 3960);
+    /* 625/3960 = (1,000,000/132)/48,000 and 500/3960 = (1,000,000/165)/48,000,
+     * cross-multiplied so the equality is exact integer arithmetic. */
+    assert((uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH * (uint64_t)QM_AUDIO_RATE *
+               (uint64_t)QM_OKI_DIVISOR_PIN7_HIGH ==
+           (uint64_t)QM_OKI_NATIVE_HZ * (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN);
+    assert((uint64_t)QM_SOUND_OKI_STEP_PIN7_LOW * (uint64_t)QM_AUDIO_RATE *
+               (uint64_t)QM_OKI_DIVISOR_PIN7_LOW ==
+           (uint64_t)QM_OKI_NATIVE_HZ * (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN);
+
+    const uint64_t steps[2] = {(uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH,
+                               (uint64_t)QM_SOUND_OKI_STEP_PIN7_LOW};
+    for (unsigned r = 0; r < 2; ++r) {
+        qm_resampler resampler;
+        qm_resampler_init(&resampler, steps[r],
+                          (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN);
+        uint64_t last = 0;
+        for (uint64_t index = 0; index < 1001u; ++index) {
+            uint64_t native_index = 0;
+            uint32_t fraction = 0;
+            qm_resampler_position(&resampler, index, &native_index, &fraction);
+            uint64_t product = index * steps[r];
+            assert(native_index ==
+                   product / (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN);
+            assert(fraction ==
+                   (uint32_t)(product % (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN));
+            assert(fraction < (uint32_t)QM_SOUND_OKI_RESAMPLE_DEN);
+            last = native_index;
+        }
+        assert(last == (uint64_t)1000u * steps[r] /
+                           (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN);
+    }
+}
+
+/* An anchor is phase-preserving: the position at the anchored index is
+ * bit-for-bit what it already was, and every following index continues from it.
+ * After a step change the next index advances by exactly the new step. */
+static void resampler_anchor_case(void)
+{
+    const uint64_t den = (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN;
+    qm_resampler reference;
+    qm_resampler anchored;
+    qm_resampler_init(&reference, (uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH, den);
+    qm_resampler_init(&anchored, (uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH, den);
+    qm_resampler_anchor(&anchored, 350u);
+    for (uint64_t index = 350u; index < 1001u; ++index) {
+        uint64_t ref_native = 0;
+        uint64_t anchored_native = 0;
+        uint32_t ref_fraction = 0;
+        uint32_t anchored_fraction = 0;
+        qm_resampler_position(&reference, index, &ref_native, &ref_fraction);
+        qm_resampler_position(&anchored, index, &anchored_native,
+                              &anchored_fraction);
+        assert(anchored_native == ref_native);
+        assert(anchored_fraction == ref_fraction);
+    }
+
+    /* A rate change: anchor at index 500 under step 625, change only the step,
+     * and the position at 500 is unchanged while 501 advances by 500. */
+    qm_resampler rate;
+    qm_resampler_init(&rate, (uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH, den);
+    uint64_t at_anchor = 0;
+    uint32_t at_anchor_fraction = 0;
+    qm_resampler_position(&rate, 500u, &at_anchor, &at_anchor_fraction);
+    qm_resampler_anchor(&rate, 500u);
+    rate.step = (uint64_t)QM_SOUND_OKI_STEP_PIN7_LOW;
+    uint64_t after_anchor = 0;
+    uint32_t after_anchor_fraction = 0;
+    qm_resampler_position(&rate, 500u, &after_anchor, &after_anchor_fraction);
+    assert(after_anchor == at_anchor);
+    assert(after_anchor_fraction == at_anchor_fraction);
+    uint64_t next_native = 0;
+    uint32_t next_fraction = 0;
+    qm_resampler_position(&rate, 501u, &next_native, &next_fraction);
+    assert(next_native * den + (uint64_t)next_fraction ==
+           500u * (uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH +
+               (uint64_t)QM_SOUND_OKI_STEP_PIN7_LOW);
+}
+
+/* No point sampling: a two-value ramp at a fractional position is strictly
+ * between the taps under the OKI denominator. */
+static void resampler_interpolate_case(void)
+{
+    const uint64_t den = (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN;
+    static const uint32_t fractions[] = {40u, 1320u, 1980u, 3959u};
+    for (size_t i = 0; i < sizeof(fractions) / sizeof(fractions[0]); ++i) {
+        int32_t value = qm_resampler_interpolate(100, 200, fractions[i], den);
+        assert(value > 100 && value < 200);
+    }
+    assert(qm_resampler_interpolate(-500, 500, 1980u, den) == 0);
+    assert(qm_resampler_interpolate(-500, 500, 1980u, den) > -500);
+    assert(qm_resampler_interpolate(-500, 500, 1980u, den) < 500);
 }
 
 int main(void)
@@ -391,5 +506,8 @@ int main(void)
     adpcm_case();
     ignore_start_case();
     pin7_case();
+    resampler_ratio_case();
+    resampler_anchor_case();
+    resampler_interpolate_case();
     return 0;
 }

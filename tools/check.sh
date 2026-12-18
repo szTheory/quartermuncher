@@ -58,8 +58,11 @@ version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$source_root/packaging/q
 ./test-sound-bus
 "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_ym2151.c" -o test-ym2151
 ./test-ym2151
-"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" "$source_root/src/qm_oki.c" "$source_root/tests/test_oki.c" -o test-oki
+"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_oki.c" -o test-oki
 ./test-oki
+# The resampler path is integer-only: no floating type in its implementation.
+! grep -Eq '\b(float|double)\b' "$source_root/src/qm_resampler.c"
+printf '%s\n' 'resampler is integer-only'
 # Mutation control: without the marked line, the named test must fail. Warnings
 # are not errors here, so a value the line leaves unused cannot stand in for it.
 for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
@@ -72,6 +75,7 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     open-bus:qm_sound_bus:bus oki-mix:qm_sound_bus:bus \
     timer-period:qm_ym2151:ym2151 irq-level:qm_ym2151:ym2151 \
     key-on-mask:qm_ym2151:ym2151 resampler-phase:qm_resampler:ym2151 \
+    resampler-anchor:qm_resampler:oki \
     phrase-bounds:qm_oki:oki pin7-divisor:qm_oki:oki \
     ignore-start:qm_oki:oki oki-status:qm_oki:oki; do
     mutant=${case%%:*}

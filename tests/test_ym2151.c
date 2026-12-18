@@ -465,6 +465,10 @@ static void pitch_frequency_case(void)
  * samples, and successive positions advance by one or two natives. */
 static void resampler_position_case(void)
 {
+    /* The runtime fraction reduces to the declared native ratio. */
+    assert((uint64_t)QM_RESAMPLE_STEP * 5u == (uint64_t)QM_YM2151_NATIVE_HZ);
+    assert((uint64_t)QM_RESAMPLE_DEN * 5u ==
+           (uint64_t)QM_YM2151_NATIVE_DIVIDER * (uint64_t)QM_AUDIO_RATE);
     assert(QM_RESAMPLE_STEP == 715909);
     assert(QM_RESAMPLE_DEN == 614400);
     qm_resampler resampler;
@@ -505,7 +509,13 @@ static void resampler_ramp_case(void)
                         (int64_t)QM_RESAMPLE_DEN;
         assert(got == (int32_t)ideal);
     }
-    /* No point sampling: the midpoint is strictly between the two taps. */
+    /* No point sampling: a fractional position is strictly between the taps. */
+    static const uint32_t fractions[] = {6144u, 204800u, 307200u, 614399u};
+    for (size_t i = 0; i < sizeof(fractions) / sizeof(fractions[0]); ++i) {
+        int32_t value = qm_resampler_interpolate(100, 200, fractions[i],
+                                                 (uint64_t)QM_RESAMPLE_DEN);
+        assert(value > 100 && value < 200);
+    }
     int32_t mid = qm_resampler_interpolate(100, 200, QM_RESAMPLE_DEN / 2u,
                                            QM_RESAMPLE_DEN);
     assert(mid == 150);
