@@ -11,6 +11,7 @@
 enum {
     FRAMES = 12,
     FIRST_INPUT_FRAMES = 5,
+    LONG_MAX_FRAMES = 3600,
     REFUSED = 2
 };
 
@@ -29,17 +30,21 @@ static uint64_t pcm_word(uint64_t hash, int16_t sample)
 
 static int usage(void)
 {
-    fputs("usage: qm-sound-digest [--corrupt-version]\n", stderr);
+    fputs("usage: qm-sound-digest [--corrupt-version | --long FRAMES]\n", stderr);
     return REFUSED;
 }
 
-/* The fixed authored scene: START, COIN, COIN, START, RIGHT, then seven idle
- * frames, so the twelve-frame PCM and sound state are reproducible. */
-static int run_scene(void)
+/* The fixed authored scene: START, COIN, COIN, START, RIGHT, then idle
+ * frames, so the PCM and sound state are reproducible. The long form runs the
+ * same scene for the full 60 emulated seconds and certifies that every frame
+ * carries 804 or 805 samples and the keyed window has no silent gap; silence
+ * before key-on and after key-off is allowed. */
+static int run_scene(unsigned frames, bool certify)
 {
     static const uint32_t buttons[FIRST_INPUT_FRAMES] = {
         QM_P1_START, QM_P1_COIN, QM_P1_COIN, QM_P1_START, QM_P1_RIGHT
     };
+    bool non_silent[LONG_MAX_FRAMES] = {false};
     qm_machine *machine = qm_machine_create();
     uint8_t *fixture = phase2_fixture_make(0);
     if (!machine || !fixture) {
@@ -59,15 +64,45 @@ static int run_scene(void)
 
     uint64_t pcm = HASH_BASIS;
     qm_frame frame = {0};
-    for (unsigned i = 0; i < FRAMES; ++i) {
+    for (unsigned i = 0; i < frames; ++i) {
         uint32_t input = i < FIRST_INPUT_FRAMES ? buttons[i] : 0;
         if (!qm_machine_run_frame(machine, input, &frame)) {
             qm_machine_destroy(machine);
             fputs("Refused: the authored scene faulted.\n", stderr);
             return REFUSED;
         }
-        for (size_t s = 0; s < frame.pcm_count; ++s)
+        if (certify && frame.pcm_count != 804 && frame.pcm_count != 805) {
+            qm_machine_destroy(machine);
+            fputs("Refused: the long authored run produced a frame of the wrong length.\n",
+                  stderr);
+            return REFUSED;
+        }
+        for (size_t s = 0; s < frame.pcm_count; ++s) {
             pcm = pcm_word(pcm, frame.pcm[s]);
+            if (frame.pcm[s] != 0)
+                non_silent[i] = true;
+        }
+    }
+
+    if (certify) {
+        unsigned first = 0;
+        while (first < frames && !non_silent[first])
+            ++first;
+        unsigned last = frames;
+        while (last > 0 && !non_silent[last - 1])
+            --last;
+        if (first == frames) {
+            qm_machine_destroy(machine);
+            fputs("Refused: the long authored run keyed no voice.\n", stderr);
+            return REFUSED;
+        }
+        for (unsigned i = first; i < last; ++i) {
+            if (!non_silent[i]) {
+                qm_machine_destroy(machine);
+                fputs("Refused: the long authored run had a silent gap.\n", stderr);
+                return REFUSED;
+            }
+        }
     }
 
     qm_sound_bus *sound = qm_machine_sound_bus(machine);
@@ -81,7 +116,7 @@ static int run_scene(void)
     printf("frames=%u sound=%016" PRIx64 " pcm=%016" PRIx64
            " mode=%u iff1=%u tdeficit=%" PRIu64
            " holes_r=%u holes_w=%u coverage=%u:%u\n",
-           (unsigned)FRAMES, digest, pcm, (unsigned)state.interrupt_mode,
+           frames, digest, pcm, (unsigned)state.interrupt_mode,
            (unsigned)state.iff1, state.deficit_max, (unsigned)state.holes_read,
            (unsigned)state.holes_write, (unsigned)state.coverage_base_count,
            (unsigned)state.coverage_prefixed_count);
@@ -116,8 +151,18 @@ static int run_corrupt_version(void)
 int main(int argc, char **argv)
 {
     if (argc == 1)
-        return run_scene();
+        return run_scene(FRAMES, false);
     if (argc == 2 && strcmp(argv[1], "--corrupt-version") == 0)
         return run_corrupt_version();
+    if (argc == 3 && strcmp(argv[1], "--long") == 0) {
+        char *end = NULL;
+        unsigned long value = strtoul(argv[2], &end, 10);
+        if (argv[2][0] == '\0' || end == NULL || *end != '\0' ||
+            value < 1 || value > LONG_MAX_FRAMES) {
+            fputs("Refused: the long frame count is outside 1..3600.\n", stderr);
+            return REFUSED;
+        }
+        return run_scene((unsigned)value, true);
+    }
     return usage();
 }

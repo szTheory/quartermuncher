@@ -211,6 +211,16 @@ printf '%s\n' 'checkpoint usage refused'
 ./qm-sound-digest > digest-b
 cmp digest-a digest-b
 printf '%s\n' 'sound digest stable'
+# The long authored digest: 60 emulated seconds in two fresh processes, with
+# every frame 804/805 and no silent gap across the keyed window. The wall time
+# is measured so the control stays inside the declared feedback latency.
+long_start=$(date +%s)
+./qm-sound-digest --long 3600 > long-digest-a
+./qm-sound-digest --long 3600 > long-digest-b
+long_seconds=$(( $(date +%s) - long_start ))
+printf 'long authored digest seconds=%s\n' "$long_seconds"
+cmp long-digest-a long-digest-b
+printf '%s\n' 'long authored digest stable'
 # An inherited prebuilt core must not stand in for the checkout.
 QM_WITNESS_CORE="$work/inherited-core.so" "$source_root/tools/retail-witness.sh" --authored
 
