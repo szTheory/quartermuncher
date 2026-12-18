@@ -97,8 +97,10 @@ typedef struct {
 qm_sound_bus *qm_sound_bus_init(void);
 void qm_sound_bus_dispose(qm_sound_bus *bus);
 /* Borrow rom and samples, choose the OKI backend and the explicit sample image
- * length, and clear RAM, latches, counters and the core. `devices` is the
- * authored qm_sound witness for QM_SOUND_OKI_BACKEND_AUTHORED only. */
+ * length, and clear RAM, latches, counters and the core. `rom` must be the full
+ * 0x18000 image: 32 KiB fixed plus two 16 KiB banks, because the bank window
+ * decodes up to 0x17FFF. `devices` is the authored qm_sound witness for
+ * QM_SOUND_OKI_BACKEND_AUTHORED only. */
 void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *samples,
                         size_t samples_length, qm_sound *devices,
                         qm_sound_oki_backend backend);

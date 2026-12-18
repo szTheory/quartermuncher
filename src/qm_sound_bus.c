@@ -51,7 +51,7 @@ typedef struct {
 
 struct qm_sound_bus {
     struct z80 *cpu;
-    const uint8_t *rom;     /* Borrowed fixed 32 KiB image. */
+    const uint8_t *rom;     /* Borrowed fixed 0x18000 image: 32 KiB fixed plus two 16 KiB banks. */
     const uint8_t *samples; /* Borrowed sample ROM for the authored device. */
     qm_sound *devices;      /* Borrowed authored OKI backend, or NULL for retail stubs. */
     qm_sound_oki_backend backend; /* AUTHORED keeps HEAD; FOUR_VOICE decodes via qm_oki. */
@@ -139,16 +139,27 @@ static uint64_t bus_cpu_cycles(const qm_sound_bus *bus)
     return bus->cyc_wrap + (uint64_t)bus->cpu->cyc;
 }
 
+/* Absolute-clock scaling without an unchecked multiply: value * numerator would
+ * wrap after about six emulated days at these rates, so the quotient and the
+ * remainder are scaled separately. Both partial products stay far inside 64
+ * bits for any reachable cycle count. */
+static uint64_t scale_cycles(uint64_t value, uint64_t numerator, uint64_t denominator)
+{
+    return (value / denominator) * numerator +
+           ((value % denominator) * numerator) / denominator;
+}
+
 /* The two absolute deadlines that share the main-cycle clock. */
 static uint64_t native_target(uint64_t main_cycle)
 {
-    return main_cycle * (uint64_t)QM_SOUND_YM_HZ /
-           ((uint64_t)QM_SOUND_YM_DIVIDER * (uint64_t)QM_SOUND_MAIN_HZ);
+    return scale_cycles(main_cycle, (uint64_t)QM_SOUND_YM_HZ,
+                        (uint64_t)QM_SOUND_YM_DIVIDER * (uint64_t)QM_SOUND_MAIN_HZ);
 }
 
 static uint64_t pcm_target(uint64_t main_cycle)
 {
-    return main_cycle * (uint64_t)QM_SOUND_AUDIO_RATE / (uint64_t)QM_SOUND_MAIN_HZ;
+    return scale_cycles(main_cycle, (uint64_t)QM_SOUND_AUDIO_RATE,
+                        (uint64_t)QM_SOUND_MAIN_HZ);
 }
 
 /* The OKI native deadline from the same absolute main-cycle clock. The base is
@@ -692,7 +703,7 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
         /* The declaration is split from the marked assignment so deleting the
          * marked line still compiles and leaves the target at zero. */
         uint64_t target = 0;
-        target = cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ; /* mutate: z80-clock */
+        target = scale_cycles(cycle, (uint64_t)QM_SOUND_Z80_HZ, (uint64_t)QM_SOUND_MAIN_HZ); /* mutate: z80-clock */
         while (bus_cpu_cycles(bus) < target) {
             /* A held level line is re-asserted every step because the core
              * clears int_pending on acceptance. The line is the external held

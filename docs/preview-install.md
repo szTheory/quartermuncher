@@ -166,6 +166,10 @@ keyboard and no manual remapping. The launcher already sets the Start + Select
 quit combo and the one-user cap, so these bindings are the documented route for
 TV play.
 
+The route assumes ES-DE is installed with a CPS-1 system entry that launches
+RetroArch with this core. Creating that entry is outside this guide; the entry
+used for the recorded listen is the one the launcher described below configures.
+
 | Control | Action |
 |---------|--------|
 | View | Add a credit |
@@ -234,10 +238,14 @@ and confirm the fighter.
   effects on the documented Steam Deck route. The automated checks measured
   pacing and a non-silent PCM record in an emulated Linux container, not the
   listener's gain.
+- The owner reports the music and effects sound quiet on a TV and the music a
+  little thin. The mix and output levels are under measurement against a
+  reference at matched frontend gain; this guide does not yet claim a level.
 - Play past 30 emulated seconds is unmeasured.
 - Save states are unsupported.
-- ES-DE integration and other operating systems are unqualified.
-  Physical Steam Deck play is owner-observed on the documented route.
+- ES-DE integration beyond the documented CPS-1 route and other operating
+  systems are unqualified. Physical Steam Deck play is owner-observed on the
+  documented route.
 - Sprites are drawn. They have been compared with reference pixels from the
   game only at the eight declared checkpoints: four up to the fighter
   confirm, one in the introduction and three in the first section.

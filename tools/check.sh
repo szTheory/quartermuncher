@@ -8,6 +8,20 @@ tools/check-public-tree.sh --history HEAD
 tools/check-release-gate.sh
 tools/check-licenses.sh
 
+# The licence audit must refuse a malformed manifest line rather than read an
+# empty identifier and stop checking the lines after it.
+licence_probe=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-licence-probe.XXXXXXXX")
+cp vendor/SPDX.txt "$licence_probe/manifest.txt"
+printf '%s\n' 'vendor/z80/z80.c' 'vendor/z80/z80.h GPL-2.0 vendor/z80/LICENSE' >> "$licence_probe/manifest.txt"
+if tools/check-licenses.sh --manifest "$licence_probe/manifest.txt" > "$licence_probe/log" 2>&1; then
+    rm -rf "$licence_probe"
+    printf '%s\n' 'licence audit accepted a path-only manifest line' >&2
+    exit 1
+fi
+grep -q 'does not carry a path, an identifier and a notice' "$licence_probe/log"
+rm -rf "$licence_probe"
+printf '%s\n' 'malformed manifest line refused'
+
 source_root=$PWD
 preview_output=${QM_CHECK_PREVIEW_DIR:-}
 work=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-check.XXXXXXXX")

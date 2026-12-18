@@ -89,6 +89,16 @@ git -C "$root" ls-files -- vendor | grep -vx 'vendor/SPDX.txt' | LC_ALL=C sort >
 awk '!/^[[:space:]]*#/ && NF > 0 { print $1 }' "$manifest" | LC_ALL=C sort > "$work/manifest-paths"
 awk '!/^[[:space:]]*#/ && NF > 0 && $1 ~ /^vendor\// { print $1 }' "$manifest" | LC_ALL=C sort > "$work/manifest-vendor"
 
+# Every data line must carry exactly three non-empty columns before any value is
+# read: a path-only or two-column line would make the scans below read an empty
+# field and stop checking the lines after it. This runs before the set checks so
+# a malformed line is reported as malformed, not as a duplicate or a stray path.
+bad_shape=$(awk '!/^[[:space:]]*#/ && NF > 0 && NF != 3 { print NR; exit }' "$manifest")
+if [ -n "$bad_shape" ]; then
+    printf 'The manifest line %s does not carry a path, an identifier and a notice.\n' "$bad_shape" >&2
+    exit 1
+fi
+
 if grep -qx 'vendor/SPDX.txt' "$work/manifest-paths"; then
     printf '%s\n' 'The manifest names itself, and an entry for vendor/SPDX.txt is refused.' >&2
     exit 1
