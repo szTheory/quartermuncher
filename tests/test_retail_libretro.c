@@ -307,6 +307,23 @@ static void check_silence_after_diagnostic(void)
     step(0, 0);
 }
 
+/* The adapter admits authored content at version 3 and refuses version 2 with
+ * the same path-free message as every other refusal. */
+static void check_version_refusal(void)
+{
+    uint8_t *fixture = phase2_fixture_make(0);
+    assert(fixture);
+    fixture[4] = 2;
+    struct retro_game_info game = {.data = fixture, .size = PHASE2_BYTES};
+    unsigned before = errors;
+    error_log[0] = '\0';
+    assert(!retro_load_game(&game));
+    assert(strcmp(error_log, "QuarterMuncher refused content\n") == 0);
+    assert(strchr(error_log, '/') == NULL);
+    errors = before; /* The refusal is expected; it is not a guest stop. */
+    free(fixture);
+}
+
 /* With QM_PROBE the adapter emits one path-free fault-classified record at
  * unload; without it, none appears. */
 static void check_probe(void)
@@ -400,6 +417,7 @@ int main(void)
 
     check_silence();
     check_silence_after_diagnostic();
+    check_version_refusal();
 
     /* The silence continues, without a gap in the total, after a guest stop and
      * through a reset back into it. */

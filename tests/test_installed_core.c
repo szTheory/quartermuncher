@@ -194,6 +194,17 @@ int main(int argc, char **argv)
     assert(!api.load_game(&invalid));
     assert(strcmp(error_log, "QuarterMuncher refused content\n") == 0);
     free(wrong_set);
+    /* The authored fixture is admitted at version 3; the same bytes at version
+     * 2 are refused path-free, and the loaded guest continues. */
+    bytes = read_fixture(argv[2], &size);
+    bytes[4] = 2;
+    game.data = bytes;
+    game.size = size;
+    error_log[0] = '\0';
+    assert(!api.load_game(&game));
+    assert(strcmp(error_log, "QuarterMuncher refused content\n") == 0);
+    assert(strchr(error_log, '/') == NULL);
+    free(bytes);
     step(&api, 0);
     assert(low == 0x00ff00u && marker_destination == 0xff0000u);
     api.reset();

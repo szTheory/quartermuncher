@@ -128,6 +128,73 @@ static void sound_bus_hole(void)
     qm_machine_destroy(machine);
 }
 
+/* The v3 program walks the real map through the authored fixture: fade latch,
+ * fixed ROM, both bank entries, RAM read-back, a read/write decode hole and
+ * pin 7, all observed through the same decode the retail program uses. */
+static void real_map_scene(void)
+{
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(0);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(fixture, 0, PHASE2_BYTES);
+    free(fixture);
+    assert(qm_machine_reset(machine));
+
+    qm_frame frame;
+    assert(qm_machine_run_frame(machine, QM_P1_START, &frame));
+    assert(qm_machine_run_frame(machine, QM_P1_COIN, &frame));
+    assert(qm_machine_run_frame(machine, QM_P1_COIN, &frame));
+    assert(qm_machine_run_frame(machine, QM_P1_START, &frame));
+
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    assert(qm_sound_bus_read_ram(sound, 0xd000) == 0x00); /* Fade latch, never written. */
+    assert(qm_sound_bus_read_ram(sound, 0xd001) == 0x11); /* Fixed ROM 0x7FFF. */
+    assert(qm_sound_bus_read_ram(sound, 0xd002) == 0x40); /* Bank 0 at 0x8000. */
+    assert(qm_sound_bus_read_ram(sound, 0xd003) == 0x80); /* Bank 1 at 0x8000. */
+    assert(qm_sound_bus_read_ram(sound, 0xd004) == 0xff); /* Hole read. */
+    assert(qm_sound_bus_read_ram(sound, 0xd7fe) == 0x22); /* RAM read-back. */
+    assert(qm_sound_bus_read_ram(sound, 0xd7ff) == 0x22);
+    qm_sound_bus_state bus = qm_machine_sound_bus_state(machine);
+    assert(bus.holes_read == 1);
+    assert(bus.holes_write == 1);
+    assert(bus.bank == 0);
+    assert(bus.pin7 == 1);
+    qm_machine_destroy(machine);
+}
+
+/* Only versions 1 and 3 are admitted; 2, any other version, a bad reserved
+ * byte and a wrong member size each take their declared code. */
+static void version_refusals(void)
+{
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(0);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+
+    uint8_t *copy = malloc(PHASE2_BYTES);
+    assert(copy);
+    memcpy(copy, fixture, PHASE2_BYTES);
+    copy[4] = 2;
+    assert(qm_machine_load(machine, copy, PHASE2_BYTES) == QM_LOAD_VERSION);
+    copy[4] = 4;
+    assert(qm_machine_load(machine, copy, PHASE2_BYTES) == QM_LOAD_VERSION);
+    copy[4] = 3;
+    copy[7] = 1;
+    assert(qm_machine_load(machine, copy, PHASE2_BYTES) == QM_LOAD_FORMAT);
+    copy[7] = 0;
+    copy[8 + 6 * 8 + 4] ^= 0x01; /* Big-endian size of member 7. */
+    assert(qm_machine_load(machine, copy, PHASE2_BYTES) == QM_LOAD_SIZE);
+    free(copy);
+
+    uint8_t phase1[FIXTURE_BYTES];
+    fixture_build(phase1, false, false);
+    assert(qm_machine_load(machine, phase1, FIXTURE_BYTES) == QM_LOAD_OK);
+    free(fixture);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     observation mixed = run_scene(0);
@@ -152,5 +219,7 @@ int main(void)
     for (size_t i = 0; i < mixed.count; ++i)
         assert(mixed.pcm[i] == ym.pcm[i] + oki.pcm[i]);
     sound_bus_hole();
+    real_map_scene();
+    version_refusals();
     return 0;
 }

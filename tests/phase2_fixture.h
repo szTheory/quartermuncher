@@ -159,6 +159,20 @@ static inline void p2_z80_write(uint8_t *sound, size_t *pc, unsigned address, ui
     sound[(*pc)++] = (uint8_t)(address >> 8);
 }
 
+static inline void p2_z80_store_a(uint8_t *sound, size_t *pc, unsigned address)
+{
+    sound[(*pc)++] = 0x32;
+    sound[(*pc)++] = (uint8_t)address;
+    sound[(*pc)++] = (uint8_t)(address >> 8);
+}
+
+static inline void p2_z80_read(uint8_t *sound, size_t *pc, unsigned address)
+{
+    sound[(*pc)++] = 0x3a;
+    sound[(*pc)++] = (uint8_t)address;
+    sound[(*pc)++] = (uint8_t)(address >> 8);
+}
+
 static inline void p2_z80_ym(uint8_t *sound, size_t *pc, uint8_t reg, uint8_t data)
 {
     p2_z80_write(sound, pc, 0xf000, reg);
@@ -211,6 +225,25 @@ static inline uint8_t *phase2_fixture_make(unsigned control)
     const uint8_t poll[] = {0x3a, 0x08, 0xf0, 0xb7, 0x28, 0xfa};
     memcpy(sound, poll, sizeof(poll));
     size_t pc = sizeof(poll);
+    /* The real map after the latch: fade latch, fixed-ROM marker, both bank
+     * entries, RAM read-back, a read/write decode hole and pin 7. */
+    p2_z80_read(sound, &pc, 0xf00a);
+    p2_z80_store_a(sound, &pc, 0xd000);
+    p2_z80_read(sound, &pc, 0x7fff);
+    p2_z80_store_a(sound, &pc, 0xd001);
+    p2_z80_read(sound, &pc, 0x8000);
+    p2_z80_store_a(sound, &pc, 0xd002);
+    p2_z80_write(sound, &pc, 0xf004, 1);
+    p2_z80_read(sound, &pc, 0x8000);
+    p2_z80_store_a(sound, &pc, 0xd003);
+    p2_z80_write(sound, &pc, 0xf004, 0);
+    p2_z80_write(sound, &pc, 0xd7ff, 0x22);
+    p2_z80_read(sound, &pc, 0xd7ff);
+    p2_z80_store_a(sound, &pc, 0xd7fe);
+    p2_z80_read(sound, &pc, 0xe000);
+    p2_z80_store_a(sound, &pc, 0xd004);
+    p2_z80_store_a(sound, &pc, 0xe001);
+    p2_z80_write(sound, &pc, 0xf006, 1);
     p2_z80_ym(sound, &pc, 0x20, 0xc7);
     p2_z80_ym(sound, &pc, 0x28, 0x4a);
     p2_z80_ym(sound, &pc, 0x60, 32);
@@ -228,6 +261,11 @@ static inline uint8_t *phase2_fixture_make(unsigned control)
     pc += sizeof(duration);
     p2_z80_ym(sound, &pc, 0x08, 0);
     sound[pc] = 0x76; /* HALT */
+
+    /* Fixed-ROM marker, then one byte in each bank entry of the 0x18000 image. */
+    sound[0x7fff] = 0x11;
+    sound[0x10000] = 0x40;
+    sound[0x14000] = 0x80;
 
     uint8_t *sample = fixture + PHASE2_SAMPLE;
     sample[10] = 16;
