@@ -16,7 +16,8 @@ The sources identify Nicolas Allemand as copyright holder and
 `LICENSE` `e1fe7a1f2c90220ad9eff4bdcd3b4059f3897101bcd924c208bfcbe8c38ca6d5`.
 The sources are compiled locally with no runtime download, and the packaged
 preview includes the MIT notice as `z80-LICENSE`. The QuarterMuncher sound bus
-that wraps the core is Apache-2.0.
+that wraps the core is Apache-2.0. The per-file SPDX map is `vendor/SPDX.txt`;
+`tools/check-licenses.sh` verifies it in the gate.
 
 The MAME driver, board data and data sheets linked in the documentation are
 hardware references. Their code and commercial assets are absent from the

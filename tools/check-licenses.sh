@@ -78,6 +78,36 @@ if [ -n "$bad_id" ]; then
     exit 1
 fi
 
+# Every tracked shipped source file must appear in the manifest.
+git -C "$root" ls-files -- 'src/*.c' | LC_ALL=C sort > "$work/tracked-src"
+awk '!/^[[:space:]]*#/ && NF > 0 && $1 ~ /^src\/.*\.c$/ { print $1 }' "$manifest" | LC_ALL=C sort > "$work/manifest-src"
+missing_src=$(LC_ALL=C comm -23 "$work/tracked-src" "$work/manifest-src")
+if [ -n "$missing_src" ]; then
+    first=$(printf '%s\n' "$missing_src" | sed -n '1p')
+    printf 'The manifest is missing the tracked source file %s.\n' "$first" >&2
+    exit 1
+fi
+
+# Every project source, test and tool file carries its SPDX header: line 1 for
+# C and header files, line 2 for shell scripts under their shebang.
+git -C "$root" ls-files -- 'src/*.c' 'src/*.h' 'tests/*.c' 'tests/*.h' 'tools/*.c' | LC_ALL=C sort > "$work/c-files"
+while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    if ! sed -n '1p' "$root/$file" | grep -q 'SPDX-License-Identifier'; then
+        printf 'The source file %s is missing its SPDX header.\n' "$file" >&2
+        exit 1
+    fi
+done < "$work/c-files"
+
+git -C "$root" ls-files -- 'tools/*.sh' | LC_ALL=C sort > "$work/sh-files"
+while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    if [ "$(sed -n '2p' "$root/$file")" != '# SPDX-License-Identifier: Apache-2.0' ]; then
+        printf 'The script %s is missing its SPDX header.\n' "$file" >&2
+        exit 1
+    fi
+done < "$work/sh-files"
+
 awk '!/^[[:space:]]*#/ && NF > 0 { print $3 }' "$manifest" | LC_ALL=C sort -u > "$work/notices"
 while IFS= read -r notice; do
     [ -n "$notice" ] || continue

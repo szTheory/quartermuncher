@@ -5,3 +5,14 @@ vendor/z80/z80.c               MIT       vendor/z80/LICENSE
 vendor/z80/z80.h               MIT       vendor/z80/LICENSE
 vendor/z80/LICENSE             MIT       vendor/z80/LICENSE
 vendor/libretro/libretro.h     MIT       THIRD-PARTY-NOTICES.md
+src/qm_cpu.c                   Apache-2.0 LICENSE
+src/qm_ffight.c                Apache-2.0 LICENSE
+src/qm_libretro.c              Apache-2.0 LICENSE
+src/qm_machine.c               Apache-2.0 LICENSE
+src/qm_media.c                 Apache-2.0 LICENSE
+src/qm_oki.c                   Apache-2.0 LICENSE
+src/qm_resampler.c             Apache-2.0 LICENSE
+src/qm_sound.c                 Apache-2.0 LICENSE
+src/qm_sound_bus.c             Apache-2.0 LICENSE
+src/qm_video.c                 Apache-2.0 LICENSE
+src/qm_ym2151.c                Apache-2.0 LICENSE
