@@ -8,14 +8,17 @@
  * ("short" and "long" send an 803 or 806 frame batch). "probe-waiting",
  * "probe-running", "probe-fault", "probe-short", "probe-deficit" and
  * "probe-lying" instead emit one probe line during their fourth call;
- * "probe-short" reports fewer completed frames than calls for its declared
- * fault (which the witness must accept), "probe-deficit" declares a T-state
- * deficit at the bound so the witness must refuse it, and "probe-lying"'s
- * waiting class contradicts its counts so the witness must refuse it.
- * "probe-noym", "probe-malformed", "probe-order" and "probe-frame" each break
- * one YM field the witness must require and bound; "probe-nooki",
- * "probe-oki-malformed", "probe-oki-order", "probe-oki-frame" and "probe-clip"
- * break one OKI or clip field in the same way. */
+ * "probe-running" is non-silent, so it meets the retail acceptance mode's PCM
+ * requirement, while "probe-silent" emits the same valid running record over a
+ * paced all-zero batch and is the silence negative; "probe-short" reports fewer
+ * completed frames than calls for its declared fault (which the witness must
+ * accept), "probe-deficit" declares a T-state deficit at the bound so the
+ * witness must refuse it, and "probe-lying"'s waiting class contradicts its
+ * counts so the witness must refuse it. "probe-noym", "probe-malformed",
+ * "probe-order" and "probe-frame" each break one YM field the witness must
+ * require and bound; "probe-nooki", "probe-oki-malformed", "probe-oki-order",
+ * "probe-oki-frame" and "probe-clip" break one OKI or clip field in the same
+ * way. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -86,6 +89,11 @@ void retro_run(void)
             stop = "stop=waiting";
             counts = "pcs=2 new_pcs=0";
         } else if (strcmp(mode, "probe-running") == 0) {
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+        } else if (strcmp(mode, "probe-silent") == 0) {
+            /* The same valid running record over a paced all-zero batch: the
+             * retail acceptance mode must reach the silence refusal. */
             stop = "stop=running";
             counts = "pcs=70 new_pcs=3";
         } else if (strcmp(mode, "probe-fault") == 0) {
@@ -181,7 +189,7 @@ void retro_run(void)
     size_t frames = (size_t)(due(calls) - due(calls - 1));
     unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;
     video(pixels, width, HEIGHT, WIDTH * sizeof(uint32_t));
-    pcm[0] = strcmp(mode, "loud") == 0;
+    pcm[0] = strcmp(mode, "loud") == 0 || strcmp(mode, "probe-running") == 0;
     if (strcmp(mode, "drift") == 0) {
         batch(pcm, 804); /* A legal length whose sum falls behind. */
     } else if (strcmp(mode, "uneven") == 0) {

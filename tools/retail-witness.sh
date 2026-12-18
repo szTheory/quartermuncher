@@ -546,6 +546,13 @@ case $1 in
     # received line before any refusal so the clip counters stay observable.
     expect 0 'probe-retail running accepted' "$work/probe-running.qmff" --probe-retail 4
     grep -q '^probe cpu=main stop=running ' "$work/control.log"
+    grep -Eq '^pcm samples=[0-9]+ nonzero=[1-9][0-9]* peak=[1-9][0-9]*$' "$work/control.log"
+    printf '%s\n' 'retail pcm non-silent and paced'
+    # The paced silent negative is classified running, so it passes the record
+    # check and reaches the silence refusal that the non-silent control passed.
+    printf 'QMFFprobe-silent' > "$work/probe-silent.qmff"
+    expect 2 'probe-retail silent audio refused' "$work/probe-silent.qmff" --probe-retail 4
+    grep -q 'retail audio is silent' "$work/control.log"
     expect 2 'probe-retail waiting refused' "$work/probe-waiting.qmff" --probe-retail 4
     grep -q 'retail probe did not run to the declared end' "$work/control.log"
     expect 2 'probe-retail fault refused' "$work/probe-fault.qmff" --probe-retail 4

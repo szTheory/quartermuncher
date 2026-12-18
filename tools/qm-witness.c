@@ -40,11 +40,15 @@ static bool have_probe;
 
 /* Retail content must deliver exactly one batch per call at the frame rate of
  * 167680 cycles of a 10 MHz clock and 48000 samples per second: each batch is
- * 804 or 805 frames, the cumulative total is exact, and the samples may be
- * silent or non-silent. */
+ * 804 or 805 frames and the cumulative total is exact. The retail acceptance
+ * mode additionally requires a non-silent sample; every other mode counts only
+ * the cadence. */
 static bool retail_content;
 static unsigned call_batches;
 static uint64_t audio_samples;
+static uint64_t audio_nonzero;
+static int audio_peak;
+static bool require_pcm;
 static bool bad_audio;
 
 /* The scripted presses of a route and the retro_run call being made. */
@@ -111,11 +115,23 @@ static void on_video(const void *data, unsigned width, unsigned height, size_t p
 
 static size_t on_audio(const int16_t *samples, size_t frames)
 {
-    (void)samples; /* The samples may be silent or loud; only the cadence counts. */
     if (retail_content) {
         ++call_batches;
         bad_audio = bad_audio || (frames != 804 && frames != 805);
         audio_samples += frames;
+        /* Retail acceptance counts the non-zero samples and the absolute peak;
+         * the other modes keep the pacing-only rule. The absolute value stays
+         * in int so a sample is never negated in place. */
+        if (require_pcm) {
+            for (size_t i = 0; i < 2 * frames; ++i) {
+                int value = samples[i];
+                audio_nonzero += value != 0;
+                if (value < 0)
+                    value = -value;
+                if (value > audio_peak)
+                    audio_peak = value;
+            }
+        }
     }
     return frames;
 }
@@ -750,8 +766,9 @@ static int probe(const char *core, const char *content, const char *frame_text)
 }
 
 /* The retail half of the probe: the same record validation, but the run must be
- * a completed, running, paced retail run. The received line is printed before
- * any validation so an over-bound clip run's counters stay observable. */
+ * a completed, running, paced, non-silent retail run. The received line and the
+ * PCM counts are printed before any validation so an over-bound clip run's
+ * counters stay observable. */
 static int probe_retail(const char *core, const char *content, const char *frame_text)
 {
     unsigned long count;
@@ -759,6 +776,7 @@ static int probe_retail(const char *core, const char *content, const char *frame
         return refuse("retail probe frame is outside 1..3600");
     if (setenv("QM_PROBE", "1", 1) != 0)
         return refuse("probe environment could not be set");
+    require_pcm = true;
     struct abi api;
     int status = load(&api, core, content);
     if (status != 0)
@@ -772,12 +790,18 @@ static int probe_retail(const char *core, const char *content, const char *frame
     unload(&api);
     if (have_probe)
         fputs(probe_line, stdout);
+    printf("pcm samples=%llu nonzero=%llu peak=%d\n",
+           (unsigned long long)audio_samples, (unsigned long long)audio_nonzero,
+           audio_peak);
     /* Audio completeness is judged before the record, so an unpaced stand-in is
-     * refused for its audio rather than for a missing line. */
+     * refused for its audio rather than for a missing line. Silence is judged
+     * last so a waiting or fault run keeps its declared record refusal. */
     if (!audio_ok(count))
         return refuse("retail audio is not complete and paced");
     if (probe_record_fault(count, true) != NULL)
         return refuse("retail probe did not run to the declared end");
+    if (audio_nonzero == 0)
+        return refuse("retail audio is silent");
     return EXIT_SUCCESS;
 }
 
