@@ -3,14 +3,19 @@
 #define QM_SOUND_BUS_H
 
 #include "qm_machine.h"
+#include "qm_resampler.h"
 #include "qm_sound.h"
+#include "qm_ym2151.h"
 
 enum {
     QM_SOUND_RAM_BYTES = 0x800,
     QM_SOUND_MAIN_HZ = 10000000,
     QM_SOUND_Z80_HZ = 3579545,
     QM_SOUND_AUDIO_RATE = 48000,
-    QM_SOUND_IRQ_ACCEPT_TSTATES = 13
+    QM_SOUND_IRQ_ACCEPT_TSTATES = 13,
+    QM_SOUND_YM_HZ = 3579545,
+    QM_SOUND_YM_DIVIDER = 64,
+    QM_SOUND_PCM_RING = 1024
 };
 
 /* Instance-owned decode and Z80 core. The vendored core type stays opaque so
@@ -59,5 +64,9 @@ uint32_t qm_sound_bus_coverage_count(const qm_sound_bus *bus, uint8_t prefix);
  * struct: no pointer, padding byte or host-layout bitfield is folded. */
 uint64_t qm_sound_bus_digest(const qm_sound_bus *bus);
 qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus);
+/* Total 48 kHz output samples generated since reset, and one by absolute
+ * index. The machine frame slices the ring at the frame boundary. */
+uint64_t qm_sound_bus_pcm_emitted(const qm_sound_bus *bus);
+int16_t qm_sound_bus_pcm_at(const qm_sound_bus *bus, uint64_t absolute_index);
 
 #endif

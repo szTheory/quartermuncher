@@ -6,58 +6,6 @@ enum {
     OKI_PERIOD = QM_AUDIO_RATE * 132
 };
 
-/* The diagnostic uses channel 0, algorithm 7 and one keyed carrier. */
-static void ym_data(qm_sound *sound, uint8_t data)
-{
-    switch (sound->ym_register) {
-    case 0x08:
-        if ((data & 7u) == 0u) {
-            bool keyed = (data & 0x08u) != 0u;
-            if (keyed && !sound->ym_keyed)
-                sound->ym_phase = 0;
-            sound->ym_keyed = keyed;
-        }
-        break;
-    case 0x20:
-        sound->ym_connect = data;
-        break;
-    case 0x28:
-        sound->ym_key_code = data & 0x7fu;
-        break;
-    case 0x60:
-        sound->ym_level = data & 0x7fu;
-        break;
-    default:
-        break;
-    }
-}
-
-static int ym_carrier(qm_sound *sound)
-{
-    static const uint32_t pitch_mhz[] = {
-        277183, 293665, 311127, 311127, 329628, 349228, 369994, 369994,
-        391995, 415305, 440000, 440000, 466164, 493883, 523251, 523251
-    };
-    static const uint16_t quarter_sine[] = {
-        0, 196, 390, 581, 765, 943, 1111, 1269, 1414,
-        1546, 1663, 1764, 1848, 1914, 1962, 1990, 2000
-    };
-    if (!sound->ym_keyed || (sound->ym_connect & 0xc0u) == 0u ||
-        (sound->ym_connect & 7u) != 7u)
-        return 0;
-
-    unsigned octave = sound->ym_key_code >> 4;
-    uint64_t pitch = (uint64_t)pitch_mhz[sound->ym_key_code & 15u] << octave;
-    uint32_t phase_step = (uint32_t)((pitch << 28) / (UINT64_C(1000) * QM_AUDIO_RATE));
-    unsigned position = sound->ym_phase >> 26;
-    unsigned index = position & 15u;
-    if ((position & 16u) != 0u)
-        index = 16u - index;
-    int value = quarter_sine[index] * (127 - sound->ym_level) / 127;
-    sound->ym_phase += phase_step;
-    return (position & 32u) != 0u ? -value : value;
-}
-
 static void oki_data(qm_sound *sound, const uint8_t *samples, uint8_t data)
 {
     if (sound->oki_start_pending) {
@@ -128,20 +76,12 @@ static void oki_clock(qm_sound *sound, const uint8_t *samples)
         sound->oki_step = 48;
 }
 
-void qm_sound_write_ym(qm_sound *sound, uint8_t value, bool is_data)
-{
-    if (is_data)
-        ym_data(sound, value);
-    else
-        sound->ym_register = value;
-}
-
 void qm_sound_write_oki(qm_sound *sound, const uint8_t *samples, uint8_t value)
 {
     oki_data(sound, samples, value);
 }
 
-void qm_sound_tick(qm_sound *sound, const uint8_t *samples)
+int32_t qm_sound_sample(qm_sound *sound, const uint8_t *samples)
 {
     static const unsigned gain[] = {32, 22, 16, 11, 8, 6, 4, 3, 2, 0, 0, 0, 0, 0, 0, 0};
     sound->oki_clock += OKI_HZ;
@@ -149,7 +89,5 @@ void qm_sound_tick(qm_sound *sound, const uint8_t *samples)
         sound->oki_clock -= OKI_PERIOD;
         oki_clock(sound, samples);
     }
-    int pcm = ym_carrier(sound) + sound->oki_signal * (int)gain[sound->oki_volume] / 8;
-    if (sound->pcm_count < QM_FRAME_PCM_CAPACITY)
-        sound->pcm[sound->pcm_count++] = (int16_t)pcm;
+    return sound->oki_signal * (int32_t)gain[sound->oki_volume] / 8;
 }

@@ -20,7 +20,8 @@ enum {
     CYCLES_PER_FRAME = CYCLES_PER_LINE * LINES_PER_FRAME,
     FIRST_VBLANK = CYCLES_PER_LINE * FIRST_VBLANK_LINE,
     IRQ_LEVEL = 2,
-    SR_IRQ_MASK = 0x0700
+    SR_IRQ_MASK = 0x0700,
+    QM_FRAME_PCM_CAPACITY = 806
 };
 
 struct qm_machine {
@@ -29,6 +30,7 @@ struct qm_machine {
     qm_sound sound;
     qm_sound_bus *sound_bus;
     uint8_t ram[WORK_RAM_BYTES];
+    int16_t frame_pcm[QM_FRAME_PCM_CAPACITY];
     qm_cpu cpu;
     uint32_t buttons;
     uint32_t locked_coins; /* Coin buttons the retail cabinet rejects. */
@@ -191,6 +193,7 @@ bool qm_machine_reset(qm_machine *machine)
         memset(&machine->video, 0, sizeof(machine->video));
     machine->video.authored_object = machine->cart->interactive;
     memset(&machine->sound, 0, sizeof(machine->sound));
+    memset(machine->frame_pcm, 0, sizeof(machine->frame_pcm));
     qm_sound_bus_reset(machine->sound_bus, machine->cart->z80, machine->cart->samples,
                        machine->cart->interactive ? &machine->sound : NULL);
 
@@ -606,21 +609,26 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
         UINT64_MAX - machine->cycles < CYCLES_PER_FRAME)
         return false;
     machine->buttons = buttons;
-    machine->sound.pcm_count = 0;
-    uint64_t end = machine->cycles - machine->cycles % CYCLES_PER_FRAME + CYCLES_PER_FRAME;
+    /* The slice origin is the frame boundary, not a stored sample count, so a
+     * preceding mid-frame run_until cannot make the slice span two frames. */
+    uint64_t start_cycle = machine->cycles - machine->cycles % CYCLES_PER_FRAME;
+    uint64_t end = start_cycle + CYCLES_PER_FRAME;
     qm_run_result result = qm_machine_run_until(machine, end);
     if (result.state == QM_RUN_FAULT)
         return false;
-    /* Retail frames were drawn at vblank. No retail sound is emulated: the frame
-     * carries its duration in zero samples, left clear since reset. */
-    if (machine->cart->interactive) {
+    if (machine->cart->interactive)
         qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
-    } else {
-        machine->silent_clock += (uint64_t)CYCLES_PER_FRAME * QM_AUDIO_RATE;
-        machine->sound.pcm_count = (size_t)(machine->silent_clock / MAIN_CLOCK);
-        machine->silent_clock %= MAIN_CLOCK;
-    }
+    /* Retail and authored content alike return the frame's real 48 kHz slice:
+     * the absolute-clock difference between the frame boundaries. */
+    uint64_t start = start_cycle * QM_AUDIO_RATE / MAIN_CLOCK;
+    uint64_t end_index = end * QM_AUDIO_RATE / MAIN_CLOCK;
+    size_t count = (size_t)(end_index - start);
+    if (count > QM_FRAME_PCM_CAPACITY)
+        count = 0;
+    qm_sound_bus *bus = machine->sound_bus;
+    for (size_t i = 0; i < count; ++i)
+        machine->frame_pcm[i] = qm_sound_bus_pcm_at(bus, start + i);
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
-                        machine->sound.pcm, machine->sound.pcm_count};
+                        machine->frame_pcm, count};
     return true;
 }

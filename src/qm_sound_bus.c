@@ -39,13 +39,18 @@ struct qm_sound_bus {
     struct z80 *cpu;
     const uint8_t *rom;     /* Borrowed fixed 32 KiB image. */
     const uint8_t *samples; /* Borrowed sample ROM for the authored device. */
-    qm_sound *devices;      /* Borrowed authored backend, or NULL for retail stubs. */
+    qm_sound *devices;      /* Borrowed authored OKI backend, or NULL for retail stubs. */
+    qm_ym2151 ym;           /* Instance-owned OPM. */
+    qm_resampler resampler;
+    int16_t pcm_ring[QM_SOUND_PCM_RING];
     uint8_t ram[QM_SOUND_RAM_BYTES];
     /* One 256-bit map each: unprefixed then the CB, ED, DD and FD prefixes. */
     uint8_t coverage[COVERAGE_MAPS][COVERAGE_BYTES];
     uint32_t coverage_counts[COVERAGE_MAPS];
     uint64_t main_cycle;
-    uint64_t samples_emitted;
+    uint64_t native_emitted;
+    uint64_t pcm_emitted;
+    uint64_t sync_cycle;    /* Main cycle at the start of the current step. */
     uint64_t deficit_max;
     uint64_t coverage_steps;
     /* The vendored core counts T-states in unsigned long, which is 32 bits on
@@ -77,6 +82,45 @@ static uint64_t bus_cpu_cycles(const qm_sound_bus *bus)
     return bus->cyc_wrap + (uint64_t)bus->cpu->cyc;
 }
 
+/* The two absolute deadlines that share the main-cycle clock. */
+static uint64_t native_target(uint64_t main_cycle)
+{
+    return main_cycle * (uint64_t)QM_SOUND_YM_HZ /
+           ((uint64_t)QM_SOUND_YM_DIVIDER * (uint64_t)QM_SOUND_MAIN_HZ);
+}
+
+static uint64_t pcm_target(uint64_t main_cycle)
+{
+    return main_cycle * (uint64_t)QM_SOUND_AUDIO_RATE / (uint64_t)QM_SOUND_MAIN_HZ;
+}
+
+/* The one native-sample producer. Native samples are generated only up to the
+ * absolute target, so a sync before a read and the continuous loop can never
+ * double-generate. The 48 kHz count is the absolute-clock difference (the
+ * caller passes its target); the resampler phase supplies only the fractional
+ * weight, so a phase change moves the samples, never the cadence. */
+static void bus_generate_to(qm_sound_bus *bus, uint64_t native, uint64_t pcm)
+{
+    while (bus->native_emitted < native) {
+        int32_t sample = qm_ym2151_sample(&bus->ym);
+        bus->resampler.prev = bus->resampler.current;
+        bus->resampler.current = sample;
+        ++bus->native_emitted;
+    }
+    while (bus->pcm_emitted < pcm) {
+        (void)qm_resampler_advance(&bus->resampler);
+        int32_t mixed = qm_resampler_interpolate(&bus->resampler);
+        if (bus->devices)
+            mixed += qm_sound_sample(bus->devices, bus->samples);
+        if (mixed > INT16_MAX)
+            mixed = INT16_MAX;
+        if (mixed < INT16_MIN)
+            mixed = INT16_MIN;
+        bus->pcm_ring[bus->pcm_emitted % QM_SOUND_PCM_RING] = (int16_t)mixed;
+        ++bus->pcm_emitted;
+    }
+}
+
 /* The complete retail decode. Every unclaimed address is an observable hole:
  * reads return the open-bus value and writes are ignored, each counted, and
  * neither faults. A read of the bank-select or pin-7 port is such a hole
@@ -98,9 +142,17 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
     }
     if (address >= RAM_BASE && address <= RAM_END)
         return bus->ram[address - RAM_BASE];
-    /* Device data reads are inert for both content kinds this phase. They are
-     * decoded ports, not open-bus holes. */
-    if (address == YM_REGISTER_PORT || address == YM_DATA_PORT || address == OKI_PORT)
+    /* Only the data port syncs the device: the register port is an unused
+     * read that returns open bus, the data port returns busy/timer status and
+     * the OKI port stays inert. None is an open-bus hole. */
+    if (address == YM_REGISTER_PORT)
+        return (uint8_t)OPEN_BUS_VALUE;
+    if (address == YM_DATA_PORT) {
+        bus_generate_to(bus, native_target(bus->sync_cycle),
+                        pcm_target(bus->sync_cycle));
+        return qm_ym2151_status(&bus->ym, bus->sync_cycle);
+    }
+    if (address == OKI_PORT)
         return 0;
     if (address == COMMAND_LATCH_PORT)
         return bus->command_latch;
@@ -147,8 +199,12 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
     if (address == YM_REGISTER_PORT || address == YM_DATA_PORT) {
         ++bus->ym_writes;
         ++bus->device_writes;
-        if (bus->devices)
-            qm_sound_write_ym(bus->devices, value, address == YM_DATA_PORT);
+        /* Authored and retail content share the one OPM device. Bring the
+         * device current to this cycle before the write so a timer plan can
+         * anchor its busy deadline in main cycles. */
+        bus_generate_to(bus, native_target(bus->sync_cycle),
+                        pcm_target(bus->sync_cycle));
+        qm_ym2151_write(&bus->ym, value, address == YM_DATA_PORT, bus->sync_cycle);
         return;
     }
     if (address == OKI_PORT) {
@@ -231,7 +287,12 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     memset(bus->coverage, 0, sizeof(bus->coverage));
     memset(bus->coverage_counts, 0, sizeof(bus->coverage_counts));
     bus->main_cycle = 0;
-    bus->samples_emitted = 0;
+    bus->native_emitted = 0;
+    bus->pcm_emitted = 0;
+    bus->sync_cycle = 0;
+    memset(bus->pcm_ring, 0, sizeof(bus->pcm_ring));
+    qm_ym2151_reset(&bus->ym);
+    qm_resampler_reset(&bus->resampler);
     bus->deficit_max = 0;
     bus->coverage_steps = 0;
     bus->cyc_wrap = 0;
@@ -322,6 +383,7 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
      * Step the core before ticking a sample at the same cycle, matching the
      * authored witness's original per-cycle order. */
     for (uint64_t cycle = bus->main_cycle + 1; cycle <= main_cycle; ++cycle) {
+        bus->sync_cycle = cycle;
         uint64_t target = cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ;
         while (bus_cpu_cycles(bus) < target) {
             /* A held level line is re-asserted every step because the core
@@ -348,14 +410,9 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
             if (over > bus->deficit_max)
                 bus->deficit_max = over;
         }
-        if (bus->devices) {
-            uint64_t sample = cycle * (uint64_t)QM_SOUND_AUDIO_RATE /
-                              (uint64_t)QM_SOUND_MAIN_HZ;
-            while (bus->samples_emitted < sample) {
-                qm_sound_tick(bus->devices, bus->samples);
-                ++bus->samples_emitted;
-            }
-        }
+        /* The same absolute clock runs the output stage for authored and retail
+         * content alike; only the OKI contribution is conditional. */
+        bus_generate_to(bus, native_target(cycle), pcm_target(cycle));
     }
     bus->main_cycle = main_cycle;
 }
@@ -398,6 +455,18 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.command_latch = bus->command_latch;
     state.fade_latch = bus->fade_latch;
     return state;
+}
+
+uint64_t qm_sound_bus_pcm_emitted(const qm_sound_bus *bus)
+{
+    return bus ? bus->pcm_emitted : 0;
+}
+
+int16_t qm_sound_bus_pcm_at(const qm_sound_bus *bus, uint64_t absolute_index)
+{
+    if (!bus)
+        return 0;
+    return bus->pcm_ring[absolute_index % QM_SOUND_PCM_RING];
 }
 
 bool qm_sound_bus_opcode_seen(const qm_sound_bus *bus, uint8_t prefix, uint8_t opcode)

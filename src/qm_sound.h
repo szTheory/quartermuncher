@@ -4,32 +4,25 @@
 
 #include "qm_machine.h"
 
-enum { QM_SAMPLE_BYTES = 128, QM_FRAME_PCM_CAPACITY = 806 };
+enum { QM_SAMPLE_BYTES = 128 };
 
+/* The authored OKI witness. The FM device is project-owned in qm_ym2151; this
+ * struct now carries only the OKI sample engine and its 48 kHz clock. */
 typedef struct {
-    uint32_t ym_phase;
     uint32_t oki_clock;
-    size_t pcm_count;
     unsigned oki_nibble;
     unsigned oki_end;
     int oki_step;
     int oki_signal;
-    int16_t pcm[QM_FRAME_PCM_CAPACITY];
-    uint8_t ym_register;
-    uint8_t ym_connect;
-    uint8_t ym_key_code;
-    uint8_t ym_level;
     uint8_t oki_sample;
     uint8_t oki_volume;
-    bool ym_keyed;
     bool oki_start_pending;
     bool oki_playing;
 } qm_sound;
 
-/* Device entry points. The sound bus forwards guest writes here and ticks one
- * sample per absolute-clock deadline. */
-void qm_sound_write_ym(qm_sound *sound, uint8_t value, bool is_data);
+/* The authored OKI device: guest writes and one 48 kHz contribution per output
+ * sample. The sound bus mixes the result and owns the only final clamp. */
 void qm_sound_write_oki(qm_sound *sound, const uint8_t *samples, uint8_t value);
-void qm_sound_tick(qm_sound *sound, const uint8_t *samples);
+int32_t qm_sound_sample(qm_sound *sound, const uint8_t *samples);
 
 #endif

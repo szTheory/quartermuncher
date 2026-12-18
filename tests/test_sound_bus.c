@@ -146,6 +146,70 @@ static void authored_witness_case(void)
     qm_machine_destroy(machine);
 }
 
+/* A mid-frame run_until must not shift the slice origin: run_frame still ends
+ * on the next frame boundary and returns exactly 804 or 805 samples. */
+static void pcm_slice_case(void)
+{
+    static const uint8_t halt[] = {0x76};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+    memcpy(cart->z80, halt, sizeof(halt));
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    (void)qm_machine_run_until(machine, FRAME_CYCLES + FRAME_CYCLES / 2);
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.cycles == 2 * FRAME_CYCLES);
+    assert(frame.pcm_count == SILENT_SAMPLES_LOW || frame.pcm_count == SILENT_SAMPLES_HIGH);
+    assert(frame.pcm_count <= 806);
+    qm_machine_destroy(machine);
+}
+
+/* The register port reads open bus (0xFF) and does not sync the device; the
+ * data port returns status. Coverage queries never change a reported counter. */
+static void open_bus_port_case(void)
+{
+    static const uint8_t program[] = {
+        0x3a, 0x00, 0xf0, 0x32, 0x00, 0xd0, /* LD A,(0xF000); LD (0xD000),A */
+        0x3a, 0x01, 0xf0, 0x32, 0x01, 0xd0, /* LD A,(0xF001); LD (0xD001),A */
+        0x76                                /* HALT */
+    };
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+    memcpy(cart->z80, program, sizeof(program));
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    assert(qm_sound_bus_read_ram(sound, 0xD000) == 0xFF);
+    assert(qm_sound_bus_read_ram(sound, 0xD001) == 0x00);
+
+    qm_sound_bus_state before = qm_machine_sound_bus_state(machine);
+    (void)qm_sound_bus_opcode_seen(sound, 0x00, 0x3a);
+    (void)qm_sound_bus_opcode_seen(sound, 0xED, 0x56);
+    (void)qm_sound_bus_coverage_count(sound, 0x00);
+    (void)qm_sound_bus_coverage_count(sound, 0xED);
+    qm_sound_bus_state after = qm_machine_sound_bus_state(machine);
+    assert(after.holes_read == before.holes_read);
+    assert(after.holes_write == before.holes_write);
+    assert(after.tstates == before.tstates);
+    qm_machine_destroy(machine);
+}
+
 /* The complete map: fixed ROM, both bank entries through 0xF004, the RAM
  * boundary, counted read and write holes, the read-only latches and the
  * write-only bank/pin ports. */
@@ -518,6 +582,8 @@ int main(void)
     qm_machine_destroy(machine);
     absolute_clock_case();
     authored_witness_case();
+    pcm_slice_case();
+    open_bus_port_case();
     map_case();
     latch_case();
     read_twice_case();
