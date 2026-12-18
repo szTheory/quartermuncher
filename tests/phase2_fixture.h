@@ -19,7 +19,10 @@ enum {
     PHASE2_SWAP_LANES = 1u << 1,
     PHASE2_NO_LATCH = 1u << 2,
     PHASE2_NO_YM = 1u << 3,
-    PHASE2_NO_OKI = 1u << 4
+    PHASE2_NO_OKI = 1u << 4,
+    /* Programs and loads both OPM timers before key-on; member sizes and the
+     * QMD0 v3 header are unchanged. */
+    PHASE2_TIMERS = 1u << 5
 };
 
 typedef struct {
@@ -269,6 +272,13 @@ static inline uint8_t *phase2_fixture_make(unsigned control)
     p2_z80_ym(sound, &pc, 0xe8, 0x0f);
     p2_z80_ym(sound, &pc, 0xf0, 0x0f);
     p2_z80_ym(sound, &pc, 0xf8, 0x0f);
+    if ((control & PHASE2_TIMERS) != 0u) {
+        /* Timer A 576, timer B 245, then load and enable both. */
+        p2_z80_ym(sound, &pc, 0x10, 0x90);
+        p2_z80_ym(sound, &pc, 0x11, 0x00);
+        p2_z80_ym(sound, &pc, 0x12, 0xf5);
+        p2_z80_ym(sound, &pc, 0x14, 0x0f);
+    }
     p2_z80_ym(sound, &pc, 0x08, (control & PHASE2_NO_YM) != 0u ? 0 : 0x78);
     p2_z80_write(sound, &pc, 0xf002, 0x81);
     p2_z80_write(sound, &pc, 0xf002, (control & PHASE2_NO_OKI) != 0u ? 0 : 0x10);

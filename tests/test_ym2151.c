@@ -333,6 +333,37 @@ static void mode_bits_case(void)
     assert(!qm_ym2151_irq(&ym));
 }
 
+/* Syncing the device to an absolute native index runs the same per-sample
+ * timer advance as sampling: the expiry counts land exactly on the declared
+ * periods and the status transitions at the same indices. */
+static void timer_sync_case(void)
+{
+    qm_ym2151 ym;
+    qm_ym2151_reset(&ym);
+    write_reg(&ym, 0x10u, 0x90u);
+    write_reg(&ym, 0x11u, 0x00u);
+    write_reg(&ym, 0x12u, 0xF5u);
+    write_reg(&ym, 0x14u, 0x0Fu);
+
+    qm_ym2151_sync(&ym, 176u);
+    assert(ym.native_index == 176u);
+    assert(ym.timer_a_expiries == 0u);
+    assert(ym.timer_b_expiries == 1u);
+    assert(qm_ym2151_status(&ym, 1000u) == 0x02u);
+
+    qm_ym2151_sync(&ym, 448u);
+    assert(ym.native_index == 448u);
+    assert(ym.timer_a_expiries == 1u);
+    assert(ym.timer_b_expiries == 2u);
+    assert(qm_ym2151_status(&ym, 1000u) == 0x03u);
+
+    qm_ym2151_sync(&ym, 896u);
+    assert(ym.timer_a_expiries == 2u);
+    assert(ym.timer_b_expiries == 5u);
+    assert(qm_ym2151_status(&ym, 1000u) == 0x03u);
+    assert(qm_ym2151_irq(&ym));
+}
+
 /* The declared ratio: one output sample advances one or two natives, and the
  * accumulator advances exactly 614400/715909 per output over a long run. */
 static void resampler_ratio_case(void)
@@ -376,6 +407,7 @@ int main(void)
     timer_case();
     busy_case();
     mode_bits_case();
+    timer_sync_case();
     resampler_ratio_case();
     resampler_interpolation_case();
     return 0;

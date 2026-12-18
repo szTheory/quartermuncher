@@ -78,6 +78,94 @@ static size_t z80_halt(uint8_t *code, size_t pc)
     return pc;
 }
 
+static size_t z80_di(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xF3;
+    return pc;
+}
+
+static size_t z80_ei(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xFB;
+    return pc;
+}
+
+static size_t z80_im1(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xED;
+    code[pc++] = 0x56;
+    return pc;
+}
+
+static size_t z80_ld_sp(uint8_t *code, size_t pc, unsigned address)
+{
+    code[pc++] = 0x31;
+    code[pc++] = (uint8_t)address;
+    code[pc++] = (uint8_t)(address >> 8);
+    return pc;
+}
+
+static size_t z80_ld_hl(uint8_t *code, size_t pc, unsigned address)
+{
+    code[pc++] = 0x21;
+    code[pc++] = (uint8_t)address;
+    code[pc++] = (uint8_t)(address >> 8);
+    return pc;
+}
+
+static size_t z80_inc_hl(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0x34;
+    return pc;
+}
+
+static size_t z80_nop(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0x00;
+    return pc;
+}
+
+static size_t z80_push_af(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xF5;
+    return pc;
+}
+
+static size_t z80_pop_af(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xF1;
+    return pc;
+}
+
+static size_t z80_bit_0_a(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xCB;
+    code[pc++] = 0x47;
+    return pc;
+}
+
+static size_t z80_reti(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xED;
+    code[pc++] = 0x4D;
+    return pc;
+}
+
+/* Append a two-byte relative jump and return the branch site for patching. */
+static size_t z80_jr(uint8_t *code, size_t pc, uint8_t opcode)
+{
+    code[pc++] = opcode;
+    code[pc++] = 0;
+    return pc - 2;
+}
+
+static void z80_patch_jr(uint8_t *code, size_t branch, size_t target)
+{
+    int offset = (int)target - ((int)branch + 2);
+    assert(offset >= -128 && offset <= 127);
+    code[branch + 1] = (uint8_t)(offset & 0xFF);
+}
+
 static bool has_signal(const qm_frame *frame)
 {
     for (size_t i = 0; i < frame->pcm_count; ++i) {
@@ -473,6 +561,142 @@ static void im1_case(void)
     assert(first == second);
 }
 
+/* The authored timer scenario: the guest programs both OPM timers, loads and
+ * enables them, then EI. The IM 1 handler at 0x0038 reads status, records it,
+ * clears exactly the observed timer through 0x14 and counts the entry. One
+ * entry per expiry, no re-entry storm, and the line drops on the clear write.
+ * Timer A is 448 native samples and timer B 176 for the retail values. */
+static void timer_irq_case(void)
+{
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+
+    uint8_t *code = cart->z80;
+    size_t pc = 0;
+    pc = z80_di(code, pc);
+    pc = z80_im1(code, pc);
+    pc = z80_ld_sp(code, pc, 0xD7FF);
+    pc = z80_ld_a_imm(code, pc, 0x10); /* Timer A high register. */
+    pc = z80_ld_mem_a(code, pc, 0xF000);
+    pc = z80_ld_a_imm(code, pc, 0x90);
+    pc = z80_ld_mem_a(code, pc, 0xF001);
+    pc = z80_ld_a_imm(code, pc, 0x11); /* Timer A low register. */
+    pc = z80_ld_mem_a(code, pc, 0xF000);
+    pc = z80_ld_a_imm(code, pc, 0x00);
+    pc = z80_ld_mem_a(code, pc, 0xF001);
+    pc = z80_ld_a_imm(code, pc, 0x12); /* Timer B register. */
+    pc = z80_ld_mem_a(code, pc, 0xF000);
+    pc = z80_ld_a_imm(code, pc, 0xF5);
+    pc = z80_ld_mem_a(code, pc, 0xF001);
+    pc = z80_ld_a_imm(code, pc, 0x14); /* Mode register: load and enable both. */
+    pc = z80_ld_mem_a(code, pc, 0xF000);
+    pc = z80_ld_a_imm(code, pc, 0x0F);
+    pc = z80_ld_mem_a(code, pc, 0xF001);
+    pc = z80_ei(code, pc);
+    size_t loop = pc;
+    pc = z80_nop(code, pc);
+    (void)z80_jr(code, pc, 0x18); /* JR loop */
+    assert(pc + 2 <= 0x38);
+    z80_patch_jr(code, pc, loop);
+
+    size_t h = 0x38;
+    h = z80_push_af(code, h);
+    h = z80_ld_a_mem(code, h, 0xF001);
+    h = z80_ld_mem_a(code, h, 0xD001); /* Last observed status. */
+    h = z80_bit_0_a(code, h);
+    size_t to_b = z80_jr(code, h, 0x28); /* JR Z, timer B path. */
+    h += 2;
+    h = z80_ld_hl(code, h, 0xD000); /* Timer A entry count. */
+    h = z80_inc_hl(code, h);
+    h = z80_ld_a_imm(code, h, 0x14);
+    h = z80_ld_mem_a(code, h, 0xF000);
+    h = z80_ld_a_imm(code, h, 0x1F); /* Reset A, keep both loaded. */
+    h = z80_ld_mem_a(code, h, 0xF001);
+    size_t to_done = z80_jr(code, h, 0x18);
+    h += 2;
+    size_t b_path = h;
+    h = z80_ld_hl(code, h, 0xD002); /* Timer B entry count. */
+    h = z80_inc_hl(code, h);
+    h = z80_ld_a_imm(code, h, 0x14);
+    h = z80_ld_mem_a(code, h, 0xF000);
+    h = z80_ld_a_imm(code, h, 0x2F); /* Reset B, keep both loaded. */
+    h = z80_ld_mem_a(code, h, 0xF001);
+    size_t done = h;
+    h = z80_pop_af(code, h);
+    h = z80_ei(code, h);
+    h = z80_reti(code, h);
+    assert(h < QM_FFIGHT_Z80_BYTES);
+    z80_patch_jr(code, to_b, b_path);
+    z80_patch_jr(code, to_done, done);
+
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    assert(qm_machine_sound_bus_state(machine).ym_timer_a == 0u);
+
+    const uint64_t frames = 4;
+    for (uint64_t cycle = 1; cycle <= frames * FRAME_CYCLES; ++cycle)
+        qm_sound_bus_advance(sound, cycle);
+
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    uint8_t count_a = qm_sound_bus_read_ram(sound, 0xD000);
+    uint8_t count_b = qm_sound_bus_read_ram(sound, 0xD002);
+    uint8_t last_status = qm_sound_bus_read_ram(sound, 0xD001);
+    /* Four frames are about 3752 native samples: A ~8, B ~21. A wrong clock
+     * unit lands far outside these ranges. */
+    assert(state.ym_timer_a >= 6u && state.ym_timer_a <= 10u);
+    assert(state.ym_timer_b >= 17u && state.ym_timer_b <= 24u);
+    assert(count_a > 0u && count_b > 0u);
+    /* One handler entry per expiry: the handler count never exceeds the device
+     * expiry count, and at most one expiry is pending at the boundary. */
+    assert((uint32_t)count_a <= state.ym_timer_a);
+    assert(state.ym_timer_a - (uint32_t)count_a <= 1u);
+    assert((uint32_t)count_b <= state.ym_timer_b);
+    assert(state.ym_timer_b - (uint32_t)count_b <= 1u);
+    /* The observed status carries a timer bit, never busy: the clear write
+     * drops the line and the next entry waits for the next expiry. */
+    assert((last_status & 0x03u) != 0u);
+    assert((last_status & 0x80u) == 0u);
+    assert(state.ym_status_reads >= count_a + count_b);
+    assert(state.ym_clear_a >= count_a);
+    assert(state.ym_clear_b >= count_b);
+    assert(state.deficit_max < DEFICIT_LIMIT);
+    qm_machine_destroy(machine);
+}
+
+/* The fixture can program both timers without changing PHASE2_BYTES or the
+ * QMD0 v3 header: the written Z80 image stays inside the fixed member. */
+static void fixture_timer_case(void)
+{
+    assert(PHASE2_BYTES == PHASE2_SAMPLE + 128);
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(PHASE2_TIMERS);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(fixture, 0, PHASE2_BYTES);
+    free(fixture);
+    assert(qm_machine_reset(machine));
+
+    /* The authored program polls the command latch before its register run. */
+    put(qm_machine_bus(machine), 0x800180, 1, 0x01);
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.ym_timer_a > 0u);
+    assert(state.ym_timer_b > 0u);
+    assert(state.ym_writes > 0u);
+    assert(state.ym_order != UINT64_C(0xcbf29ce484222325));
+    qm_machine_destroy(machine);
+}
+
 /* The digest replay control: the same twelve-frame authored scene twice from
  * fresh machines must yield an identical sound-state digest and an identical
  * FNV-1a 64 fold over the 16-bit little-endian PCM byte stream. */
@@ -588,6 +812,8 @@ int main(void)
     latch_case();
     read_twice_case();
     im1_case();
+    timer_irq_case();
+    fixture_timer_case();
     digest_replay_case();
     digest_sensitivity_case();
     return 0;
