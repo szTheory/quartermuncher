@@ -219,6 +219,12 @@ printf '%s\n' 'checkpoint usage refused'
 ./qm-sound-digest > digest-b
 cmp digest-a digest-b
 printf '%s\n' 'sound digest stable'
+# The version refusal is a gate control, not only a loader-test side path.
+status=0
+./qm-sound-digest --corrupt-version > corrupt-digest 2>&1 || status=$?
+test "$status" -eq 2
+test "$(cat corrupt-digest)" = 'Refused: unsupported media version.'
+printf '%s\n' 'sound digest version refusal passed'
 # The long authored digest: 60 emulated seconds in two fresh processes, with
 # every frame 804/805 and no silent gap across the keyed window. The wall time
 # is measured so the control stays inside the declared feedback latency.
@@ -227,6 +233,14 @@ long_start=$(date +%s)
 ./qm-sound-digest --long 3600 > long-digest-b
 long_seconds=$(( $(date +%s) - long_start ))
 printf 'long authored digest seconds=%s\n' "$long_seconds"
+# The declared feedback latency for the default gate is about 60 seconds.
+# Sanitizer and analyzer builds measure correctness, not rate, so the bound is
+# not applied there.
+if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
+    printf '%s\n' 'long authored digest latency bound skipped'
+else
+    test "$long_seconds" -le 60
+fi
 cmp long-digest-a long-digest-b
 printf '%s\n' 'long authored digest stable'
 # An inherited prebuilt core must not stand in for the checkout.
