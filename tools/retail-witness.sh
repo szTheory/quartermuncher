@@ -416,6 +416,14 @@ case $1 in
     printf '%s\n' 'press coin 10 1790' > "$work/late.route"
     expect 2 'route frame cap refused' "$content" --route "$work/late.route" \
         --capture 5 "$work/refused.bgra"
+    # A press past the capture bound parses now that the probe window reaches
+    # it, so each bounded mode must refuse it on its own run bound.
+    printf '%s\n' 'press coin 2000 2000' > "$work/probe-late.route"
+    expect 2 'route frame cap refused in a match' "$content" \
+        --route "$work/probe-late.route" --match "$ref" 5 5 8 0
+    printf '%s\n' 'press coin 2000 2000' 'mark a 5 5 5' > "$work/late-mark.route"
+    expect 2 'route frame cap refused in a sweep' "$content" \
+        --route "$work/late-mark.route" --sweep "$work/unused-refs"
     sweep_controls "$content"
 
     # The retail audio rule needs retail content, so a stand-in core serves it.
@@ -445,6 +453,10 @@ case $1 in
         expect 0 "probe $mode accepted" "$work/probe-$mode.qmff" --probe 4
         grep -q "^probe cpu=main stop=$mode " "$work/control.log"
     done
+    # The late press that capture, match and sweep refuse is admitted by a probe
+    # run: the parser bound widened with the probe window, not the other modes.
+    expect 0 'probe route press past capture cap accepted' "$work/probe-waiting.qmff" \
+        --route "$work/probe-late.route" --probe 4
     printf 'QMFFprobe-lying' > "$work/probe-lying.qmff"
     expect 2 'probe contradiction refused' "$work/probe-lying.qmff" --probe 4
     grep -q 'probe waiting class contradicts its counts' "$work/control.log"
