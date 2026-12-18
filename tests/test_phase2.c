@@ -4,6 +4,7 @@
 #include "phase2_fixture.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 enum { CAPTURE_PCM = 806 };
@@ -101,6 +102,48 @@ static observation run_scene(unsigned control)
     assert(qm_machine_run_frame(machine, 0, &frame));
     assert(state(machine, 0xff0024) == 0);
     assert(first_signal(frame.pcm, frame.pcm_count) == frame.pcm_count);
+    qm_machine_destroy(machine);
+    return result;
+}
+
+/* The four-voice scene on the qm_oki backend. The same input sequence as
+ * run_scene drives the interactive state; the observation is frame 6, after all
+ * four OKI voices have started and the retrigger loop is running. Each control
+ * bit keeps the scene identical except for the source it disables. */
+static observation run_four_voice_scene(unsigned control)
+{
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(PHASE2_FOUR_VOICES | control);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(fixture, 0, PHASE2_BYTES);
+    free(fixture);
+    /* Select qm_oki before reset so the authored control runs the four-voice
+     * device while every control-0 scene keeps the qm_sound backend. */
+    qm_machine_set_oki_backend(machine, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    assert(qm_machine_reset(machine));
+
+    static const uint32_t buttons[5] = {
+        QM_P1_START, QM_P1_COIN, QM_P1_COIN, QM_P1_START, QM_P1_RIGHT
+    };
+    qm_frame frame = {0};
+    observation result = {0};
+    for (unsigned index = 0; index < 6; ++index) {
+        uint32_t input = index < 5 ? buttons[index] : 0;
+        assert(qm_machine_run_frame(machine, input, &frame));
+        if (index == 5u) {
+            result.count = frame.pcm_count;
+            assert(result.count <= CAPTURE_PCM);
+            memcpy(result.pcm, frame.pcm, frame.pcm_count * sizeof(*frame.pcm));
+        }
+    }
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    if ((control & PHASE2_NO_OKI) != 0u) {
+        /* The no-OKI control consumes every select as pending but starts no
+         * voice, so the OKI contribution is structurally zero. */
+        assert(state.oki_playing_mask == 0u);
+        assert(state.oki_nonzero == 0u);
+    }
     qm_machine_destroy(machine);
     return result;
 }
@@ -229,6 +272,41 @@ int main(void)
     for (size_t i = 0; i < mixed.count; ++i)
         assert(mixed.pcm[i] ==
                clamp_sample((int32_t)ym.pcm[i] + (int32_t)oki.pcm[i]));
+
+    /* Four-voice final-clamp additive assertion. The bus applies each declared
+     * Q15 gain and divides that term by 32768 with truncation toward zero before
+     * the int64 sum, so the PHASE2_NO_OKI and PHASE2_NO_YM single-source runs
+     * each capture their already-scaled term through the one final clamp. The
+     * declared pair is the single source of truth and is checked here, never
+     * re-applied to a captured PCM. */
+    assert(QM_SOUND_YM_GAIN_Q15 + QM_SOUND_OKI_GAIN_Q15 == 32768);
+    observation fv_mixed = run_four_voice_scene(0);
+    observation fv_ym = run_four_voice_scene(PHASE2_NO_OKI);
+    observation fv_oki = run_four_voice_scene(PHASE2_NO_YM);
+    observation fv_silent = run_four_voice_scene(PHASE2_NO_OKI | PHASE2_NO_YM);
+    assert(fv_mixed.count == fv_ym.count && fv_mixed.count == fv_oki.count &&
+           fv_mixed.count == fv_silent.count);
+    for (size_t i = 0; i < fv_silent.count; ++i)
+        assert(fv_silent.pcm[i] == 0);
+    uint32_t saturated = 0;
+    for (size_t i = 0; i < fv_mixed.count; ++i) {
+        bool ym_bound = fv_ym.pcm[i] == INT16_MAX || fv_ym.pcm[i] == INT16_MIN;
+        bool oki_bound = fv_oki.pcm[i] == INT16_MAX || fv_oki.pcm[i] == INT16_MIN;
+        if (ym_bound || oki_bound) {
+            /* A saturated capture is not an exact addend: exclude it and count
+             * it. Only two captures at the same bound pin the sum. */
+            ++saturated;
+            if (ym_bound && oki_bound && fv_ym.pcm[i] == fv_oki.pcm[i])
+                assert(fv_mixed.pcm[i] == fv_ym.pcm[i]);
+            continue;
+        }
+        assert(fv_mixed.pcm[i] ==
+               clamp_sample((int32_t)fv_ym.pcm[i] + (int32_t)fv_oki.pcm[i]));
+    }
+    printf("four-voice additive: compared=%zu saturated=%u\n",
+           fv_mixed.count - (size_t)saturated, saturated);
+    assert(saturated < fv_mixed.count);
+
     sound_bus_hole();
     real_map_scene();
     version_refusals();
