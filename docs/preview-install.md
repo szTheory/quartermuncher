@@ -11,9 +11,9 @@ holds no game media.
 ## What you need
 
 - Linux x86-64.
-- RetroArch. The tested one is 1.18.0 from Ubuntu 24.04. Flatpak, Snap and
-  Steam builds are not tried.
-- A C compiler and git.
+- RetroArch. The tested one is 1.18.0 from Ubuntu 24.04. Flatpak is tried on
+  the Deck; Snap and Steam builds are not tried.
+- A C compiler and git on the machine that prepares the set.
 - Your own twelve loose runtime files for Final Fight (World, set 1).
 
 Run the command blocks below in order, in one shell. The only lines to edit
@@ -143,6 +143,51 @@ Press Escape, then press Escape again straight away. RetroArch 1.18.0 asks for
 the second press by default, so one press leaves it running. Then run the same
 launch command again (step 5 above). The game starts from the beginning, since
 save states are unsupported.
+
+## Steam Deck (Gaming Mode)
+
+The tested environment is Steam Deck Gaming Mode with RetroArch from the
+Flatpak or Discover route, version 1.22.2.
+
+1. Install RetroArch from Discover or with Flatpak if it is not already there.
+2. Put `quartermuncher_libretro.so` in RetroArch's Cores directory and
+   `quartermuncher_libretro.info` in Core Info. Both are in RetroArch's Flatpak
+   data directory and are listed in RetroArch under Settings, Directory.
+3. Allow RetroArch's Flatpak the file access it needs to read the private media
+   directory.
+4. Prepare the set without a compiler on the Deck. Prepare the `.qmff` on
+   another machine with `tools/verify-ffight.sh --prepare` (steps 2 and 3
+   above), then copy the prepared file to private storage on the Deck.
+
+### One pad, one user
+
+One Xbox pad drove both fighters in the first pass. The core reads player 1 and
+player 2 on separate ports, so the duplicate came from the launch setup.
+
+Set the one-user cap in the RetroArch configuration used by the ES-DE CPS-1
+entry:
+
+```ini
+input_max_users = "1"
+```
+
+The cap was set in the launcher used for the pass; location unconfirmed.
+Setting `input_libretro_device_p2 = "0"` alone did not stop the duplicate input.
+An explicit player 2 assignment was not tried.
+
+### Listen, quit and relaunch
+
+The listen has not been recorded yet, so this guide does not claim game sound
+for the installed core.
+
+1. Launch Final Fight from the ES-DE CPS-1 entry and play the route: coin, Start,
+   Right and B1.
+2. Listen for the game's own music and effects across the route.
+3. Press Escape, then press Escape again straight away. RetroArch asks for the
+   second press by default.
+4. Relaunch the same route and confirm no stuck audio.
+
+Desktop Linux install compatibility remains unverified.
 
 ## What the automated checks cover
 
