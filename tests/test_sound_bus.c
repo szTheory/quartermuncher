@@ -36,6 +36,48 @@ static void put(qm_cpu_bus bus, uint32_t address, unsigned size, uint32_t value)
     assert(bus.write(bus.context, QM_BUS_DATA, address, size, value).kind == QM_FAULT_NONE);
 }
 
+static qm_fault_kind read_fault(qm_cpu_bus bus, uint32_t address, unsigned size)
+{
+    uint32_t value = 0;
+    return bus.read(bus.context, QM_BUS_DATA, address, size, &value).kind;
+}
+
+static qm_fault_kind write_fault(qm_cpu_bus bus, uint32_t address, unsigned size,
+                                 uint32_t value)
+{
+    return bus.write(bus.context, QM_BUS_DATA, address, size, value).kind;
+}
+
+/* Minimal Z80 assembler for the authored bus programs. */
+static size_t z80_ld_a_mem(uint8_t *code, size_t pc, unsigned address)
+{
+    code[pc++] = 0x3a;
+    code[pc++] = (uint8_t)address;
+    code[pc++] = (uint8_t)(address >> 8);
+    return pc;
+}
+
+static size_t z80_ld_mem_a(uint8_t *code, size_t pc, unsigned address)
+{
+    code[pc++] = 0x32;
+    code[pc++] = (uint8_t)address;
+    code[pc++] = (uint8_t)(address >> 8);
+    return pc;
+}
+
+static size_t z80_ld_a_imm(uint8_t *code, size_t pc, uint8_t value)
+{
+    code[pc++] = 0x3e;
+    code[pc++] = value;
+    return pc;
+}
+
+static size_t z80_halt(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0x76;
+    return pc;
+}
+
 static bool has_signal(const qm_frame *frame)
 {
     for (size_t i = 0; i < frame->pcm_count; ++i) {
@@ -109,6 +151,173 @@ static void authored_witness_case(void)
     qm_machine_destroy(machine);
 }
 
+/* The complete map: fixed ROM, both bank entries through 0xF004, the RAM
+ * boundary, counted read and write holes, the read-only latches and the
+ * write-only bank/pin ports. */
+static void map_case(void)
+{
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+
+    uint8_t *code = cart->z80;
+    size_t pc = 0;
+    pc = z80_ld_a_mem(code, pc, 0x7FFF);
+    pc = z80_ld_mem_a(code, pc, 0xD000);
+    pc = z80_ld_a_mem(code, pc, 0x8000);
+    pc = z80_ld_mem_a(code, pc, 0xD001);
+    pc = z80_ld_a_imm(code, pc, 1);
+    pc = z80_ld_mem_a(code, pc, 0xf004);
+    pc = z80_ld_a_mem(code, pc, 0x8000);
+    pc = z80_ld_mem_a(code, pc, 0xD002);
+    pc = z80_ld_a_imm(code, pc, 0);
+    pc = z80_ld_mem_a(code, pc, 0xf004);
+    pc = z80_ld_a_imm(code, pc, 0x22);
+    pc = z80_ld_mem_a(code, pc, 0xD7FF);
+    pc = z80_ld_a_mem(code, pc, 0xD7FF);
+    pc = z80_ld_mem_a(code, pc, 0xD7FE);
+    pc = z80_ld_a_mem(code, pc, 0xE000);
+    pc = z80_ld_mem_a(code, pc, 0xD003);
+    pc = z80_ld_mem_a(code, pc, 0xE001);
+    pc = z80_ld_a_mem(code, pc, 0xf004);
+    pc = z80_ld_mem_a(code, pc, 0xD006);
+    pc = z80_ld_a_mem(code, pc, 0xf006);
+    pc = z80_ld_mem_a(code, pc, 0xD007);
+    pc = z80_ld_a_mem(code, pc, 0xF008);
+    pc = z80_ld_mem_a(code, pc, 0xD004);
+    pc = z80_ld_a_mem(code, pc, 0xF00A);
+    pc = z80_ld_mem_a(code, pc, 0xD005);
+    pc = z80_ld_a_imm(code, pc, 1);
+    pc = z80_ld_mem_a(code, pc, 0xf006);
+    pc = z80_halt(code, pc);
+    assert(pc < QM_FFIGHT_Z80_BYTES);
+
+    /* rom[0x7fff] is the fixed-ROM marker; the two bank entries are the
+     * 0x10000 and 0x14000 images of the window. */
+    cart->z80[0x7FFF] = 0x11;
+    cart->z80[0x10000] = 0x40;
+    cart->z80[0x14000] = 0x80;
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    put(qm_machine_bus(machine), 0x800180, 1, 0x33);
+    put(qm_machine_bus(machine), 0x800188, 1, 0x44);
+
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+
+    assert(qm_sound_bus_read_ram(sound, 0xD000) == 0x11);
+    assert(qm_sound_bus_read_ram(sound, 0xD001) == 0x40);
+    assert(qm_sound_bus_read_ram(sound, 0xD002) == 0x80);
+    assert(qm_sound_bus_read_ram(sound, 0xD003) == 0xFF);
+    assert(qm_sound_bus_read_ram(sound, 0xD004) == 0x33);
+    assert(qm_sound_bus_read_ram(sound, 0xD005) == 0x44);
+    assert(qm_sound_bus_read_ram(sound, 0xD006) == 0xFF);
+    assert(qm_sound_bus_read_ram(sound, 0xD007) == 0xFF);
+    assert(qm_sound_bus_read_ram(sound, 0xD7FE) == 0x22);
+
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.holes_read == 3);
+    assert(state.holes_write == 1);
+    assert(state.bank == 0);
+    assert(state.pin7 == 1);
+    qm_machine_destroy(machine);
+}
+
+/* Both latches take the 68000 byte lane by last value: bytes anywhere in the
+ * range, even words at or below 0x80018e, and the low byte of a word. Main-bus
+ * reads of the range and odd word starts still fault. */
+static void latch_case(void)
+{
+    static const uint8_t halt[] = {0x76};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+    memcpy(cart->z80, halt, sizeof(halt));
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    qm_cpu_bus bus = qm_machine_bus(machine);
+    put(bus, 0x800180, 1, 0x11);
+    assert(qm_machine_sound_bus_state(machine).command_latch == 0x11);
+    put(bus, 0x800181, 1, 0x22);
+    assert(qm_machine_sound_bus_state(machine).command_latch == 0x22);
+    put(bus, 0x800182, 2, 0xAABB);
+    assert(qm_machine_sound_bus_state(machine).command_latch == 0xBB);
+    put(bus, 0x800188, 1, 0x33);
+    assert(qm_machine_sound_bus_state(machine).fade_latch == 0x33);
+    put(bus, 0x80018f, 1, 0x44);
+    assert(qm_machine_sound_bus_state(machine).fade_latch == 0x44);
+    put(bus, 0x80018E, 2, 0xCCDD);
+    assert(qm_machine_sound_bus_state(machine).fade_latch == 0xDD);
+
+    assert(read_fault(bus, 0x800180, 1) == QM_FAULT_BUS);
+    assert(read_fault(bus, 0x80018f, 1) == QM_FAULT_BUS);
+    assert(write_fault(bus, 0x800190, 2, 0x1234) == QM_FAULT_BUS);
+    assert(write_fault(bus, 0x800181, 2, 0x1234) == QM_FAULT_ALIGNMENT);
+
+    qm_probe_state probe = qm_machine_probe_state(machine);
+    assert(probe.have_latch);
+    assert(probe.latch_address == 0x80018E);
+    assert(probe.latch_value == 0xCCDD);
+    assert(probe.latch_size == 2);
+    qm_machine_destroy(machine);
+}
+
+/* The Z80 may read each latch twice: the value never clears on read. */
+static void read_twice_case(void)
+{
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+
+    uint8_t *code = cart->z80;
+    size_t pc = 0;
+    pc = z80_ld_a_mem(code, pc, 0xF008);
+    pc = z80_ld_mem_a(code, pc, 0xD000);
+    pc = z80_ld_a_mem(code, pc, 0xF008);
+    pc = z80_ld_mem_a(code, pc, 0xD001);
+    pc = z80_ld_a_mem(code, pc, 0xF00A);
+    pc = z80_ld_mem_a(code, pc, 0xD002);
+    pc = z80_ld_a_mem(code, pc, 0xF00A);
+    pc = z80_ld_mem_a(code, pc, 0xD003);
+    pc = z80_halt(code, pc);
+    assert(pc < QM_FFIGHT_Z80_BYTES);
+
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    put(qm_machine_bus(machine), 0x800180, 1, 0x5A);
+    put(qm_machine_bus(machine), 0x800188, 1, 0x6B);
+
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+
+    assert(qm_sound_bus_read_ram(sound, 0xD000) == 0x5A);
+    assert(qm_sound_bus_read_ram(sound, 0xD001) == 0x5A);
+    assert(qm_sound_bus_read_ram(sound, 0xD002) == 0x6B);
+    assert(qm_sound_bus_read_ram(sound, 0xD003) == 0x6B);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.command_latch == 0x5A);
+    assert(state.fade_latch == 0x6B);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -142,5 +351,8 @@ int main(void)
     qm_machine_destroy(machine);
     absolute_clock_case();
     authored_witness_case();
+    map_case();
+    latch_case();
+    read_twice_case();
     return 0;
 }
