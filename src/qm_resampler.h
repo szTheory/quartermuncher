@@ -5,10 +5,10 @@
 #include "qm_machine.h"
 
 /* The OPM native rate is 3,579,545 / 64 = 55,930.390625 Hz and the output rate
- * is 48,000 Hz, so one output sample spans 48,000 x 64 / 3,579,545 = 614,400 /
- * 715,909 native samples. The step is expressed as STEP/DEN in both terms;
- * both operands are integers, and output sample j sits at native position
- * P_j = j * STEP / DEN. */
+ * is 48,000 Hz, so one output sample spans 3,579,545 / (64 x 48,000) =
+ * 715,909 / 614,400 native samples. The step is expressed as STEP/DEN in both
+ * terms; both operands are integers, and output sample j sits at native
+ * position P_j = j * STEP / DEN. */
 enum {
     QM_RESAMPLE_STEP = 715909,
     QM_RESAMPLE_DEN = 614400
