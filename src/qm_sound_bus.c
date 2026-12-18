@@ -64,6 +64,19 @@ struct qm_sound_bus {
     uint32_t ym_writes;
     uint32_t oki_writes;
     uint32_t device_writes;
+    /* YM timer/status counters mirrored from the device, plus the first-write
+     * order fold the probe compares against the private reference. */
+    uint32_t ym_timer_a;
+    uint32_t ym_timer_b;
+    uint32_t ym_clear_a;
+    uint32_t ym_clear_b;
+    uint32_t ym_status_reads;
+    uint32_t ym_a_frame;
+    uint32_t ym_b_frame;
+    uint64_t ym_order;
+    uint32_t ym_order_count;
+    bool ym_a_frame_seen;
+    bool ym_b_frame_seen;
     uint32_t coverage_opcodes;
     uint8_t command_latch;
     uint8_t fade_latch;
@@ -76,6 +89,10 @@ struct qm_sound_bus {
  * long is 32 bits and wraps to 0 where it is already 64 bits, so adding it is
  * the portable no-op on LP64 and the correct 32-bit fold elsewhere. */
 static const uint64_t CYC_WRAP = (uint64_t)((unsigned long)-1) + 1u;
+
+/* The canonical FNV-1a fold shared by the digest and the YM write-order key.
+ * Declared up here because the write path folds before the digest section. */
+static uint64_t digest_word(uint64_t hash, uint64_t word);
 
 static uint64_t bus_cpu_cycles(const qm_sound_bus *bus)
 {
@@ -107,6 +124,10 @@ static void bus_generate_to(qm_sound_bus *bus, uint64_t native, uint64_t pcm)
         bus->resampler.current = sample;
         ++bus->native_emitted;
     }
+    /* The device owns the expiry counters; mirror them after every catch-up so
+     * a status read and the continuous loop see the same native index. */
+    bus->ym_timer_a = bus->ym.timer_a_expiries;
+    bus->ym_timer_b = bus->ym.timer_b_expiries;
     while (bus->pcm_emitted < pcm) {
         (void)qm_resampler_advance(&bus->resampler);
         int32_t mixed = qm_resampler_interpolate(&bus->resampler);
@@ -150,7 +171,19 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
     if (address == YM_DATA_PORT) {
         bus_generate_to(bus, native_target(bus->sync_cycle),
                         pcm_target(bus->sync_cycle));
-        return qm_ym2151_status(&bus->ym, bus->sync_cycle);
+        ++bus->ym_status_reads;
+        uint8_t status = qm_ym2151_status(&bus->ym, bus->sync_cycle);
+        /* Attribute the first status observation of each timer to the exact
+         * per-cycle frame, never to a frame-boundary snapshot. */
+        if ((status & 0x01u) != 0u && !bus->ym_a_frame_seen) {
+            bus->ym_a_frame = (uint32_t)(bus->sync_cycle / 167680u);
+            bus->ym_a_frame_seen = true;
+        }
+        if ((status & 0x02u) != 0u && !bus->ym_b_frame_seen) {
+            bus->ym_b_frame = (uint32_t)(bus->sync_cycle / 167680u);
+            bus->ym_b_frame_seen = true;
+        }
+        return status;
     }
     if (address == OKI_PORT)
         return 0;
@@ -197,14 +230,26 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
         return;
     }
     if (address == YM_REGISTER_PORT || address == YM_DATA_PORT) {
+        bool is_data = address == YM_DATA_PORT;
+        if (bus->ym_order_count < (uint32_t)QM_SOUND_YM_ORDER_WRITES) {
+            uint64_t pair = ((uint64_t)(is_data ? 1u : 0u) << 8) | (uint64_t)value;
+            bus->ym_order = digest_word(bus->ym_order, pair);
+            ++bus->ym_order_count;
+        }
         ++bus->ym_writes;
         ++bus->device_writes;
         /* Authored and retail content share the one OPM device. Bring the
-         * device current to this cycle before the write so a timer plan can
-         * anchor its busy deadline in main cycles. */
+         * device current to this cycle before the write so the busy deadline
+         * and any 0x14 acknowledgement are anchored in main cycles. */
         bus_generate_to(bus, native_target(bus->sync_cycle),
                         pcm_target(bus->sync_cycle));
-        qm_ym2151_write(&bus->ym, value, address == YM_DATA_PORT, bus->sync_cycle);
+        if (is_data && bus->ym.address == 0x14u) {
+            if ((value & 0x10u) != 0u)
+                ++bus->ym_clear_a;
+            if ((value & 0x20u) != 0u)
+                ++bus->ym_clear_b;
+        }
+        qm_ym2151_write(&bus->ym, value, is_data, bus->sync_cycle);
         return;
     }
     if (address == OKI_PORT) {
@@ -301,6 +346,17 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->ym_writes = 0;
     bus->oki_writes = 0;
     bus->device_writes = 0;
+    bus->ym_timer_a = 0;
+    bus->ym_timer_b = 0;
+    bus->ym_clear_a = 0;
+    bus->ym_clear_b = 0;
+    bus->ym_status_reads = 0;
+    bus->ym_a_frame = 0;
+    bus->ym_b_frame = 0;
+    bus->ym_order = UINT64_C(0xcbf29ce484222325);
+    bus->ym_order_count = 0;
+    bus->ym_a_frame_seen = false;
+    bus->ym_b_frame_seen = false;
     bus->coverage_opcodes = 0;
     bus->command_latch = 0;
     bus->fade_latch = 0;
@@ -387,8 +443,10 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
         uint64_t target = cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ;
         while (bus_cpu_cycles(bus) < target) {
             /* A held level line is re-asserted every step because the core
-             * clears int_pending on acceptance. A low line clears the request. */
-            if (bus->irq_level)
+             * clears int_pending on acceptance. The line is the external held
+             * request OR the YM timer level; a low combined line clears it. */
+            bool level = bus->irq_level || qm_ym2151_irq(&bus->ym);
+            if (level)
                 z80_gen_int(bus->cpu, 0);
             else
                 bus->cpu->int_pending = false;
@@ -442,6 +500,15 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.ym_writes = bus->ym_writes;
     state.oki_writes = bus->oki_writes;
     state.device_writes = bus->device_writes;
+    state.ym_timer_a = bus->ym_timer_a;
+    state.ym_timer_b = bus->ym_timer_b;
+    state.ym_clear_a = bus->ym_clear_a;
+    state.ym_clear_b = bus->ym_clear_b;
+    state.ym_status_reads = bus->ym_status_reads;
+    state.ym_a_frame = bus->ym_a_frame;
+    state.ym_b_frame = bus->ym_b_frame;
+    state.ym_order = bus->ym_order;
+    state.ym_status = qm_ym2151_status(&bus->ym, bus->sync_cycle);
     state.coverage_opcodes = bus->coverage_counts[0];
     state.coverage_steps = bus->coverage_steps;
     state.coverage_base_count = bus->coverage_counts[0];
@@ -532,6 +599,28 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
     hash = digest_word(hash, (uint64_t)bus->command_latch);
     hash = digest_word(hash, (uint64_t)bus->fade_latch);
     hash = digest_bytes(hash, bus->ram, sizeof(bus->ram));
+    /* YM timer state in a fixed explicit order (never the struct or a
+     * pointer): programmed values, running/flag state, then the bus counters. */
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_a_value);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_b_value);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_mode);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_enable);
+    hash = digest_word(hash, bus->ym.timer_a_flag ? 1u : 0u);
+    hash = digest_word(hash, bus->ym.timer_b_flag ? 1u : 0u);
+    hash = digest_word(hash, bus->ym.timer_a_running ? 1u : 0u);
+    hash = digest_word(hash, bus->ym.timer_b_running ? 1u : 0u);
+    hash = digest_word(hash, bus->ym.busy_until_cycle);
+    hash = digest_word(hash, (uint64_t)bus->ym_timer_a);
+    hash = digest_word(hash, (uint64_t)bus->ym_timer_b);
+    hash = digest_word(hash, (uint64_t)bus->ym_clear_a);
+    hash = digest_word(hash, (uint64_t)bus->ym_clear_b);
+    hash = digest_word(hash, (uint64_t)bus->ym_status_reads);
+    hash = digest_word(hash, (uint64_t)bus->ym_a_frame);
+    hash = digest_word(hash, (uint64_t)bus->ym_b_frame);
+    hash = digest_word(hash, bus->ym_order);
+    hash = digest_word(hash, bus->resampler.phase);
+    hash = digest_word(hash, (uint64_t)(uint32_t)bus->resampler.prev);
+    hash = digest_word(hash, (uint64_t)(uint32_t)bus->resampler.current);
     hash = digest_word(hash, (uint64_t)bus->holes_read);
     hash = digest_word(hash, (uint64_t)bus->holes_write);
     hash = digest_word(hash, (uint64_t)bus->ym_writes);

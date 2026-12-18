@@ -178,12 +178,19 @@ static void emit_probe(void)
                " last_latch=%s last_irq=%s window=60 pcs=%u new_pcs=%u"
                " mode=%u iff1=%u tdeficit=%" PRIu64 " holes_r=%" PRIu32
                " holes_w=%" PRIu32 " coverage=%" PRIu32 ":%" PRIu32
-               " sdigest=%016" PRIx64 "\n",
+               " sdigest=%016" PRIx64
+               " ym_writes=%" PRIu32 " ym_order=%016" PRIx64
+               " ym_a=%" PRIu32 " ym_b=%" PRIu32 " ym_c14a=%" PRIu32
+               " ym_c14b=%" PRIu32 " ym_status=%u ym_a_frame=%" PRIu32
+               " ym_b_frame=%" PRIu32 "\n",
                cpu_name, stop, probe_frames, run.cycles, pc, run.fault.address,
                (unsigned)run.fault.opcode, fault, latch, irq, pcs, new_pcs,
                (unsigned)bus.interrupt_mode, (unsigned)bus.iff1, bus.deficit_max,
                bus.holes_read, bus.holes_write, bus.coverage_base_count,
-               bus.coverage_prefixed_count, sdigest);
+               bus.coverage_prefixed_count, sdigest,
+               bus.ym_writes, bus.ym_order, bus.ym_timer_a, bus.ym_timer_b,
+               bus.ym_clear_a, bus.ym_clear_b, (unsigned)bus.ym_status,
+               bus.ym_a_frame, bus.ym_b_frame);
 }
 
 void retro_set_environment(retro_environment_t callback)

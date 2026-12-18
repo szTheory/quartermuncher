@@ -15,7 +15,9 @@ enum {
     QM_SOUND_IRQ_ACCEPT_TSTATES = 13,
     QM_SOUND_YM_HZ = 3579545,
     QM_SOUND_YM_DIVIDER = 64,
-    QM_SOUND_PCM_RING = 1024
+    QM_SOUND_PCM_RING = 1024,
+    /* The probe folds the first 256 YM address/data writes into one order key. */
+    QM_SOUND_YM_ORDER_WRITES = 256
 };
 
 /* Instance-owned decode and Z80 core. The vendored core type stays opaque so
@@ -31,6 +33,14 @@ typedef struct {
     uint64_t deficit_max;
     uint32_t holes_read, holes_write;
     uint32_t ym_writes, oki_writes, device_writes;
+    /* YM timer and status activity. ym_writes counts every YM address and data
+     * write; ym_order folds the first QM_SOUND_YM_ORDER_WRITES pairs. */
+    uint32_t ym_timer_a, ym_timer_b;
+    uint32_t ym_clear_a, ym_clear_b, ym_status_reads;
+    uint32_t ym_a_frame, ym_b_frame;
+    uint64_t ym_order;
+    /* Status byte observed at the snapshot cycle (busy/timer bits). */
+    uint8_t ym_status;
     uint32_t coverage_opcodes;
     uint64_t coverage_steps;
     uint32_t coverage_base_count;
@@ -47,8 +57,8 @@ void qm_sound_bus_dispose(qm_sound_bus *bus);
  * clear RAM, latches, counters and the core. NULL devices means retail stubs. */
 void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *samples,
                         qm_sound *devices);
-/* Drive the declared level INT line. The bus re-asserts it before every step
- * while it is high and clears the pending bit when it is low. */
+/* Drive the external held level INT line. The Z80 sees this OR the internal
+ * YM timer level, re-asserted before every step while either is high. */
 void qm_sound_bus_set_irq(qm_sound_bus *bus, bool level);
 /* Step the core up to the absolute main-cycle clock. */
 void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle);
