@@ -195,7 +195,7 @@ expect_recipe_refusal()
     test "$status" -eq 2 && test "$(cat recipe-diagnostic)" = "$expected" ||
         { cat recipe-diagnostic >&2; return 1; }
 }
-for bad in 'press jump 10 20' 'press coin 10 1790' 'press coin 20 10'; do
+for bad in 'press jump 10 20' 'press coin 10 3601' 'press coin 20 10'; do
     printf '%s\nmark authored 5 1 9\n' "$bad" > bad.route
     expect_recipe_refusal 'Refused: bad route file.' "$work/recipe-out" 1 "$work/bad.route"
 done

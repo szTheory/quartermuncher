@@ -12,7 +12,7 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 route=
 if [ "$#" -eq 5 ]; then
     if ! { [ -f "$5" ] && [ -r "$5" ] && route=$(LC_ALL=C awk '
-        function frame(s) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= 1789 }
+        function frame(s) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= 3600 }
         /^#/ || NF == 0 { next }
         $1 == "press" && NF == 4 && $2 ~ /^(coin|start|up|down|left|right|b1|b2)$/ &&
             frame($3) && frame($4) && $3 + 0 <= $4 + 0 {
@@ -61,14 +61,15 @@ fi
 
 status=0
 QM_REF_ROUTE=$presses QM_REF_FRAMES=$frames SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-    timeout -k 1s 110s "$mame" ffight -rompath "$roms" \
+    timeout -k 1s 220s "$mame" ffight -rompath "$roms" \
     -noreadconfig -nowriteconfig -noautosave -nocheat -noplugins \
-    -video none -sound none -nothrottle -seconds_to_run 31 \
+    -video none -sound none -nothrottle -seconds_to_run 62 \
     -keyboardprovider none -joystickprovider none -mouseprovider none -lightgunprovider none \
     -autoboot_delay 0 -autoboot_script "$root/tools/mame-reference.lua" \
     > mame.log 2>&1 || status=$?
 if [ "$status" -ne 0 ] || grep -q 'LUA ERROR' mame.log || ! grep -qx 'reference complete' mame.log ||
-    [ "$(wc -l < frames.txt)" -ne 1789 ]; then
+    [ ! -f frames.txt ] || [ ! -f sound.txt ] ||
+    [ "$(wc -l < frames.txt)" -ne 3600 ] || [ "$(wc -l < sound.txt)" -ne 3600 ]; then
     printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
     exit 1
 fi
