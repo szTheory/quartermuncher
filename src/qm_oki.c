@@ -67,7 +67,7 @@ static void start_voice(qm_oki *oki, unsigned voice_index, uint8_t sample_number
      * ignored and counted, matching MAME's Got-cha/Steel Force fix. */
     if (voice->playing) {
         ++oki->ignored_starts;
-        return;
+        return; /* mutate: ignore-start */
     }
 
     size_t base = (size_t)sample_number * (size_t)QM_OKI_ENTRY_BYTES;
@@ -86,7 +86,7 @@ static void start_voice(qm_oki *oki, unsigned voice_index, uint8_t sample_number
     stop &= (uint32_t)QM_OKI_ADDRESS_MASK;
 
     bool in_bounds = false;
-    in_bounds = (start < stop) && ((size_t)stop < oki->image_length);
+    in_bounds = (start < stop) && ((size_t)stop < oki->image_length); /* mutate: phrase-bounds */
     if (!in_bounds) {
         invalid_entry(oki, sample_number);
         return;
@@ -160,8 +160,7 @@ void qm_oki_pin7(qm_oki *oki, bool high)
     if (!oki)
         return;
     oki->pin7 = high ? 1u : 0u;
-    oki->divisor = high ? (uint16_t)QM_OKI_DIVISOR_PIN7_HIGH
-                        : (uint16_t)QM_OKI_DIVISOR_PIN7_LOW;
+    oki->divisor = high ? (uint16_t)QM_OKI_DIVISOR_PIN7_HIGH : (uint16_t)QM_OKI_DIVISOR_PIN7_LOW; /* mutate: pin7-divisor */
 }
 
 uint16_t qm_oki_divisor(const qm_oki *oki)
@@ -203,7 +202,7 @@ uint8_t qm_oki_status(const qm_oki *oki)
     uint8_t status = 0xF0u;
     for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
         if (oki->voice[v].playing) {
-            status = (uint8_t)(status | (uint8_t)(1u << v));
+            status = (uint8_t)(status | (uint8_t)(1u << v)); /* mutate: oki-status */
         }
     }
     return status;

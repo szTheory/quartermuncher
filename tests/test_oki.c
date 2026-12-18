@@ -348,6 +348,39 @@ static void ignore_start_case(void)
     assert(oki.voice[0].sample == cursor);
 }
 
+/* Pin 7 selects the native divisor without touching any voice field. */
+static void pin7_case(void)
+{
+    uint8_t image[128];
+    make_image(image, sizeof(image));
+
+    qm_oki oki;
+    qm_oki_reset(&oki, image, sizeof(image));
+    assert(oki.pin7 == 1u);
+    assert(qm_oki_divisor(&oki) == 132u);
+
+    qm_oki_pin7(&oki, false);
+    assert(oki.pin7 == 0u);
+    assert(qm_oki_divisor(&oki) == 165u);
+
+    qm_oki_pin7(&oki, true);
+    assert(oki.pin7 == 1u);
+    assert(qm_oki_divisor(&oki) == 132u);
+
+    /* A pin change during playback preserves every voice field and the cursor. */
+    start(&oki, 0, 1, 0);
+    (void)qm_oki_sample(&oki);
+    qm_oki_voice before = oki.voice[0];
+    qm_oki_pin7(&oki, false);
+    assert(oki.voice[0].signal == before.signal);
+    assert(oki.voice[0].step == before.step);
+    assert(oki.voice[0].base == before.base);
+    assert(oki.voice[0].sample == before.sample);
+    assert(oki.voice[0].count == before.count);
+    assert(oki.voice[0].volume == before.volume);
+    assert(oki.voice[0].playing == before.playing);
+}
+
 int main(void)
 {
     tracer_case();
@@ -357,5 +390,6 @@ int main(void)
     phrase_case();
     adpcm_case();
     ignore_start_case();
+    pin7_case();
     return 0;
 }

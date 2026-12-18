@@ -71,7 +71,9 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     latch-decode:qm_sound_bus:bus bank-select:qm_sound_bus:bus \
     open-bus:qm_sound_bus:bus \
     timer-period:qm_ym2151:ym2151 irq-level:qm_ym2151:ym2151 \
-    key-on-mask:qm_ym2151:ym2151 resampler-phase:qm_resampler:ym2151; do
+    key-on-mask:qm_ym2151:ym2151 resampler-phase:qm_resampler:ym2151 \
+    phrase-bounds:qm_oki:oki pin7-divisor:qm_oki:oki \
+    ignore-start:qm_oki:oki oki-status:qm_oki:oki; do
     mutant=${case%%:*}
     test_name=${case##*:}
     unit=${case#*:}
@@ -89,6 +91,8 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
         set_test=$source_root/tests/test_sound_bus.c
     elif [ "$test_name" = ym2151 ]; then
         set_test=$source_root/tests/test_ym2151.c
+    elif [ "$test_name" = oki ]; then
+        set_test=$source_root/tests/test_oki.c
     else
         set_test=retail-test.o
     fi
@@ -106,6 +110,7 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
         qm_libretro) adapter=mutant.o ;;
         qm_sound_bus) bus=mutant.o ;;
         qm_ym2151) ym=mutant.o ;;
+        qm_oki) oki=mutant.o ;;
         qm_resampler) resampler=mutant.o ;;
     esac
     test "$test_name" = retail || { adapter=; ffight=; }
@@ -277,10 +282,11 @@ printf '%s\n' 'reference recipe refusals passed'
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" -I"$source_root/vendor/libretro" --analyze -Xanalyzer -analyzer-werror \
         "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
-        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_resampler.c" \
+        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" \
         "$source_root/src/qm_ffight.c" "$source_root/tools/qm-ffight.c" "$source_root/tools/qm-checkpoint.c" \
         "$source_root/tools/qm-sound-digest.c" \
         "$source_root/tests/test_cpu.c" "$source_root/src/qm_libretro.c" "$source_root/tools/qm-witness.c" "$source_root/tests/test_ym2151.c" \
+        "$source_root/tests/test_oki.c" \
         "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c" \
         "$source_root/tests/test_witness_core.c" "$source_root/tests/test_speed.c"
 fi
