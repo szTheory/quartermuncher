@@ -17,6 +17,22 @@ void qm_resampler_init(qm_resampler *resampler, uint64_t step, uint64_t den)
     resampler->base_index = 0;
 }
 
+/* Anchor at `index` without disturbing the position there: base_pos becomes the
+ * exact position that index already had, so P_index is unchanged and every
+ * later index continues from it. The caller may then change `step` alone (a
+ * native rate change) with no phase jump and no accumulated catch-up. */
+void qm_resampler_anchor(qm_resampler *resampler, uint64_t index)
+{
+    if (!resampler)
+        return;
+    uint64_t native_index = 0;
+    uint32_t fraction = 0;
+    qm_resampler_position(resampler, index, &native_index, &fraction);
+    resampler->base_pos =
+        native_index * resampler->den + (uint64_t)fraction; /* mutate: resampler-anchor */
+    resampler->base_index = index;
+}
+
 void qm_resampler_position(const qm_resampler *resampler, uint64_t index,
                            uint64_t *native_index, uint32_t *fraction)
 {

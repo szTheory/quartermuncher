@@ -828,6 +828,21 @@ static void fill_oki_phrase(uint8_t *samples)
         samples[i] = 0x77;
 }
 
+/* One long phrase entry 0 (start 8, stop 127 of the 128-byte authored image)
+ * with slowly rising nibbles, so a started voice plays across a whole frame
+ * (~127 native samples at divisor 132) and keeps playing into the next. */
+static void fill_long_oki_phrase(uint8_t *samples)
+{
+    samples[0] = 0;
+    samples[1] = 0;
+    samples[2] = 8;
+    samples[3] = 0;
+    samples[4] = 0;
+    samples[5] = 127;
+    for (size_t i = 8; i < 128; ++i)
+        samples[i] = 0x10; /* Nibbles 1,0: a slow rise, step index stays 0. */
+}
+
 /* A non-interactive cart selects the four-voice backend automatically. The
  * caller supplies the Z80 stub; `with_phrase` installs the phrase entry. */
 static qm_machine *four_voice_machine(const uint8_t *program, size_t program_size,
@@ -842,6 +857,25 @@ static qm_machine *four_voice_machine(const uint8_t *program, size_t program_siz
     cart->cps_startup = true;
     if (with_phrase)
         fill_oki_phrase(cart->samples);
+    memcpy(cart->z80, program, program_size);
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+    return machine;
+}
+
+/* The same four-voice machine with the long phrase entry, for a voice that
+ * outlives a frame. */
+static qm_machine *four_voice_long_phrase_machine(const uint8_t *program,
+                                                  size_t program_size)
+{
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+    fill_long_oki_phrase(cart->samples);
     memcpy(cart->z80, program, program_size);
     qm_machine_install_cart(machine, cart);
     assert(qm_machine_reset(machine));
@@ -1015,6 +1049,109 @@ static void four_voice_muted_case(void)
     qm_machine_destroy(machine);
 }
 
+/* Append a BC-countdown busy loop (DEC BC; LD A,B; OR C; JR NZ) and return the
+ * pc after the loop. About 26 T-states per iteration, so 800 iterations is a
+ * little over a third of a frame. */
+static size_t z80_busy_loop(uint8_t *code, size_t pc, unsigned iterations)
+{
+    pc = z80_ld_bc(code, pc, iterations);
+    size_t top = pc;
+    pc = z80_dec_bc(code, pc);
+    pc = z80_ld_a_b(code, pc);
+    pc = z80_or_c(code, pc);
+    size_t branch = z80_jr(code, pc, 0x20);
+    pc += 2;
+    z80_patch_jr(code, branch, top);
+    return pc;
+}
+
+/* The one rate-change vertical slice: a voice plays, the guest writes pin 7 low
+ * mid-frame, and the voice keeps playing. The native frontier and the resampler
+ * phase are re-anchored at the change cycle and only the resampler step changes.
+ * The no-restart criterion is a declared delta bound: the largest consecutive
+ * sample step in the 32 samples after the change is at most twice the largest
+ * step in the 32 samples before it. A restart, a phase reset or a native
+ * catch-up burst shows up as a far larger jump. */
+static void mid_playback_pin7_case(void)
+{
+    uint8_t program[96];
+    size_t pc = 0;
+    pc = z80_ld_a_imm(program, pc, 1);
+    pc = z80_ld_mem_a(program, pc, 0xf006); /* Pin 7 high: divisor 132. */
+    pc = z80_ld_a_imm(program, pc, 0x80);   /* Select sample 0. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_a_imm(program, pc, 0x10);   /* Start voice 0, volume 0. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_busy_loop(program, pc, 800);
+    pc = z80_ld_a_imm(program, pc, 0);      /* Pin 7 low mid-playback: 165. */
+    pc = z80_ld_mem_a(program, pc, 0xf006);
+    pc = z80_busy_loop(program, pc, 800);
+    pc = z80_ld_a_mem(program, pc, 0xf002); /* Status: still 0xF1. */
+    pc = z80_ld_mem_a(program, pc, 0xD000);
+    pc = z80_halt(program, pc);
+    assert(pc < sizeof(program));
+
+    qm_machine *machine = four_voice_long_phrase_machine(program, pc);
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+
+    /* Watch each main cycle so the change is located at its exact output
+     * index: the first sample generated under the new step follows it. */
+    uint64_t change_index = 0;
+    uint64_t native_at_change = 0;
+    bool changed = false;
+    for (uint64_t cycle = 1; cycle <= FRAME_CYCLES; ++cycle) {
+        qm_sound_bus_advance(sound, cycle);
+        if (!changed && qm_machine_sound_bus_state(machine).pin7 == 0) {
+            qm_sound_bus_state at = qm_machine_sound_bus_state(machine);
+            change_index = qm_sound_bus_pcm_emitted(sound);
+            native_at_change = at.oki_native_emitted;
+            changed = true;
+        }
+    }
+    assert(changed);
+    assert(change_index >= 32u && change_index + 32u < (uint64_t)SILENT_SAMPLES_LOW);
+
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.pcm_count == SILENT_SAMPLES_LOW || frame.pcm_count == SILENT_SAMPLES_HIGH);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(qm_sound_bus_read_ram(sound, 0xD000) == 0xF1u); /* Voice 0 still playing. */
+    assert(state.oki_playing_mask == 1u);
+    assert(state.pin7 == 0u);
+    assert(state.oki_divisor == 165u);
+    /* The native frontier keeps advancing; it is not re-derived from zero. */
+    assert(state.oki_native_emitted > native_at_change);
+
+    int32_t before_max = 0;
+    for (uint64_t i = change_index - 32u; i + 1u < change_index; ++i) {
+        int32_t delta = (int32_t)qm_sound_bus_pcm_at(sound, i + 1u) -
+                        (int32_t)qm_sound_bus_pcm_at(sound, i);
+        if (delta < 0)
+            delta = -delta;
+        if (delta > before_max)
+            before_max = delta;
+    }
+    int32_t after_max = 0;
+    for (uint64_t i = change_index - 1u; i + 1u <= change_index + 31u; ++i) {
+        int32_t delta = (int32_t)qm_sound_bus_pcm_at(sound, i + 1u) -
+                        (int32_t)qm_sound_bus_pcm_at(sound, i);
+        if (delta < 0)
+            delta = -delta;
+        if (delta > after_max)
+            after_max = delta;
+    }
+    bool nonzero_after = false;
+    for (uint64_t i = change_index; i < change_index + 32u; ++i) {
+        if (qm_sound_bus_pcm_at(sound, i) != 0)
+            nonzero_after = true;
+    }
+    assert(nonzero_after);
+    assert(before_max > 0);
+    assert(after_max <= 2 * before_max);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -1063,5 +1200,6 @@ int main(void)
     four_voice_reset_case();
     four_voice_digest_case();
     four_voice_muted_case();
+    mid_playback_pin7_case();
     return 0;
 }

@@ -25,6 +25,13 @@ enum {
     QM_SOUND_OKI_MAIN_DIVIDER = 10,
     QM_SOUND_OKI_DIVISOR_PIN7_HIGH = 132,
     QM_SOUND_OKI_DIVISOR_PIN7_LOW = 165,
+    /* The OKI ratios as exact reduced fractions of the 48 kHz output:
+     * (1,000,000 / 132) / 48,000 = 125/792 = 625/3960, and
+     * (1,000,000 / 165) / 48,000 = 125/990 = 500/3960. Only the step changes
+     * on a pin-7 write; the denominator is fixed. */
+    QM_SOUND_OKI_RESAMPLE_DEN = 3960,
+    QM_SOUND_OKI_STEP_PIN7_HIGH = 625,
+    QM_SOUND_OKI_STEP_PIN7_LOW = 500,
     /* Declared mono gains in Q15 (YM 0.70, OKI 0.30, mirroring MAME's 0.35 per
      * side plus 0.30 mono route relationship). */
     QM_SOUND_YM_GAIN_Q15 = 22938,

@@ -24,6 +24,12 @@ typedef struct {
 
 /* Set the ratio and anchor the position at output index 0, position 0. */
 void qm_resampler_init(qm_resampler *resampler, uint64_t step, uint64_t den);
+/* Re-anchor so the position of `index` is exactly where it already was and
+ * future indices continue from there under the current step. This is the
+ * explicit phase-preserving operation a native rate change uses: the next
+ * sample the caller changes is `step`, and no accumulated phase is reset.
+ * The position at `index` itself is bit-for-bit unchanged. */
+void qm_resampler_anchor(qm_resampler *resampler, uint64_t index);
 /* The absolute native-sample position of output sample `index`: the floor
  * index (native[floor(P_j)]) and the fraction of the next native step, in
  * 1/den units. Integer only, no accumulated drift; an index below the anchor

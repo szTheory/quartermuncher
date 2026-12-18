@@ -424,6 +424,29 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
         return;
     }
     if (address == PIN7_PORT) {
+        if (bus->backend == QM_SOUND_OKI_BACKEND_AUTHORED) {
+            /* The authored backend keeps the HEAD assignment exactly: pin 7 is
+             * a bus latch only, with no device write and no rate change. */
+            bus->pin7 = (uint8_t)(value & 1u);
+            return;
+        }
+        /* Four-voice backend: a pin-7 change is a rate change, not a restart.
+         * Bring both producers current under the old rate, then re-anchor the
+         * native frontier at this cycle and the resampler phase at the current
+         * output index. Only the resampler step changes; every voice, its ADPCM
+         * signal/step, its nibble cursor and the fixed denominator stay as they
+         * were, so there is no restart, no backward native position and no
+         * catch-up burst. */
+        bool high = (value & 1u) != 0u;
+        bus_generate_to(bus, bus->sync_cycle);
+        uint64_t new_base = oki_native_target(bus, bus->sync_cycle);
+        uint64_t new_cycle = bus->sync_cycle;
+        qm_resampler_anchor(&bus->oki_resampler, bus->pcm_emitted);
+        bus->oki_native_base = new_base;
+        bus->oki_cycle_base = new_cycle;
+        bus->oki_resampler.step = high ? (uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH
+                                       : (uint64_t)QM_SOUND_OKI_STEP_PIN7_LOW;
+        qm_oki_pin7(&bus->oki, high);
         bus->pin7 = (uint8_t)(value & 1u);
         return;
     }
@@ -504,7 +527,8 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     qm_ym2151_reset(&bus->ym);
     qm_resampler_init(&bus->ym_resampler, (uint64_t)QM_RESAMPLE_STEP,
                       (uint64_t)QM_RESAMPLE_DEN);
-    qm_resampler_init(&bus->oki_resampler, 625u, 3960u);
+    qm_resampler_init(&bus->oki_resampler, (uint64_t)QM_SOUND_OKI_STEP_PIN7_HIGH,
+                      (uint64_t)QM_SOUND_OKI_RESAMPLE_DEN);
     if (backend == QM_SOUND_OKI_BACKEND_FOUR_VOICE) {
         qm_oki_reset(&bus->oki, samples, samples_length);
         /* The CPS-1 driver defaults pin 7 high; the device snapshot and qm_oki
