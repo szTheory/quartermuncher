@@ -1,22 +1,44 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Device controls for the project-owned M6295-compatible core. No framework:
- * one assert-style case per behavior, called from main. */
+ * one assert-style case per behavior, called from main.
+ *
+ * The project reset is deliberately stronger than MAME's: MAME's device reset
+ * clears only the playing flags, while this device clears every voice field,
+ * the pending first half, the counters and the native index so a reset
+ * contributes exactly zero. That divergence is exercised by reset_case. */
 #include "qm_oki.h"
 
 #include <assert.h>
 #include <string.h>
+
+/* Write one 8-byte phrase entry: big-endian 24-bit start and stop, bytes 6-7
+ * unused. */
+static void put_entry(uint8_t *image, unsigned sample, uint32_t start, uint32_t stop)
+{
+    size_t base = (size_t)sample * (size_t)QM_OKI_ENTRY_BYTES;
+    image[base + 0u] = (uint8_t)((start >> 16) & 0xFFu);
+    image[base + 1u] = (uint8_t)((start >> 8) & 0xFFu);
+    image[base + 2u] = (uint8_t)(start & 0xFFu);
+    image[base + 3u] = (uint8_t)((stop >> 16) & 0xFFu);
+    image[base + 4u] = (uint8_t)((stop >> 8) & 0xFFu);
+    image[base + 5u] = (uint8_t)(stop & 0xFFu);
+    image[base + 6u] = 0;
+    image[base + 7u] = 0;
+}
+
+/* Send one select first half followed by one start second half. */
+static void start(qm_oki *oki, uint8_t sample, uint8_t mask, uint8_t volume)
+{
+    qm_oki_write(oki, (uint8_t)(0x80u | sample));
+    qm_oki_write(oki, (uint8_t)(((unsigned)mask << 4u) | (volume & 0x0Fu)));
+}
 
 /* Build a 128-byte authored image: entry 0 is valid (start 40, stop 60) with
  * varied ADPCM data at bytes 40-60; every other entry is left zero. */
 static void make_image(uint8_t *image, size_t length)
 {
     memset(image, 0, length);
-    image[0] = 0x00;
-    image[1] = 0x00;
-    image[2] = 0x28; /* start 40 */
-    image[3] = 0x00;
-    image[4] = 0x00;
-    image[5] = 0x3C; /* stop 60 */
+    put_entry(image, 0, 40, 60);
     for (size_t i = 40; i <= 60; ++i)
         image[i] = (uint8_t)((i & 4u) != 0u ? 0x99u : 0x11u);
 }
@@ -47,8 +69,293 @@ static void tracer_case(void)
     assert(qm_oki_status(&oki) == 0xF0u);
 }
 
+/* Reset clears every field, stores the borrowed image, and contributes zero. */
+static void reset_case(void)
+{
+    uint8_t image[128];
+    make_image(image, sizeof(image));
+
+    qm_oki oki;
+    qm_oki_reset(&oki, image, sizeof(image));
+    assert(oki.image == image);
+    assert(oki.image_length == sizeof(image));
+    assert(oki.pending == -1);
+    assert(oki.pin7 == 1u);
+    assert(oki.divisor == 132u);
+    assert(qm_oki_divisor(&oki) == 132u);
+    assert(qm_oki_status(&oki) == 0xF0u);
+    for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
+        assert(oki.voice[v].signal == 0);
+        assert(oki.voice[v].step == 0u);
+        assert(oki.voice[v].base == 0u);
+        assert(oki.voice[v].sample == 0u);
+        assert(oki.voice[v].count == 0u);
+        assert(oki.voice[v].volume == 0u);
+        assert(!oki.voice[v].playing);
+    }
+    for (unsigned i = 0; i < 64; ++i)
+        assert(qm_oki_sample(&oki) == 0);
+
+    /* After real activity, reset clears everything again. */
+    start(&oki, 0, 1, 0);
+    (void)qm_oki_sample(&oki);
+    assert(oki.native_index > 0u);
+    qm_oki_reset(&oki, image, sizeof(image));
+    assert(oki.native_index == 0u);
+    assert(oki.nonzero_samples == 0u);
+    assert(oki.invalid_count == 0u);
+    assert(oki.ignored_starts == 0u);
+    assert(oki.pending == -1);
+    assert(qm_oki_status(&oki) == 0xF0u);
+    assert(!oki.voice[0].playing);
+    assert(oki.voice[0].signal == 0);
+    assert(oki.voice[0].step == 0u);
+}
+
+/* The command machine is keyed on pending state: a bit-7 second half is still
+ * a second half, and the stop path masks bits 3-6 only. */
+static void command_case(void)
+{
+    uint8_t image[256];
+    memset(image, 0, sizeof(image));
+    put_entry(image, 0, 40, 60);
+    put_entry(image, 0x1d, 240, 250); /* entry bytes 232-239 inside 256 */
+    for (size_t i = 40; i <= 60; ++i)
+        image[i] = 0x11;
+    for (size_t i = 240; i <= 250; ++i)
+        image[i] = 0x22;
+
+    qm_oki oki;
+    qm_oki_reset(&oki, image, sizeof(image));
+
+    /* 0x9d 0x80: the second half has bit 7 set and starts voice 3 at volume 0. */
+    qm_oki_write(&oki, 0x9Du);
+    assert(oki.pending == 0x1D);
+    qm_oki_write(&oki, 0x80u);
+    assert(oki.pending == -1);
+    assert(oki.voice[3].playing);
+    assert(oki.voice[3].volume == 0u);
+    assert(!oki.voice[0].playing);
+    assert(qm_oki_status(&oki) == 0xF8u);
+
+    /* A stop byte clears only the addressed voice: 0x20 is mask 4 -> voice 2. */
+    qm_oki_reset(&oki, image, sizeof(image));
+    start(&oki, 0, 1, 0);
+    start(&oki, 0, 2, 0);
+    start(&oki, 0, 4, 0);
+    assert(qm_oki_status(&oki) == 0xF7u);
+    qm_oki_write(&oki, 0x20u);
+    assert(!oki.voice[2].playing);
+    assert(oki.voice[0].playing);
+    assert(oki.voice[1].playing);
+    assert(qm_oki_status(&oki) == 0xF3u);
+
+    /* An all-voice stop byte clears every playing voice. */
+    qm_oki_write(&oki, 0x78u); /* stop mask 0xF */
+    assert(qm_oki_status(&oki) == 0xF0u);
+    for (unsigned v = 0; v < QM_OKI_VOICES; ++v)
+        assert(!oki.voice[v].playing);
+}
+
+/* Four voices start independently with masks 1/2/4/8 and own their fields. */
+static void four_voice_case(void)
+{
+    uint8_t image[128];
+    memset(image, 0, sizeof(image));
+    for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
+        uint32_t begin = 40u + 16u * v;
+        put_entry(image, v, begin, begin + 10u + v);
+        for (uint32_t i = begin; i <= begin + 10u + v; ++i)
+            image[i] = (uint8_t)(0x11u + v * 0x22u);
+    }
+
+    qm_oki oki;
+    qm_oki_reset(&oki, image, sizeof(image));
+    static const uint8_t volumes[QM_OKI_VOICES] = {0u, 2u, 3u, 4u};
+    for (unsigned v = 0; v < QM_OKI_VOICES; ++v)
+        start(&oki, (uint8_t)v, (uint8_t)(1u << v), volumes[v]);
+
+    assert(qm_oki_status(&oki) == 0xFFu);
+    for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
+        assert(oki.voice[v].playing);
+        assert(oki.voice[v].base == 40u + 16u * v);
+        assert(oki.voice[v].count == 22u + 2u * v);
+        assert(oki.voice[v].volume == volumes[v]);
+        assert(oki.voice[v].signal == 0);
+        assert(oki.voice[v].step == 0u);
+    }
+
+    /* Each voice advances and ends independently; status clears all bits. */
+    for (unsigned i = 0; i < 32; ++i)
+        (void)qm_oki_sample(&oki);
+    assert(qm_oki_status(&oki) == 0xF0u);
+    for (unsigned v = 0; v < QM_OKI_VOICES; ++v)
+        assert(!oki.voice[v].playing);
+}
+
+/* Phrase entries are bounded against the explicit image length, and the
+ * 0x3FFFF mask is applied before start < stop and stop < length. */
+static void phrase_case(void)
+{
+    uint8_t image[256];
+    memset(image, 0, sizeof(image));
+    put_entry(image, 0, 40, 40);  /* start == stop */
+    put_entry(image, 1, 40, 60);  /* valid */
+    put_entry(image, 2, 40, 300); /* stop beyond 256 */
+    for (size_t i = 40; i <= 60; ++i)
+        image[i] = 0x11;
+
+    qm_oki oki;
+    qm_oki_reset(&oki, image, sizeof(image));
+
+    start(&oki, 0, 1, 0);
+    assert(!oki.voice[0].playing);
+    assert(oki.invalid_count == 1u);
+    assert(oki.invalid_sample == 0u);
+    assert(qm_oki_status(&oki) == 0xF0u);
+
+    start(&oki, 2, 1, 0);
+    assert(!oki.voice[0].playing);
+    assert(oki.invalid_count == 2u);
+    assert(oki.invalid_sample == 2u);
+
+    /* base+6 beyond the explicit length is rejected before any read. */
+    qm_oki_reset(&oki, image, 6u);
+    start(&oki, 1, 1, 0);
+    assert(!oki.voice[0].playing);
+    assert(oki.invalid_count == 1u);
+    assert(oki.invalid_sample == 1u);
+
+    /* The mask admits a phrase whose raw stop exceeds 0x3FFFF but whose masked
+     * stop is in range: raw 0x100050 masks to 0x50 (80). */
+    memset(image, 0, sizeof(image));
+    put_entry(image, 5, 64, 0x100050u);
+    for (size_t i = 64; i <= 80; ++i)
+        image[i] = 0x11;
+    qm_oki_reset(&oki, image, sizeof(image));
+    start(&oki, 5, 1, 0);
+    assert(oki.voice[0].playing);
+    assert(oki.voice[0].base == 64u);
+    assert(oki.voice[0].count == 2u * (80u - 64u + 1u));
+    assert(oki.invalid_count == 0u);
+}
+
+/* ADPCM reset, the hand-calculated first nibble, both clamps, the volume table
+ * and end-of-sample behavior. */
+static void adpcm_case(void)
+{
+    uint8_t hand[128];
+    memset(hand, 0, sizeof(hand));
+    put_entry(hand, 0, 40, 60);
+    for (size_t i = 40; i <= 60; ++i)
+        hand[i] = 0x11;
+
+    qm_oki oki;
+    qm_oki_reset(&oki, hand, sizeof(hand));
+    start(&oki, 0, 1, 0);
+    assert(oki.voice[0].signal == 0);
+    assert(oki.voice[0].step == 0u);
+
+    /* First nibble of 0x11 is 1: delta = step[0]/8 + step[0]/4 = 2 + 4 = 6;
+     * bit 3 is clear, so signal becomes +6. The magnitude-1 shift is -1 and
+     * clamps to step 0. */
+    assert(qm_oki_sample(&oki) == 6);
+    assert(oki.voice[0].signal == 6);
+    assert(oki.voice[0].step == 0u);
+
+    /* Volume indices 9-15 are exact zero at every sample. */
+    qm_oki_reset(&oki, hand, sizeof(hand));
+    start(&oki, 0, 1, 9u);
+    for (unsigned i = 0; i < 16; ++i)
+        assert(qm_oki_sample(&oki) == 0);
+
+    /* The volume table is non-increasing over indices 0-8. */
+    int32_t previous = 1 << 30;
+    for (unsigned volume = 0; volume <= 8u; ++volume) {
+        qm_oki_reset(&oki, hand, sizeof(hand));
+        start(&oki, 0, 1, (uint8_t)volume);
+        int32_t value = qm_oki_sample(&oki);
+        if (value < 0)
+            value = -value;
+        assert(value <= previous);
+        previous = value;
+    }
+
+    /* Strong positive nibbles drive the signal to its upper clamp. */
+    uint8_t clamps[128];
+    memset(clamps, 0, sizeof(clamps));
+    put_entry(clamps, 0, 40, 120);
+    for (size_t i = 40; i <= 120; ++i)
+        clamps[i] = 0x77;
+    qm_oki_reset(&oki, clamps, sizeof(clamps));
+    start(&oki, 0, 1, 0);
+    for (unsigned i = 0; i < 200 && oki.voice[0].playing; ++i)
+        (void)qm_oki_sample(&oki);
+    assert(oki.voice[0].signal == 2047);
+    assert(oki.voice[0].step <= 48u);
+
+    /* Strong negative nibbles drive the signal to its lower clamp. */
+    for (size_t i = 40; i <= 120; ++i)
+        clamps[i] = 0xFF;
+    qm_oki_reset(&oki, clamps, sizeof(clamps));
+    start(&oki, 0, 1, 0);
+    for (unsigned i = 0; i < 200 && oki.voice[0].playing; ++i)
+        (void)qm_oki_sample(&oki);
+    assert(oki.voice[0].signal == -2048);
+    assert(oki.voice[0].step <= 48u);
+
+    /* A voice that reaches its nibble count stops without looping. */
+    qm_oki_reset(&oki, hand, sizeof(hand));
+    start(&oki, 0, 1, 0);
+    uint32_t count = oki.voice[0].count;
+    for (uint32_t i = 0; i < count; ++i)
+        (void)qm_oki_sample(&oki);
+    assert(!oki.voice[0].playing);
+    assert(oki.voice[0].sample == count);
+    assert(qm_oki_status(&oki) == 0xF0u);
+    for (unsigned i = 0; i < 16; ++i)
+        assert(qm_oki_sample(&oki) == 0);
+    assert(!oki.voice[0].playing);
+}
+
+/* Named declared assumption: a start addressed to an already-playing voice is
+ * ignored, leaving its base, count, volume and cursor unchanged. */
+static void ignore_start_case(void)
+{
+    uint8_t image[128];
+    memset(image, 0, sizeof(image));
+    put_entry(image, 0, 40, 60);
+    put_entry(image, 1, 64, 96);
+    for (size_t i = 40; i <= 96; ++i)
+        image[i] = 0x11;
+
+    qm_oki oki;
+    qm_oki_reset(&oki, image, sizeof(image));
+    start(&oki, 0, 1, 3u);
+    assert(oki.voice[0].playing);
+    uint32_t base = oki.voice[0].base;
+    uint32_t count = oki.voice[0].count;
+    uint8_t volume = oki.voice[0].volume;
+    (void)qm_oki_sample(&oki);
+    uint32_t cursor = oki.voice[0].sample;
+
+    start(&oki, 1, 1, 0);
+    assert(oki.ignored_starts == 1u);
+    assert(oki.voice[0].playing);
+    assert(oki.voice[0].base == base);
+    assert(oki.voice[0].count == count);
+    assert(oki.voice[0].volume == volume);
+    assert(oki.voice[0].sample == cursor);
+}
+
 int main(void)
 {
     tracer_case();
+    reset_case();
+    command_case();
+    four_voice_case();
+    phrase_case();
+    adpcm_case();
+    ignore_start_case();
     return 0;
 }
