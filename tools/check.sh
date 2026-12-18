@@ -4,6 +4,7 @@ cd "$(git rev-parse --show-toplevel)"
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 tools/check-release-gate.sh
+tools/check-licenses.sh
 
 source_root=$PWD
 preview_output=${QM_CHECK_PREVIEW_DIR:-}

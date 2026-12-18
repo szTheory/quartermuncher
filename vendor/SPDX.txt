@@ -1,0 +1,7 @@
+# Per-file SPDX map for vendored and shipped source files.
+# The manifest lists every tracked file under vendor/ except vendor/SPDX.txt itself, exactly once, and an entry naming the manifest is refused.
+# Columns: path, SPDX identifier, notice path. One whitespace-separated line per file.
+vendor/z80/z80.c               MIT       vendor/z80/LICENSE
+vendor/z80/z80.h               MIT       vendor/z80/LICENSE
+vendor/z80/LICENSE             MIT       vendor/z80/LICENSE
+vendor/libretro/libretro.h     MIT       THIRD-PARTY-NOTICES.md
