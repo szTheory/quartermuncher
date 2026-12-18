@@ -125,5 +125,13 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus);
  * index. The machine frame slices the ring at the frame boundary. */
 uint64_t qm_sound_bus_pcm_emitted(const qm_sound_bus *bus);
 int16_t qm_sound_bus_pcm_at(const qm_sound_bus *bus, uint64_t absolute_index);
+/* Bounded OKI command-event ring. Every 0xF002 write on either backend records
+ * its 1-based frame and command byte; the count is monotonic and the ring holds
+ * the most recent QM_SOUND_OKI_EVENT_RING events. An index beyond the count or
+ * evicted from the ring is refused. */
+enum { QM_SOUND_OKI_EVENT_RING = 64 };
+uint64_t qm_sound_bus_oki_event_count(const qm_sound_bus *bus);
+bool qm_sound_bus_oki_event(const qm_sound_bus *bus, uint64_t index,
+                            uint32_t *frame, uint8_t *value);
 
 #endif

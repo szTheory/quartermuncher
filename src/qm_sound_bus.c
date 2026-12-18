@@ -41,6 +41,14 @@ enum {
     OPEN_BUS_VALUE = 0xFF
 };
 
+/* One recorded OKI command: the 1-based frame the write arrived in and the
+ * command byte itself. The ring is bounded and monotonic; an evicted record is
+ * never reported as valid. */
+typedef struct {
+    uint32_t frame;
+    uint8_t value;
+} oki_event_record;
+
 struct qm_sound_bus {
     struct z80 *cpu;
     const uint8_t *rom;     /* Borrowed fixed 32 KiB image. */
@@ -88,6 +96,10 @@ struct qm_sound_bus {
     uint32_t oki_status_reads;
     uint32_t oki_first_cmd_frame;
     bool oki_first_cmd_seen;
+    /* Bounded OKI command-event ring: the most recent QM_SOUND_OKI_EVENT_RING
+     * writes and a monotonic total. Records are overwritten oldest-first. */
+    oki_event_record oki_events[QM_SOUND_OKI_EVENT_RING];
+    uint64_t oki_event_total;
     /* The one final-clamp accounting: total clamped samples and the longest
      * consecutive run. */
     uint64_t clip_samples;
@@ -366,6 +378,18 @@ static uint8_t bus_peek_byte(const qm_sound_bus *bus, uint16_t address)
     return (uint8_t)OPEN_BUS_VALUE;
 }
 
+static void record_oki_event(qm_sound_bus *bus, uint8_t value)
+{
+    /* Frame N is the Nth frame slice, so a write at main cycle c belongs to
+     * frame c / 167680 + 1. The ring keeps the newest entries; the total is
+     * monotonic so a drainer advances even after records are overwritten. */
+    oki_event_record *event =
+        &bus->oki_events[bus->oki_event_total % (uint64_t)QM_SOUND_OKI_EVENT_RING];
+    event->frame = (uint32_t)(bus->sync_cycle / 167680u) + 1u;
+    event->value = value;
+    ++bus->oki_event_total;
+}
+
 static void bus_write_byte(void *context, uint16_t address, uint8_t value)
 {
     qm_sound_bus *bus = context;
@@ -399,6 +423,7 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
         if (bus->backend == QM_SOUND_OKI_BACKEND_AUTHORED) {
             ++bus->oki_writes;
             ++bus->device_writes;
+            record_oki_event(bus, value);
             if (bus->devices)
                 qm_sound_write_oki(bus->devices, bus->samples, value);
             return;
@@ -412,6 +437,7 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
         }
         ++bus->oki_writes;
         ++bus->device_writes;
+        record_oki_event(bus, value);
         if (!bus->oki_first_cmd_seen) {
             bus->oki_first_cmd_frame = (uint32_t)(bus->sync_cycle / 167680u) + 1u;
             bus->oki_first_cmd_seen = true;
@@ -548,6 +574,8 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->oki_status_reads = 0;
     bus->oki_first_cmd_frame = 0;
     bus->oki_first_cmd_seen = false;
+    memset(bus->oki_events, 0, sizeof(bus->oki_events));
+    bus->oki_event_total = 0;
     bus->clip_samples = 0;
     bus->clip_run = 0;
     bus->clip_run_max = 0;
@@ -916,4 +944,26 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
         hash = digest_word(hash, bus->oki_resampler.base_index);
     }
     return hash;
+}
+
+uint64_t qm_sound_bus_oki_event_count(const qm_sound_bus *bus)
+{
+    return bus ? bus->oki_event_total : 0;
+}
+
+bool qm_sound_bus_oki_event(const qm_sound_bus *bus, uint64_t index,
+                            uint32_t *frame, uint8_t *value)
+{
+    if (!bus || !frame || !value)
+        return false;
+    /* A future index is not yet recorded; an index more than one ring behind
+     * the total has been overwritten. Neither is reported as valid. */
+    if (index >= bus->oki_event_total ||
+        bus->oki_event_total - index > (uint64_t)QM_SOUND_OKI_EVENT_RING)
+        return false;
+    const oki_event_record *event =
+        &bus->oki_events[index % (uint64_t)QM_SOUND_OKI_EVENT_RING];
+    *frame = event->frame;
+    *value = event->value;
+    return true;
 }

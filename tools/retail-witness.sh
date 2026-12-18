@@ -13,6 +13,7 @@ usage()
         '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' \
         '       tools/retail-witness.sh [--route FILE] --probe BUNDLE FRAMES' \
         '       tools/retail-witness.sh [--route FILE] --probe-retail BUNDLE FRAMES' \
+        '       tools/retail-witness.sh [--route FILE] --oki-trace BUNDLE OUT FRAMES' \
         '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
     exit 2
 }
@@ -26,6 +27,7 @@ if [ "${1:-}" = --route ]; then
     shift 2
     case $1 in
         --probe | --probe-retail) [ "$#" -eq 3 ] || usage ;;
+        --oki-trace) [ "$#" -eq 4 ] || usage ;;
         --* | '') usage ;;
         *) [ "$#" -eq 5 ] || usage ;;
     esac
@@ -59,6 +61,18 @@ case "${1:-}" in
         case $3 in '' | *[!0-9]* | 0*) usage ;; esac
         if [ "${#3}" -gt 4 ] || [ "$3" -gt 3600 ]; then
             printf '%s\n' 'probe frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --oki-trace)
+        [ "$#" -eq 4 ] || usage
+        case $4 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#4}" -gt 4 ] || [ "$4" -gt 3600 ]; then
+            printf '%s\n' 'probe frame cap refused' >&2
+            exit 2
+        fi
+        if [ -z "$route" ]; then
+            printf '%s\n' 'OKI trace needs a route' >&2
             exit 2
         fi
         ;;
@@ -337,7 +351,7 @@ frontend()
 
 case $1 in
 --frontend) ;;
---state | --trace | --state-selftest) build_checkpoint ;;
+--state | --trace | --state-selftest | --oki-trace) build_checkpoint ;;
 *) build_harness ;;
 esac
 
@@ -376,6 +390,9 @@ case $1 in
     ;;
 --state)
     checkpoint --compare "$2" "$3"
+    ;;
+--oki-trace)
+    checkpoint --oki-trace "$2" "$4" "$route" > "$3"
     ;;
 --trace)
     checkpoint --trace-frame "$2" "$3" > "$4"
@@ -561,6 +578,40 @@ case $1 in
         "$work/short.qmff" "$work/early.route" "$work/sweep-stop"
     swept 1 "$all" 'sweep later bad video fails' \
         "$work/resize.qmff" "$work/early.route" "$work/sweep-stop"
+    # The bounded OKI trace drains the authored_witness_case input sequence: its
+    # first command lands on frame 4, never frame 1. Zero and oversized frame
+    # counts are usage refusals.
+    build_checkpoint
+    "$work/qm-checkpoint" --oki-trace-authored "$work/diagnostic.qmd" 6 \
+        > "$work/oki-trace.txt"
+    if ! grep -Eq '^frame=4 cmd=[0-9a-f][0-9a-f]$' "$work/oki-trace.txt"; then
+        cat "$work/oki-trace.txt" >&2
+        printf '%s\n' 'OKI trace emitted no command line' >&2
+        exit 1
+    fi
+    if [ "$(grep -Ec '^frame=4 cmd=' "$work/oki-trace.txt")" -lt 2 ]; then
+        printf '%s\n' 'OKI trace saw fewer than two events' >&2
+        exit 1
+    fi
+    if grep -Eq '/(Users|home)/' "$work/oki-trace.txt"; then
+        printf '%s\n' 'OKI trace carries a host path' >&2
+        exit 1
+    fi
+    if grep -Eq '^frame=1 cmd=' "$work/oki-trace.txt"; then
+        printf '%s\n' 'OKI trace claimed frame 1' >&2
+        exit 1
+    fi
+    printf '%s\n' 'authored OKI trace starts on frame 4'
+    for frames in 0 3601; do
+        status=0
+        "$work/qm-checkpoint" --oki-trace-authored "$work/diagnostic.qmd" "$frames" \
+            > /dev/null 2>&1 || status=$?
+        if [ "$status" -ne 2 ]; then
+            printf 'OKI trace accepted %s frames\n' "$frames" >&2
+            exit 1
+        fi
+    done
+    printf '%s\n' 'OKI trace frame counts refused'
     if [ -n "$sanitize" ]; then
         printf '%s\n' 'authored harness sanitized'
     fi

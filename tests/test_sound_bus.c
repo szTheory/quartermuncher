@@ -1300,6 +1300,64 @@ static void four_voice_muted_case(void)
     qm_machine_destroy(machine);
 }
 
+/* The bounded OKI event ring records every 0xF002 write with a 1-based frame,
+ * on the authored backend too, and refuses a future or evicted index. */
+static void oki_event_ring_case(void)
+{
+    uint8_t *rom = calloc(QM_FFIGHT_Z80_BYTES, 1);
+    assert(rom);
+    size_t pc = 0;
+    pc = z80_ld_a_imm(rom, pc, 0x81);
+    pc = z80_ld_mem_a(rom, pc, 0xf002);
+    pc = z80_ld_a_imm(rom, pc, 0x10);
+    pc = z80_ld_mem_a(rom, pc, 0xf002);
+    pc = z80_halt(rom, pc);
+    assert(pc < QM_FFIGHT_Z80_BYTES);
+
+    qm_sound_bus *bus = qm_sound_bus_init();
+    assert(bus);
+    qm_sound_bus_reset(bus, rom, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_AUTHORED);
+    for (uint64_t cycle = 1; cycle <= FRAME_CYCLES; ++cycle)
+        qm_sound_bus_advance(bus, cycle);
+    uint64_t count = qm_sound_bus_oki_event_count(bus);
+    assert(count >= 2);
+    uint32_t frame = 0;
+    uint8_t value = 0;
+    assert(qm_sound_bus_oki_event(bus, 0, &frame, &value));
+    assert(frame == 1);
+    assert(value == 0x81);
+    assert(qm_sound_bus_oki_event(bus, 1, &frame, &value));
+    assert(frame == 1);
+    assert(value == 0x10);
+    /* A future index is refused. */
+    assert(!qm_sound_bus_oki_event(bus, count, &frame, &value));
+
+    /* A 70-write burst overruns the 64-entry ring: the oldest indices are
+     * evicted and refused, the newest is kept. */
+    memset(rom, 0, QM_FFIGHT_Z80_BYTES);
+    pc = 0;
+    rom[pc++] = 0x06; /* LD B,70 */
+    rom[pc++] = 70;
+    size_t loop = pc;
+    pc = z80_ld_a_imm(rom, pc, 0x55);
+    pc = z80_ld_mem_a(rom, pc, 0xf002);
+    size_t branch = pc;
+    rom[pc++] = 0x10; /* DJNZ loop */
+    rom[pc++] = (uint8_t)((int)loop - (int)(branch + 2));
+    pc = z80_halt(rom, pc);
+    assert(pc < QM_FFIGHT_Z80_BYTES);
+    qm_sound_bus_reset(bus, rom, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_AUTHORED);
+    for (uint64_t cycle = 1; cycle <= FRAME_CYCLES; ++cycle)
+        qm_sound_bus_advance(bus, cycle);
+    count = qm_sound_bus_oki_event_count(bus);
+    assert(count == 70);
+    assert(!qm_sound_bus_oki_event(bus, 0, &frame, &value));
+    assert(qm_sound_bus_oki_event(bus, count - 1, &frame, &value));
+    assert(frame == 1 && value == 0x55);
+    qm_sound_bus_dispose(bus);
+    free(rom);
+}
+
 /* Append a BC-countdown busy loop (DEC BC; LD A,B; OR C; JR NZ) and return the
  * pc after the loop. About 26 T-states per iteration, so 800 iterations is a
  * little over a third of a frame. */
@@ -1496,6 +1554,7 @@ int main(void)
     four_voice_reset_case();
     four_voice_digest_case();
     four_voice_muted_case();
+    oki_event_ring_case();
     four_voice_gain_case();
     mid_playback_pin7_case();
     oki_rate_case();
