@@ -63,7 +63,7 @@ static size_t mark_count;
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
     (void)level;
-    char line[256];
+    char line[512];
     va_list args;
     va_start(args, format);
     vsnprintf(line, sizeof(line), format, args);
