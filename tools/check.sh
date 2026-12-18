@@ -309,7 +309,17 @@ if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
         "$source_root/tests/test_cpu.c" "$source_root/src/qm_libretro.c" "$source_root/tools/qm-witness.c" "$source_root/tests/test_ym2151.c" \
         "$source_root/tests/test_oki.c" \
         "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c" \
-        "$source_root/tests/test_witness_core.c" "$source_root/tests/test_speed.c"
+        "$source_root/tests/test_witness_core.c" "$source_root/tests/test_speed.c" \
+        "$source_root/tests/test_sound_bus.c" "$source_root/tests/test_ffight.c" \
+        "$source_root/tests/test_phase2.c"
+    # The vendored Z80 is analyzed with only the two conversion exceptions its
+    # upstream code needs, the same pair its compile carries. Project sources
+    # above keep the strict flags.
+    "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" -I"$source_root/vendor/libretro" \
+        --analyze -Xanalyzer -analyzer-werror \
+        -Wno-implicit-int-conversion -Wno-sign-conversion \
+        "$source_root/vendor/z80/z80.c"
+    printf '%s\n' 'analyzer sound coverage passed'
 fi
 
 if [ -n "$preview_output" ]; then
