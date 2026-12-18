@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 set -eu
 cd "$(git rev-parse --show-toplevel)"
+gate_start=$(date +%s)
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 tools/check-release-gate.sh
@@ -262,24 +263,32 @@ status=0
 test "$status" -eq 2
 test "$(cat corrupt-digest)" = 'Refused: unsupported media version.'
 printf '%s\n' 'sound digest version refusal passed'
-# The long authored digest: 60 emulated seconds in two fresh processes, with
-# every frame 804/805 and no silent gap across the keyed window. The wall time
-# is measured so the control stays inside the declared feedback latency.
+# The long authored digest: 60 emulated seconds, with every frame 804/805 and
+# no silent gap across the keyed window. The default form runs it twice in
+# fresh processes to prove determinism. The sanitizer and analyzer forms run it
+# once: the Linux job's measured three-form sequence reached the 780-second
+# threshold, and those forms judge correctness, not determinism.
 long_start=$(date +%s)
 ./qm-sound-digest --long 3600 > long-digest-a
-./qm-sound-digest --long 3600 > long-digest-b
+correctness_form=0
+if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
+    correctness_form=1
+else
+    ./qm-sound-digest --long 3600 > long-digest-b
+fi
 long_seconds=$(( $(date +%s) - long_start ))
 printf 'long authored digest seconds=%s\n' "$long_seconds"
 # The declared feedback latency for the default gate is about 60 seconds.
 # Sanitizer and analyzer builds measure correctness, not rate, so the bound is
 # not applied there.
-if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
+if [ "$correctness_form" = 1 ]; then
     printf '%s\n' 'long authored digest latency bound skipped'
+    printf '%s\n' 'long authored digest run once in a correctness form'
 else
     test "$long_seconds" -le 60
+    cmp long-digest-a long-digest-b
+    printf '%s\n' 'long authored digest stable'
 fi
-cmp long-digest-a long-digest-b
-printf '%s\n' 'long authored digest stable'
 # An inherited prebuilt core must not stand in for the checkout.
 QM_WITNESS_CORE="$work/inherited-core.so" "$source_root/tools/retail-witness.sh" --authored
 
@@ -334,3 +343,4 @@ if [ -n "$preview_output" ]; then
     cd "$source_root"
     tools/preview-linux.sh "$preview_output"
 fi
+printf 'gate seconds=%s\n' "$(( $(date +%s) - gate_start ))"

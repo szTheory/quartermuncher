@@ -31,6 +31,33 @@ Dispatch it when a change touches platform-specific code or the gate script.
 Neither job builds a package or runs a frontend, and neither has owner media,
 so preparing a bundle from a real set is unchecked on Windows.
 
+## Gate cost
+
+Measured 2026-12-18 on Linux x86_64 in a project-named Ubuntu 24.04
+container, compiler `cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0`. The three
+steps run sequentially in the `Public history` Linux job. The container ran on
+an arm64 maintainer host under emulation, so the numbers are conservative for a
+native x86-64 runner.
+
+- sanitizer form: 404 s
+- analyzer form: 151 s
+- packaged smoke form: 159 s
+- Linux job sequence total: 714 s
+- job limit 900 s
+
+The first measurement of the same steps totalled 818 s (sanitizer 478 s,
+analyzer 198 s, packaged smoke 142 s), so the sanitizer and analyzer forms now
+run the long authored digest once. The default form keeps its two-process
+determinism check.
+
+On the maintainer's macOS arm64 host (Apple clang 21.0.0):
+
+- default form (maintainer host): 59 s
+- sanitizer form (maintainer host): 209 s
+- analyzer form (maintainer host): 71 s
+
+decision: long digest run once in the correctness forms
+
 ## Release
 
 The `Public history` run qualifies the Linux x86-64 preview on Ubuntu. Only a
