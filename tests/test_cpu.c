@@ -1357,12 +1357,24 @@ static void test_addx_subx(void)
     cpu.address[1] = 0x3000;
     poke(0x1fff, 1, 2);
     poke(0x2fff, 1, 1);
-    assert(RUN(cpu, 0xd121) == 18 && peek(0x1fff, 1) == 3);
+    assert(RUN(cpu, 0xd109) == 18 && peek(0x1fff, 1) == 3);
     assert(cpu.address[0] == 0x1fff && cpu.address[1] == 0x2fff);
 
-    /* ADD still refuses an address-register destination. */
+    /* Mode 100 stays the ordinary ADD to a predecremented address. */
     cpu = fresh();
-    refuse(cpu, QM_FAULT_OPCODE, 0xd188, 0);
+    cpu.data[0] = 5;
+    cpu.address[1] = 0x3000;
+    assert(RUN(cpu, 0xd121) == 14 && peek(0x2fff, 1) == 5);
+    assert(cpu.address[1] == 0x2fff && cpu.address[0] == 0);
+
+    /* The long memory form predecrements the same register twice. */
+    cpu = fresh();
+    cpu.address[0] = 0x3000;
+    poke(0x2ff8, 4, 2);
+    poke(0x2ffc, 4, 1);
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0xd188) == 30 && peek(0x2ff8, 4) == 4);
+    assert(cpu.address[0] == 0x2ff8);
 
     /* The retail loop as authored content: 100 / 7 = 14 remainder 2. */
     cpu = fresh();

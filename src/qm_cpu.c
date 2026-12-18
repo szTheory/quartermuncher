@@ -970,13 +970,17 @@ static unsigned decode_binary(qm_cpu_instruction *in, uint16_t opcode)
                  : line == 0xbu ? OP_CMP : line == 0xcu ? OP_AND : OP_ADD;
     unsigned size = 1u << (opmode & 3u);
     /* ADDX and SUBX share the ADD and SUB lines. Opmode 4-6 with a data
-     * register or a predecrement operand is the extended form, which carries X
-     * between the two registers and predecrements both addresses. */
+     * register or an address register names the extended form: the register
+     * pair carries X, and the address-register encoding predecrements both
+     * addresses. Mode 100 is the ordinary ADD/SUB to -(An). */
     if ((line == 0x9u || line == 0xdu) && opmode >= 4u &&
-        (mode == EA_DN || mode == EA_PREDEC)) {
-        operands(in, line == 0xdu ? OP_ADDX : OP_SUBX, size, mode, reg, mode, data);
-        if (mode == EA_DN)
+        (mode == EA_DN || mode == EA_AN)) {
+        operation extended = line == 0xdu ? OP_ADDX : OP_SUBX;
+        if (mode == EA_DN) {
+            operands(in, extended, size, EA_DN, reg, EA_DN, data);
             return size == 4 ? 8 : 4;
+        }
+        operands(in, extended, size, EA_PREDEC, reg, EA_PREDEC, data);
         return size == 4 ? 30 : 18;
     }
     if (opmode < 4u) { /* <ea>,Dn */
