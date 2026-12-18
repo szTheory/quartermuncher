@@ -103,11 +103,15 @@ end
 -- a register the guest has not written reads as zero, as after our reset. One
 -- wide main-CPU tap dispatches CPS-A writes and sound-latch writes; a narrow
 -- latch tap is not installed because it records nothing at this pin.
+-- Every possible CPS-A offset is seeded false before the tap is installed, so
+-- the tap only overwrites existing keys and never grows a table inside a
+-- callback (which silently stops the frame notifier at this pin).
 local written = {}
+for offset = 0, 0x3e, 2 do written[offset] = false end
 qm_reference_tap = space_main:install_write_tap(0x800000, 0x8001ff, "qm-main-w",
   function(address, data, mask)
     if address >= 0x800100 and address <= 0x80013f then
-      written[(address - 0x800100) & ~1] = 1
+      written[(address - 0x800100) & ~1] = true
     end
     if address >= 0x800180 and address <= 0x80018f then
       record(1, address, data, mask)
@@ -222,7 +226,6 @@ end
 
 -- Write one S line in event order: the frame's audiocpu PC and IRQ summary,
 -- then the recorded records, or "none" when the frame holds no event.
-local out = assert(io.open("frames.txt", "w"))
 local sound = assert(io.open("sound.txt", "w"))
 local function write_sound(f, pc, irq)
   local parts = {}
