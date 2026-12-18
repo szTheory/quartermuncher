@@ -179,7 +179,7 @@ void qm_oki_write(qm_oki *oki, uint8_t value)
         uint8_t mask = (uint8_t)(value >> 4u);
         uint8_t volume = (uint8_t)(value & 0x0Fu);
         for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
-            if (((mask >> v) & 1u) != 0u)
+            if ((((unsigned)mask >> v) & 1u) != 0u)
                 start_voice(oki, v, (uint8_t)oki->pending, volume);
         }
         oki->pending = -1;
@@ -189,7 +189,7 @@ void qm_oki_write(qm_oki *oki, uint8_t value)
         /* Stop: bits 3-6 select voices; the low three bits are ignored. */
         uint8_t mask = (uint8_t)(value >> 3u);
         for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
-            if (((mask >> v) & 1u) != 0u)
+            if ((((unsigned)mask >> v) & 1u) != 0u)
                 oki->voice[v].playing = false;
         }
     }
