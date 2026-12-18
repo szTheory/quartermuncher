@@ -1152,6 +1152,48 @@ static void mid_playback_pin7_case(void)
     qm_machine_destroy(machine);
 }
 
+/* The runtime rate arithmetic: one complete interior frame advances the OKI
+ * native stream by 127 or 128 samples at divisor 132 and by 101 or 102 at
+ * divisor 165, from floor(167,680 / (10 * divisor)) plus the at-most-one-sample
+ * interpolation lead. The exact rational rates are 1,000,000/132 =
+ * 7,575.75... Hz and 1,000,000/165 = 6,060.60... Hz, which differ from MAME's
+ * floored 7,575 Hz and 6,060 Hz stream rates by less than the declared 0.01%.
+ * The first boundary also fills the two-tap native history, so the advance is
+ * measured between frame boundaries 1 and 2. */
+static void oki_rate_case(void)
+{
+    static const struct {
+        uint8_t pin;
+        uint32_t low;
+        uint32_t high;
+        uint16_t divisor;
+    } rates[] = {{1u, 127u, 128u, 132u}, {0u, 101u, 102u, 165u}};
+    for (size_t r = 0; r < sizeof(rates) / sizeof(rates[0]); ++r) {
+        uint8_t program[32];
+        size_t pc = 0;
+        pc = z80_ld_a_imm(program, pc, rates[r].pin);
+        pc = z80_ld_mem_a(program, pc, 0xf006);
+        pc = z80_ld_a_imm(program, pc, 0x80);
+        pc = z80_ld_mem_a(program, pc, 0xf002);
+        pc = z80_ld_a_imm(program, pc, 0x10);
+        pc = z80_ld_mem_a(program, pc, 0xf002);
+        pc = z80_halt(program, pc);
+        assert(pc < sizeof(program));
+
+        qm_machine *machine = four_voice_long_phrase_machine(program, pc);
+        qm_frame frame = {0};
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        uint64_t first = qm_machine_sound_bus_state(machine).oki_native_emitted;
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+        uint64_t advance = state.oki_native_emitted - first;
+        assert(state.pin7 == rates[r].pin);
+        assert(state.oki_divisor == rates[r].divisor);
+        assert(advance >= rates[r].low && advance <= rates[r].high);
+        qm_machine_destroy(machine);
+    }
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -1201,5 +1243,6 @@ int main(void)
     four_voice_digest_case();
     four_voice_muted_case();
     mid_playback_pin7_case();
+    oki_rate_case();
     return 0;
 }
