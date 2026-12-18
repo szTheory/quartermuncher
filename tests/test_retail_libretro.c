@@ -82,7 +82,7 @@ static unsigned errors;
 static uint32_t pixel;
 static bool blank;
 static char error_log[256];
-static char probe_log[256];
+static char probe_log[512];
 static unsigned probe_lines;
 static bool have_probe;
 static unsigned batches;
@@ -323,6 +323,9 @@ static void check_probe(void)
     assert(strncmp(probe_log, "probe cpu=main stop=fault", 25) == 0);
     assert(strstr(probe_log, " fault=opcode") != NULL);
     assert(strstr(probe_log, " frames=0 ") != NULL); /* The faulting call completed no frame. */
+    assert(strstr(probe_log, " tdeficit=") != NULL);
+    assert(strstr(probe_log, " coverage=") != NULL);
+    assert(strstr(probe_log, " sdigest=") != NULL);
     assert(strchr(probe_log, '/') == NULL);
 
     /* A stopped guest holds one frame-boundary PC, so the full 60-frame window

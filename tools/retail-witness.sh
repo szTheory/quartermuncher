@@ -454,6 +454,10 @@ case $1 in
     expect 0 'probe fault with fewer completed frames accepted' \
         "$work/probe-short.qmff" --probe 4
     grep -q '^probe cpu=main stop=fault .*frames=3 ' "$work/control.log"
+    # A deficit at the bound is refused, so the < 24 limit is a proven control.
+    printf 'QMFFprobe-deficit' > "$work/probe-deficit.qmff"
+    expect 2 'probe deficit refused' "$work/probe-deficit.qmff" --probe 4
+    grep -q 'probe T-state deficit exceeds its bound' "$work/control.log"
 
     # The stand-in shows one picture throughout, so only its guest stop in call
     # 4 can keep the later mark from matching.

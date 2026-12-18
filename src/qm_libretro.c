@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "libretro.h"
 #include "qm_ffight.h"
+#include "qm_internal.h"
 #include "qm_machine.h"
 
 #include <inttypes.h>
@@ -119,6 +120,9 @@ static void emit_probe(void)
     qm_run_result run = qm_machine_run_until(machine, 0);
     qm_probe_state probe = qm_machine_probe_state(machine);
     qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    qm_sound_bus_state bus = qm_machine_sound_bus_state(machine);
+    uint64_t sdigest = qm_sound_bus_digest(sound);
     bool faulted = run.state == QM_RUN_FAULT;
     const char *fault = faulted ? fault_name(run.fault.kind) : "none";
     const char *cpu_name = faulted && run.fault.kind == QM_FAULT_SOUND ? "sound" : "main";
@@ -169,9 +173,15 @@ static void emit_probe(void)
         logger(RETRO_LOG_INFO,
                "probe cpu=%s stop=%s frames=%lu cycles=%" PRIu64
                " pc=%06" PRIx32 " address=%06" PRIx32 " opcode=%04x fault=%s"
-               " last_latch=%s last_irq=%s window=60 pcs=%u new_pcs=%u\n",
+               " last_latch=%s last_irq=%s window=60 pcs=%u new_pcs=%u"
+               " mode=%u iff1=%u tdeficit=%" PRIu64 " holes_r=%" PRIu32
+               " holes_w=%" PRIu32 " coverage=%" PRIu32 ":%" PRIu32
+               " sdigest=%016" PRIx64 "\n",
                cpu_name, stop, probe_frames, run.cycles, pc, run.fault.address,
-               (unsigned)run.fault.opcode, fault, latch, irq, pcs, new_pcs);
+               (unsigned)run.fault.opcode, fault, latch, irq, pcs, new_pcs,
+               (unsigned)bus.interrupt_mode, (unsigned)bus.iff1, bus.deficit_max,
+               bus.holes_read, bus.holes_write, bus.coverage_base_count,
+               bus.coverage_prefixed_count, sdigest);
 }
 
 void retro_set_environment(retro_environment_t callback)

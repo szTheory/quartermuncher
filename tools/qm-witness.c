@@ -562,7 +562,8 @@ static int probe(const char *core, const char *content, const char *frame_text)
     static const char *const required[] = {
         " cpu=", " stop=", " frames=", " cycles=", " pc=", " address=",
         " opcode=", " fault=", " last_latch=", " last_irq=", " window=60",
-        " pcs=", " new_pcs="
+        " pcs=", " new_pcs=", " mode=", " iff1=", " tdeficit=", " holes_r=",
+        " holes_w=", " coverage=", " sdigest="
     };
     for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
         if (!strstr(probe_line, required[i]))
@@ -594,6 +595,15 @@ static int probe(const char *core, const char *content, const char *frame_text)
     } else if (strncmp(stop, "running", 7) != 0) {
         return refuse("probe record has an unknown stop class");
     }
+    /* The tracked T-state deficit excludes the 13-cycle IM 1 acceptance, so it
+     * measures instruction overshoot only and must stay below 24 T-states. */
+    const char *tdeficit = strstr(probe_line, " tdeficit=");
+    char *end = NULL;
+    unsigned long deficit = tdeficit ? strtoul(tdeficit + strlen(" tdeficit="), &end, 10) : 0;
+    if (!tdeficit || end == tdeficit + strlen(" tdeficit="))
+        return refuse("probe record lacks a declared field");
+    if (deficit >= 24)
+        return refuse("probe T-state deficit exceeds its bound");
     fputs(probe_line, stdout);
     return EXIT_SUCCESS;
 }

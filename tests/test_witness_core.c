@@ -4,11 +4,12 @@
  * meets it and reports a guest stop during its fourth call, "resize" also meets
  * it and sends one frame of the wrong size during its fourth call, and each
  * other name breaks exactly one part of the rule. "probe-waiting",
- * "probe-running", "probe-fault", "probe-short" and "probe-lying" instead emit
- * one probe line during their fourth call; "probe-short" reports fewer
- * completed frames than calls for its declared fault (which the witness must
- * accept), and "probe-lying"'s waiting class contradicts its counts so the
- * witness must refuse it. */
+ * "probe-running", "probe-fault", "probe-short", "probe-deficit" and
+ * "probe-lying" instead emit one probe line during their fourth call;
+ * "probe-short" reports fewer completed frames than calls for its declared
+ * fault (which the witness must accept), "probe-deficit" declares a T-state
+ * deficit at the bound so the witness must refuse it, and "probe-lying"'s
+ * waiting class contradicts its counts so the witness must refuse it. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -23,6 +24,7 @@ static uint32_t pixels[WIDTH * HEIGHT];
 static int16_t pcm[2 * MOST];
 static char mode[16];
 static uint64_t calls;
+static unsigned long deficit;
 static retro_log_printf_t logger;
 
 /* Frames of silence due after this many calls. */
@@ -53,6 +55,7 @@ bool retro_load_game(const struct retro_game_info *game)
     memcpy(mode, (const char *)game->data + 4, game->size - 4);
     pixels[0] = UINT32_C(0xffffff); /* A reference needs a second colour. */
     calls = 0;
+    deficit = 0;
     return true;
 }
 
@@ -84,6 +87,11 @@ void retro_run(void)
             fault = "fault=opcode";
             counts = "pcs=3 new_pcs=1";
             frame_field = "frames=3";
+        } else if (strcmp(mode, "probe-deficit") == 0) {
+            /* A deficit at the bound must be refused, not accepted. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            deficit = 24;
         } else if (strcmp(mode, "probe-lying") == 0) {
             stop = "stop=waiting";
             counts = "pcs=8 new_pcs=3";
@@ -92,8 +100,9 @@ void retro_run(void)
             logger(RETRO_LOG_INFO,
                    "probe cpu=main %s %s cycles=670720 pc=000100"
                    " address=000000 opcode=4e71 %s last_latch=none last_irq=none"
-                   " window=60 %s\n",
-                   stop, frame_field, fault, counts);
+                   " window=60 %s mode=1 iff1=1 tdeficit=%lu holes_r=0 holes_w=0"
+                   " coverage=1:0 sdigest=0000000000000000\n",
+                   stop, frame_field, fault, counts, deficit);
     }
     size_t frames = (size_t)(due(calls) - due(calls - 1));
     unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;
