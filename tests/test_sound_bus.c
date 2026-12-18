@@ -773,8 +773,8 @@ static void digest_sensitivity_case(void)
     qm_sound_bus *first = qm_sound_bus_init();
     qm_sound_bus *second = qm_sound_bus_init();
     assert(first && second);
-    qm_sound_bus_reset(first, NULL, NULL, NULL);
-    qm_sound_bus_reset(second, NULL, NULL, NULL);
+    qm_sound_bus_reset(first, NULL, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    qm_sound_bus_reset(second, NULL, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
     uint64_t base = qm_sound_bus_digest(first);
     assert(base != 0);
     assert(base == qm_sound_bus_digest(second));
@@ -786,6 +786,145 @@ static void digest_sensitivity_case(void)
     assert(changed == qm_sound_bus_digest(second));
     qm_sound_bus_dispose(first);
     qm_sound_bus_dispose(second);
+}
+
+/* One valid phrase entry 0 (start 8, stop 15) with non-zero ADPCM nibbles, so a
+ * started voice contributes a non-zero OKI term to the frame. */
+static void fill_oki_phrase(uint8_t *samples)
+{
+    samples[0] = 0;
+    samples[1] = 0;
+    samples[2] = 8;
+    samples[3] = 0;
+    samples[4] = 0;
+    samples[5] = 15;
+    for (size_t i = 8; i < 16; ++i)
+        samples[i] = 0x77;
+}
+
+/* A non-interactive cart selects the four-voice backend automatically. The
+ * caller supplies the Z80 stub; `with_phrase` installs the phrase entry. */
+static qm_machine *four_voice_machine(const uint8_t *program, size_t program_size,
+                                      bool with_phrase)
+{
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = false;
+    cart->cps_startup = true;
+    if (with_phrase)
+        fill_oki_phrase(cart->samples);
+    memcpy(cart->z80, program, program_size);
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+    return machine;
+}
+
+/* The four-voice authored slice: pin 7, a select/second-half pair that starts
+ * voice 0, then a status read into RAM. The stored byte is the real 0xF0 | 1
+ * status, not the authored backend's zero, and the same frame carries a
+ * non-zero OKI contribution. */
+static void four_voice_status_case(void)
+{
+    uint8_t program[64];
+    size_t pc = 0;
+    pc = z80_ld_a_imm(program, pc, 1);
+    pc = z80_ld_mem_a(program, pc, 0xf006);
+    pc = z80_ld_a_imm(program, pc, 0x80); /* Select sample 0. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_a_imm(program, pc, 0x10); /* Second half: voice 0, volume 0. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_a_mem(program, pc, 0xf002); /* Real status: voice 0 playing. */
+    pc = z80_ld_mem_a(program, pc, 0xD000);
+    pc = z80_ld_a_imm(program, pc, 0x5A); /* Marker: the status read happened. */
+    pc = z80_ld_mem_a(program, pc, 0xD001);
+    pc = z80_halt(program, pc);
+    assert(pc < sizeof(program));
+
+    qm_machine *machine = four_voice_machine(program, pc, true);
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+
+    assert(qm_sound_bus_read_ram(sound, 0xD000) == 0xF1);
+    assert(qm_sound_bus_read_ram(sound, 0xD001) == 0x5A);
+    assert(has_signal(&frame));
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.pin7 == 1);
+    assert(state.oki_divisor == 132);
+    assert(state.oki_status_reads >= 1);
+    assert(state.oki_writes >= 2);
+    assert(state.oki_first_cmd_frame == 1);
+    assert(state.clip_run_max <= (uint32_t)QM_SOUND_CLIP_RUN_LIMIT);
+    qm_machine_destroy(machine);
+}
+
+/* A freshly reset four-voice bus reports pin 7 high / divisor 132, the device
+ * snapshot matching qm_oki, and an idle OKI contributes exactly zero samples
+ * both before any command and after a reset. */
+static void four_voice_reset_case(void)
+{
+    static const uint8_t halt_z80[] = {0x76};
+    qm_machine *machine = four_voice_machine(halt_z80, sizeof(halt_z80), false);
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.pin7 == 1);
+    assert(state.oki_divisor == 132);
+    assert(state.oki_playing_mask == 0);
+    assert(state.oki_status == 0xF0);
+
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    for (size_t s = 0; s < frame.pcm_count; ++s)
+        assert(frame.pcm[s] == 0);
+
+    assert(qm_machine_reset(machine));
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    for (size_t s = 0; s < frame.pcm_count; ++s)
+        assert(frame.pcm[s] == 0);
+    qm_machine_destroy(machine);
+}
+
+/* Two freshly reset four-voice buses digest identically and non-zero, and a
+ * voice started through the guest changes the digest. */
+static void four_voice_digest_case(void)
+{
+    qm_sound_bus *first = qm_sound_bus_init();
+    qm_sound_bus *second = qm_sound_bus_init();
+    assert(first && second);
+    qm_sound_bus_reset(first, NULL, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    qm_sound_bus_reset(second, NULL, NULL, 0, NULL, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    uint64_t fresh = qm_sound_bus_digest(first);
+    assert(fresh != 0);
+    assert(fresh == qm_sound_bus_digest(second));
+    assert(fresh == qm_sound_bus_digest(first));
+    qm_sound_bus_dispose(first);
+    qm_sound_bus_dispose(second);
+
+    uint8_t program[32];
+    size_t pc = 0;
+    pc = z80_ld_a_imm(program, pc, 0x80);
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_a_imm(program, pc, 0x10);
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_halt(program, pc);
+    assert(pc < sizeof(program));
+
+    qm_machine *machine = four_voice_machine(program, pc, true);
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    uint64_t before = qm_sound_bus_digest(sound);
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    uint64_t after = qm_sound_bus_digest(sound);
+    assert(after != before);
+    assert(after == qm_sound_bus_digest(sound));
+    qm_machine_destroy(machine);
 }
 
 int main(void)
@@ -831,5 +970,8 @@ int main(void)
     fixture_timer_case();
     digest_replay_case();
     digest_sensitivity_case();
+    four_voice_status_case();
+    four_voice_reset_case();
+    four_voice_digest_case();
     return 0;
 }

@@ -19,8 +19,29 @@ enum {
     QM_SOUND_YM_DIVIDER = QM_YM2151_NATIVE_DIVIDER,
     QM_SOUND_PCM_RING = 1024,
     /* The probe folds the first 256 YM address/data writes into one order key. */
-    QM_SOUND_YM_ORDER_WRITES = 256
+    QM_SOUND_YM_ORDER_WRITES = 256,
+    /* The OKI 1 MHz master is the main 10 MHz divided by 10, then divided by
+     * 132 (pin 7 high) or 165 (pin 7 low). */
+    QM_SOUND_OKI_MAIN_DIVIDER = 10,
+    QM_SOUND_OKI_DIVISOR_PIN7_HIGH = 132,
+    QM_SOUND_OKI_DIVISOR_PIN7_LOW = 165,
+    /* Declared mono gains in Q15 (YM 0.70, OKI 0.30, mirroring MAME's 0.35 per
+     * side plus 0.30 mono route relationship). */
+    QM_SOUND_YM_GAIN_Q15 = 22938,
+    QM_SOUND_OKI_GAIN_Q15 = 9830,
+    /* The OKI command order fold covers the first 256 command bytes. */
+    QM_SOUND_OKI_ORDER_WRITES = 256,
+    /* Sustained clipping is no more than this many consecutive clamped samples. */
+    QM_SOUND_CLIP_RUN_LIMIT = 4
 };
+
+/* The bus owns two OKI paths behind this explicit selector. Authored fixtures
+ * keep the legacy single-voice qm_sound witness at HEAD; the new four-voice
+ * authored control and all retail content decode through qm_oki. */
+typedef enum {
+    QM_SOUND_OKI_BACKEND_AUTHORED = 0,
+    QM_SOUND_OKI_BACKEND_FOUR_VOICE = 1
+} qm_sound_oki_backend;
 
 /* Instance-owned decode and Z80 core. The vendored core type stays opaque so
  * the third-party header never reaches a project header or test include path. */
@@ -43,6 +64,20 @@ typedef struct {
     uint64_t ym_order;
     /* Status byte observed at the snapshot cycle (busy/timer bits). */
     uint8_t ym_status;
+    /* Four-voice OKI activity. The authored backend reports zeros, matching its
+     * zero-valued bus read. */
+    uint32_t oki_status_reads;
+    uint32_t oki_invalids;
+    uint32_t oki_first_cmd_frame;
+    uint32_t clip_samples;
+    uint32_t clip_run_max;
+    uint64_t oki_order;
+    uint64_t oki_native_emitted;
+    uint64_t oki_nonzero;
+    uint16_t oki_divisor;
+    uint8_t oki_status;
+    uint8_t oki_last_invalid;
+    uint8_t oki_playing_mask;
     uint64_t coverage_steps;
     uint32_t coverage_base_count;
     uint32_t coverage_prefixed_count;
@@ -54,10 +89,12 @@ typedef struct {
  * Returns NULL on allocation failure. */
 qm_sound_bus *qm_sound_bus_init(void);
 void qm_sound_bus_dispose(qm_sound_bus *bus);
-/* Borrow rom and samples, choose the optional authored device backend, and
- * clear RAM, latches, counters and the core. NULL devices means retail stubs. */
+/* Borrow rom and samples, choose the OKI backend and the explicit sample image
+ * length, and clear RAM, latches, counters and the core. `devices` is the
+ * authored qm_sound witness for QM_SOUND_OKI_BACKEND_AUTHORED only. */
 void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *samples,
-                        qm_sound *devices);
+                        size_t samples_length, qm_sound *devices,
+                        qm_sound_oki_backend backend);
 /* Drive the external held level INT line. The Z80 sees this OR the internal
  * YM timer level, re-asserted before every step while either is high. */
 void qm_sound_bus_set_irq(qm_sound_bus *bus, bool level);
@@ -72,7 +109,9 @@ uint8_t qm_sound_bus_read_ram(const qm_sound_bus *bus, uint16_t address);
 bool qm_sound_bus_opcode_seen(const qm_sound_bus *bus, uint8_t prefix, uint8_t opcode);
 uint32_t qm_sound_bus_coverage_count(const qm_sound_bus *bus, uint8_t prefix);
 /* FNV-1a 64 fold over explicit fields in a fixed order. Never the raw core
- * struct: no pointer, padding byte or host-layout bitfield is folded. */
+ * struct: no pointer, padding byte or host-layout bitfield is folded. The
+ * authored backend folds exactly the HEAD fields; the four-voice backend
+ * appends the declared OKI block after them. */
 uint64_t qm_sound_bus_digest(const qm_sound_bus *bus);
 qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus);
 /* Total 48 kHz output samples generated since reset, and one by absolute

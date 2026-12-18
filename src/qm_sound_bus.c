@@ -6,6 +6,8 @@
  * accumulated. */
 #include "qm_sound_bus.h"
 
+#include "qm_oki.h"
+
 #include "z80.h"
 
 #include <stdlib.h>
@@ -44,10 +46,16 @@ struct qm_sound_bus {
     const uint8_t *rom;     /* Borrowed fixed 32 KiB image. */
     const uint8_t *samples; /* Borrowed sample ROM for the authored device. */
     qm_sound *devices;      /* Borrowed authored OKI backend, or NULL for retail stubs. */
+    qm_sound_oki_backend backend; /* AUTHORED keeps HEAD; FOUR_VOICE decodes via qm_oki. */
+    size_t samples_length;  /* Explicit borrowed sample-image length. */
     qm_ym2151 ym;           /* Instance-owned OPM. */
+    qm_oki oki;             /* Instance-owned four-voice M6295-compatible device. */
+    qm_resampler ym_resampler;  /* The YM absolute-position ratio (715909/614400). */
+    qm_resampler oki_resampler; /* The OKI absolute-position ratio (625/3960). */
     /* Native samples by absolute index modulo NATIVE_HISTORY. Output sample j
      * interpolates native[floor(P_j)] and native[floor(P_j)+1]. */
     int32_t native_history[NATIVE_HISTORY];
+    int32_t oki_native_history[NATIVE_HISTORY];
     int16_t pcm_ring[QM_SOUND_PCM_RING];
     uint8_t ram[QM_SOUND_RAM_BYTES];
     /* One 256-bit map each: unprefixed then the CB, ED, DD and FD prefixes. */
@@ -70,6 +78,21 @@ struct qm_sound_bus {
     uint32_t ym_writes;
     uint32_t oki_writes;
     uint32_t device_writes;
+    /* Four-voice OKI producer and command activity. oki_native_emitted counts
+     * native samples generated; the bases anchor the absolute target. */
+    uint64_t oki_native_emitted;
+    uint64_t oki_native_base;
+    uint64_t oki_cycle_base;
+    uint64_t oki_order;
+    uint32_t oki_order_count;
+    uint32_t oki_status_reads;
+    uint32_t oki_first_cmd_frame;
+    bool oki_first_cmd_seen;
+    /* The one final-clamp accounting: total clamped samples and the longest
+     * consecutive run. */
+    uint64_t clip_samples;
+    uint32_t clip_run;
+    uint32_t clip_run_max;
     /* YM timer/status counters mirrored from the device, plus the first-write
      * order fold the probe compares against the private reference. */
     uint32_t ym_timer_a;
@@ -116,6 +139,17 @@ static uint64_t pcm_target(uint64_t main_cycle)
     return main_cycle * (uint64_t)QM_SOUND_AUDIO_RATE / (uint64_t)QM_SOUND_MAIN_HZ;
 }
 
+/* The OKI native deadline from the same absolute main-cycle clock. The base is
+ * the anchor a pin-7 change re-anchors; before any change it is 0/0. */
+static uint64_t oki_native_target(const qm_sound_bus *bus, uint64_t main_cycle)
+{
+    if (main_cycle <= bus->oki_cycle_base)
+        return bus->oki_native_base;
+    return bus->oki_native_base +
+           (main_cycle - bus->oki_cycle_base) /
+               ((uint64_t)QM_SOUND_OKI_MAIN_DIVIDER * (uint64_t)bus->oki.divisor);
+}
+
 /* The one native-sample producer. The generated sample is retained by its
  * absolute index so an output sample can read the absolute pair it needs. */
 static void bus_emit_native(qm_sound_bus *bus)
@@ -125,41 +159,118 @@ static void bus_emit_native(qm_sound_bus *bus)
     ++bus->native_emitted;
 }
 
+/* The OKI native producer, mirroring the YM one on its own absolute index. */
+static void bus_emit_oki_native(qm_sound_bus *bus)
+{
+    int32_t sample = qm_oki_sample(&bus->oki);
+    bus->oki_native_history[(size_t)(bus->oki_native_emitted %
+                                     (uint64_t)NATIVE_HISTORY)] = sample;
+    ++bus->oki_native_emitted;
+}
+
 static int32_t bus_native_at(const qm_sound_bus *bus, uint64_t index)
 {
     return bus->native_history[(size_t)(index % (uint64_t)NATIVE_HISTORY)];
 }
 
-/* The one output-sample producer. Output sample j sits at the absolute native
- * position P_j = j*STEP/DEN and interpolates native[floor(P_j)] with
- * native[floor(P_j)+1] at frac(P_j). Output must be generated in order, so the
- * generator runs at most one native sample ahead of the absolute clock. The
- * 48 kHz count stays the absolute-clock difference; no phase accumulates. */
-static void bus_generate_to(qm_sound_bus *bus, uint64_t native, uint64_t pcm)
+static int32_t bus_oki_native_at(const qm_sound_bus *bus, uint64_t index)
 {
+    return bus->oki_native_history[(size_t)(index % (uint64_t)NATIVE_HISTORY)];
+}
+
+/* The one output-sample producer. Output sample j sits at the absolute native
+ * position P_j = base_pos + (j - base_index)*step/den for each source and
+ * interpolates native[floor(P_j)] with native[floor(P_j)+1] at frac(P_j).
+ * Output must be generated in order, so the generators run at most one native
+ * sample ahead of the absolute clock. The 48 kHz count stays the absolute-clock
+ * difference; no phase accumulates. The authored backend keeps the HEAD
+ * single-source arithmetic exactly; the four-voice backend mixes the declared
+ * gained YM and OKI terms in int64 and keeps the one final int16 clamp. */
+static void bus_generate_to(qm_sound_bus *bus, uint64_t main_cycle)
+{
+    uint64_t native = native_target(main_cycle);
+    uint64_t pcm = pcm_target(main_cycle);
+    if (bus->backend == QM_SOUND_OKI_BACKEND_AUTHORED) {
+        while (bus->native_emitted < native)
+            bus_emit_native(bus);
+        while (bus->pcm_emitted < pcm) {
+            uint64_t native_index = 0;
+            uint32_t fraction = 0;
+            qm_resampler_position(&bus->ym_resampler, bus->pcm_emitted,
+                                  &native_index, &fraction);
+            /* The two taps are floor(P_j) and the next native sample. */
+            while (bus->native_emitted < native_index + 2u)
+                bus_emit_native(bus);
+            int32_t mixed = qm_resampler_interpolate(
+                bus_native_at(bus, native_index),
+                bus_native_at(bus, native_index + 1u), fraction,
+                bus->ym_resampler.den);
+            if (bus->devices)
+                mixed += qm_sound_sample(bus->devices, bus->samples);
+            if (mixed > INT16_MAX)
+                mixed = INT16_MAX;
+            if (mixed < INT16_MIN)
+                mixed = INT16_MIN;
+            bus->pcm_ring[bus->pcm_emitted % QM_SOUND_PCM_RING] = (int16_t)mixed;
+            ++bus->pcm_emitted;
+        }
+        /* The device owns the expiry counters; mirror them after every catch-up
+         * so a status read and the continuous loop see the same native index. */
+        bus->ym_timer_a = bus->ym.timer_a_expiries;
+        bus->ym_timer_b = bus->ym.timer_b_expiries;
+        return;
+    }
+
+    uint64_t oki_native = oki_native_target(bus, main_cycle);
     while (bus->native_emitted < native)
         bus_emit_native(bus);
+    while (bus->oki_native_emitted < oki_native)
+        bus_emit_oki_native(bus);
     while (bus->pcm_emitted < pcm) {
-        uint64_t native_index = 0;
-        uint32_t fraction = 0;
-        qm_resampler_position(bus->pcm_emitted, &native_index, &fraction);
-        /* The two taps are floor(P_j) and the next native sample. */
-        while (bus->native_emitted < native_index + 2u)
+        uint64_t ym_index = 0;
+        uint64_t oki_index = 0;
+        uint32_t ym_fraction = 0;
+        uint32_t oki_fraction = 0;
+        qm_resampler_position(&bus->ym_resampler, bus->pcm_emitted, &ym_index,
+                              &ym_fraction);
+        qm_resampler_position(&bus->oki_resampler, bus->pcm_emitted, &oki_index,
+                              &oki_fraction);
+        while (bus->native_emitted < ym_index + 2u)
             bus_emit_native(bus);
-        int32_t mixed = qm_resampler_interpolate(bus_native_at(bus, native_index),
-                                                 bus_native_at(bus, native_index + 1u),
-                                                 fraction);
-        if (bus->devices)
-            mixed += qm_sound_sample(bus->devices, bus->samples);
-        if (mixed > INT16_MAX)
-            mixed = INT16_MAX;
-        if (mixed < INT16_MIN)
-            mixed = INT16_MIN;
-        bus->pcm_ring[bus->pcm_emitted % QM_SOUND_PCM_RING] = (int16_t)mixed;
+        while (bus->oki_native_emitted < oki_index + 2u)
+            bus_emit_oki_native(bus);
+        int32_t ym = qm_resampler_interpolate(
+            bus_native_at(bus, ym_index), bus_native_at(bus, ym_index + 1u),
+            ym_fraction, bus->ym_resampler.den);
+        int32_t oki = qm_resampler_interpolate(
+            bus_oki_native_at(bus, oki_index), bus_oki_native_at(bus, oki_index + 1u),
+            oki_fraction, bus->oki_resampler.den);
+        /* Each gained term is divided by 32768 before the int64 sum, so a
+         * single-source run's PCM is its exact scaled addend. */
+        int64_t ym_term = (int64_t)ym * QM_SOUND_YM_GAIN_Q15 / 32768;
+        int64_t oki_term = 0;
+        oki_term = (int64_t)oki * QM_SOUND_OKI_GAIN_Q15 / 32768; /* mutate: oki-mix */
+        int64_t sum = ym_term + oki_term;
+        int16_t out = 0;
+        if (sum > INT16_MAX) {
+            out = INT16_MAX;
+            ++bus->clip_samples;
+            ++bus->clip_run;
+            if (bus->clip_run > bus->clip_run_max)
+                bus->clip_run_max = bus->clip_run;
+        } else if (sum < INT16_MIN) {
+            out = INT16_MIN;
+            ++bus->clip_samples;
+            ++bus->clip_run;
+            if (bus->clip_run > bus->clip_run_max)
+                bus->clip_run_max = bus->clip_run;
+        } else {
+            out = (int16_t)sum;
+            bus->clip_run = 0;
+        }
+        bus->pcm_ring[bus->pcm_emitted % QM_SOUND_PCM_RING] = out;
         ++bus->pcm_emitted;
     }
-    /* The device owns the expiry counters; mirror them after every catch-up so
-     * a status read and the continuous loop see the same native index. */
     bus->ym_timer_a = bus->ym.timer_a_expiries;
     bus->ym_timer_b = bus->ym.timer_b_expiries;
 }
@@ -191,8 +302,7 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
     if (address == YM_REGISTER_PORT)
         return (uint8_t)OPEN_BUS_VALUE;
     if (address == YM_DATA_PORT) {
-        bus_generate_to(bus, native_target(bus->sync_cycle),
-                        pcm_target(bus->sync_cycle));
+        bus_generate_to(bus, bus->sync_cycle);
         ++bus->ym_status_reads;
         uint8_t status = qm_ym2151_status(&bus->ym, bus->sync_cycle);
         /* Attribute the first status observation of each timer to the exact
@@ -207,8 +317,16 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
         }
         return status;
     }
-    if (address == OKI_PORT)
-        return 0;
+    if (address == OKI_PORT) {
+        /* The authored backend keeps the HEAD zero-valued read exactly; the
+         * four-voice backend brings the producer current to this cycle and
+         * returns the real status byte. */
+        if (bus->backend == QM_SOUND_OKI_BACKEND_AUTHORED)
+            return 0;
+        bus_generate_to(bus, bus->sync_cycle);
+        ++bus->oki_status_reads;
+        return qm_oki_status(&bus->oki);
+    }
     if (address == COMMAND_LATCH_PORT)
         return bus->command_latch;
     if (address == FADE_LATCH_PORT)
@@ -235,8 +353,12 @@ static uint8_t bus_peek_byte(const qm_sound_bus *bus, uint16_t address)
     }
     if (address >= RAM_BASE && address <= RAM_END)
         return bus->ram[address - RAM_BASE];
-    if (address == YM_REGISTER_PORT || address == YM_DATA_PORT || address == OKI_PORT)
+    if (address == YM_REGISTER_PORT || address == YM_DATA_PORT)
         return 0;
+    if (address == OKI_PORT)
+        return bus->backend == QM_SOUND_OKI_BACKEND_AUTHORED
+                   ? 0
+                   : qm_oki_status(&bus->oki);
     if (address == COMMAND_LATCH_PORT)
         return bus->command_latch;
     if (address == FADE_LATCH_PORT)
@@ -263,8 +385,7 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
         /* Authored and retail content share the one OPM device. Bring the
          * device current to this cycle before the write so the busy deadline
          * and any 0x14 acknowledgement are anchored in main cycles. */
-        bus_generate_to(bus, native_target(bus->sync_cycle),
-                        pcm_target(bus->sync_cycle));
+        bus_generate_to(bus, bus->sync_cycle);
         if (is_data && bus->ym.address == 0x14u) {
             if ((value & 0x10u) != 0u)
                 ++bus->ym_clear_a;
@@ -275,10 +396,27 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
         return;
     }
     if (address == OKI_PORT) {
+        if (bus->backend == QM_SOUND_OKI_BACKEND_AUTHORED) {
+            ++bus->oki_writes;
+            ++bus->device_writes;
+            if (bus->devices)
+                qm_sound_write_oki(bus->devices, bus->samples, value);
+            return;
+        }
+        /* Bring the OKI producer current, fold the command order, attribute the
+         * first command frame per cycle, then hand the byte to qm_oki. */
+        bus_generate_to(bus, bus->sync_cycle);
+        if (bus->oki_order_count < (uint32_t)QM_SOUND_OKI_ORDER_WRITES) {
+            bus->oki_order = digest_word(bus->oki_order, (uint64_t)value);
+            ++bus->oki_order_count;
+        }
         ++bus->oki_writes;
         ++bus->device_writes;
-        if (bus->devices)
-            qm_sound_write_oki(bus->devices, bus->samples, value);
+        if (!bus->oki_first_cmd_seen) {
+            bus->oki_first_cmd_frame = (uint32_t)(bus->sync_cycle / 167680u) + 1u;
+            bus->oki_first_cmd_seen = true;
+        }
+        qm_oki_write(&bus->oki, value);
         return;
     }
     if (address == BANK_SELECT_PORT) {
@@ -343,13 +481,16 @@ void qm_sound_bus_dispose(qm_sound_bus *bus)
 }
 
 void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *samples,
-                        qm_sound *devices)
+                        size_t samples_length, qm_sound *devices,
+                        qm_sound_oki_backend backend)
 {
     if (!bus)
         return;
     bus->rom = rom;
     bus->samples = samples;
+    bus->samples_length = samples_length;
     bus->devices = devices;
+    bus->backend = backend;
     memset(bus->ram, 0, sizeof(bus->ram));
     memset(bus->coverage, 0, sizeof(bus->coverage));
     memset(bus->coverage_counts, 0, sizeof(bus->coverage_counts));
@@ -359,7 +500,33 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->sync_cycle = 0;
     memset(bus->pcm_ring, 0, sizeof(bus->pcm_ring));
     memset(bus->native_history, 0, sizeof(bus->native_history));
+    memset(bus->oki_native_history, 0, sizeof(bus->oki_native_history));
     qm_ym2151_reset(&bus->ym);
+    qm_resampler_init(&bus->ym_resampler, (uint64_t)QM_RESAMPLE_STEP,
+                      (uint64_t)QM_RESAMPLE_DEN);
+    qm_resampler_init(&bus->oki_resampler, 625u, 3960u);
+    if (backend == QM_SOUND_OKI_BACKEND_FOUR_VOICE) {
+        qm_oki_reset(&bus->oki, samples, samples_length);
+        /* The CPS-1 driver defaults pin 7 high; the device snapshot and qm_oki
+         * must agree on divisor 132 at reset. */
+        bus->pin7 = 1;
+    } else {
+        /* The authored backend keeps the HEAD reset state: qm_oki untouched
+         * and pin 7 low, so authored digests stay byte-identical. */
+        memset(&bus->oki, 0, sizeof(bus->oki));
+        bus->pin7 = 0;
+    }
+    bus->oki_native_emitted = 0;
+    bus->oki_native_base = 0;
+    bus->oki_cycle_base = 0;
+    bus->oki_order = UINT64_C(0xcbf29ce484222325);
+    bus->oki_order_count = 0;
+    bus->oki_status_reads = 0;
+    bus->oki_first_cmd_frame = 0;
+    bus->oki_first_cmd_seen = false;
+    bus->clip_samples = 0;
+    bus->clip_run = 0;
+    bus->clip_run_max = 0;
     bus->deficit_max = 0;
     bus->coverage_steps = 0;
     bus->cyc_wrap = 0;
@@ -382,7 +549,6 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->command_latch = 0;
     bus->fade_latch = 0;
     bus->bank = 0;
-    bus->pin7 = 0;
     bus->irq_level = false;
     bus_core_init(bus);
 }
@@ -491,7 +657,7 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
         }
         /* The same absolute clock runs the output stage for authored and retail
          * content alike; only the OKI contribution is conditional. */
-        bus_generate_to(bus, native_target(cycle), pcm_target(cycle));
+        bus_generate_to(bus, cycle);
     }
     bus->main_cycle = main_cycle;
 }
@@ -530,6 +696,26 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.ym_b_frame = bus->ym_b_frame;
     state.ym_order = bus->ym_order;
     state.ym_status = qm_ym2151_status(&bus->ym, bus->sync_cycle);
+    /* The authored backend reports zeros, matching its zero-valued bus read. */
+    if (bus->backend == QM_SOUND_OKI_BACKEND_FOUR_VOICE) {
+        uint8_t playing = 0;
+        for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
+            if (bus->oki.voice[v].playing)
+                playing = (uint8_t)(playing | (uint8_t)(1u << v));
+        }
+        state.oki_playing_mask = playing;
+        state.oki_status = qm_oki_status(&bus->oki);
+        state.oki_divisor = qm_oki_divisor(&bus->oki);
+        state.oki_status_reads = bus->oki_status_reads;
+        state.oki_invalids = bus->oki.invalid_count;
+        state.oki_last_invalid = bus->oki.invalid_sample;
+        state.oki_first_cmd_frame = bus->oki_first_cmd_frame;
+        state.oki_order = bus->oki_order;
+        state.oki_native_emitted = bus->oki_native_emitted;
+        state.oki_nonzero = bus->oki.nonzero_samples;
+    }
+    state.clip_samples = (uint32_t)bus->clip_samples;
+    state.clip_run_max = bus->clip_run_max;
     state.coverage_steps = bus->coverage_steps;
     state.coverage_base_count = bus->coverage_counts[0];
     state.coverage_prefixed_count = bus->coverage_counts[1] + bus->coverage_counts[2] +
@@ -652,7 +838,8 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
     {
         uint64_t resample_native = 0;
         uint32_t resample_fraction = 0;
-        qm_resampler_position(bus->pcm_emitted, &resample_native, &resample_fraction);
+        qm_resampler_position(&bus->ym_resampler, bus->pcm_emitted,
+                              &resample_native, &resample_fraction);
         hash = digest_word(hash, resample_native);
         hash = digest_word(hash, (uint64_t)resample_fraction);
     }
@@ -664,5 +851,45 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
     hash = digest_word(hash, (uint64_t)bus->holes_write);
     hash = digest_word(hash, (uint64_t)bus->oki_writes);
     hash = digest_bytes(hash, bus->coverage[0], sizeof(bus->coverage));
+    /* Four-voice OKI block, appended after the unchanged HEAD fields in this
+     * fixed explicit order: per-voice state, device counters, pin 7/divisor,
+     * command/status/native activity, the one final-clamp accounting, then both
+     * resampler anchors. Never a pointer, a struct or padding. The authored
+     * backend folds none of this, so its HEAD digest stays byte-identical. */
+    if (bus->backend == QM_SOUND_OKI_BACKEND_FOUR_VOICE) {
+        for (unsigned v = 0; v < QM_OKI_VOICES; ++v) {
+            const qm_oki_voice *voice = &bus->oki.voice[v];
+            hash = digest_word(hash, (uint64_t)(uint32_t)voice->signal);
+            hash = digest_word(hash, (uint64_t)voice->step);
+            hash = digest_word(hash, (uint64_t)voice->base);
+            hash = digest_word(hash, (uint64_t)voice->sample);
+            hash = digest_word(hash, (uint64_t)voice->count);
+            hash = digest_word(hash, (uint64_t)voice->volume);
+            hash = digest_word(hash, voice->playing ? 1u : 0u);
+        }
+        hash = digest_word(hash, (uint64_t)(uint32_t)bus->oki.pending);
+        hash = digest_word(hash, (uint64_t)bus->oki.invalid_count);
+        hash = digest_word(hash, (uint64_t)bus->oki.invalid_sample);
+        hash = digest_word(hash, (uint64_t)bus->oki.ignored_starts);
+        hash = digest_word(hash, bus->oki.nonzero_samples);
+        hash = digest_word(hash, bus->oki.native_index);
+        hash = digest_word(hash, (uint64_t)bus->pin7);
+        hash = digest_word(hash, (uint64_t)qm_oki_divisor(&bus->oki));
+        hash = digest_word(hash, bus->oki_native_emitted);
+        hash = digest_word(hash, (uint64_t)bus->oki_writes);
+        hash = digest_word(hash, (uint64_t)bus->oki_status_reads);
+        hash = digest_word(hash, bus->oki_order);
+        hash = digest_word(hash, (uint64_t)bus->oki_first_cmd_frame);
+        hash = digest_word(hash, bus->clip_samples);
+        hash = digest_word(hash, (uint64_t)bus->clip_run_max);
+        hash = digest_word(hash, bus->ym_resampler.step);
+        hash = digest_word(hash, bus->ym_resampler.den);
+        hash = digest_word(hash, bus->ym_resampler.base_pos);
+        hash = digest_word(hash, bus->ym_resampler.base_index);
+        hash = digest_word(hash, bus->oki_resampler.step);
+        hash = digest_word(hash, bus->oki_resampler.den);
+        hash = digest_word(hash, bus->oki_resampler.base_pos);
+        hash = digest_word(hash, bus->oki_resampler.base_index);
+    }
     return hash;
 }

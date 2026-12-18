@@ -74,6 +74,11 @@ qm_probe_state qm_machine_probe_state(const qm_machine *machine);
  * by-value snapshot is diagnostics only. */
 qm_sound_bus *qm_machine_sound_bus(qm_machine *machine);
 qm_sound_bus_state qm_machine_sound_bus_state(const qm_machine *machine);
+/* Select the authored OKI backend for the next reset. The default is the
+ * legacy single-voice qm_sound witness; the four-voice control selects qm_oki
+ * without a QMD0 format change. Retail content ignores this and always uses
+ * the four-voice backend. */
+void qm_machine_set_oki_backend(qm_machine *machine, qm_sound_oki_backend backend);
 
 typedef struct {
     uint32_t pc;

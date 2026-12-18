@@ -69,7 +69,7 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     retail-audio:qm_libretro:retail shift-overflow:qm_cpu:cpu \
     decimal-carry:qm_cpu:cpu descriptor:qm_libretro:retail \
     latch-decode:qm_sound_bus:bus bank-select:qm_sound_bus:bus \
-    open-bus:qm_sound_bus:bus \
+    open-bus:qm_sound_bus:bus oki-mix:qm_sound_bus:bus \
     timer-period:qm_ym2151:ym2151 irq-level:qm_ym2151:ym2151 \
     key-on-mask:qm_ym2151:ym2151 resampler-phase:qm_resampler:ym2151 \
     phrase-bounds:qm_oki:oki pin7-divisor:qm_oki:oki \

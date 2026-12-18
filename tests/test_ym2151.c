@@ -7,6 +7,16 @@
 #include <assert.h>
 #include <string.h>
 
+/* The YM ratio and the clock are one fact: static-assert the reduced fraction
+ * still matches the derived 64x-native to 48 kHz ratio. The assertions moved
+ * here when the resampler became a runtime step/den value (the OKI pair is
+ * added by its own device control). */
+_Static_assert(QM_RESAMPLE_STEP * 5u == QM_YM2151_NATIVE_HZ,
+               "resampler numerator must be the native rate / 5");
+_Static_assert(QM_RESAMPLE_DEN * 5u ==
+                   QM_YM2151_NATIVE_DIVIDER * QM_AUDIO_RATE,
+               "resampler denominator must be the divider * output rate / 5");
+
 static void write_reg(qm_ym2151 *ym, uint8_t reg, uint8_t data)
 {
     qm_ym2151_write(ym, reg, false, 0);
@@ -457,18 +467,20 @@ static void resampler_position_case(void)
 {
     assert(QM_RESAMPLE_STEP == 715909);
     assert(QM_RESAMPLE_DEN == 614400);
+    qm_resampler resampler;
+    qm_resampler_init(&resampler, QM_RESAMPLE_STEP, QM_RESAMPLE_DEN);
     uint64_t last = 0;
     for (uint64_t index = 0; index < 1001u; ++index) {
         uint64_t native_index = 0;
         uint32_t fraction = 0;
-        qm_resampler_position(index, &native_index, &fraction);
+        qm_resampler_position(&resampler, index, &native_index, &fraction);
         uint64_t product = index * (uint64_t)QM_RESAMPLE_STEP;
         assert(native_index == product / (uint64_t)QM_RESAMPLE_DEN);
         assert(fraction == (uint32_t)(product % (uint64_t)QM_RESAMPLE_DEN));
         if (index != 0) {
             uint64_t prior = 0;
             uint32_t prior_fraction = 0;
-            qm_resampler_position(index - 1u, &prior, &prior_fraction);
+            qm_resampler_position(&resampler, index - 1u, &prior, &prior_fraction);
             assert(native_index - prior == 1u || native_index - prior == 2u);
         }
         last = native_index;
@@ -480,19 +492,22 @@ static void resampler_position_case(void)
  * interpolation at P_j, which a rolling pair one step ahead cannot reproduce. */
 static void resampler_ramp_case(void)
 {
+    qm_resampler resampler;
+    qm_resampler_init(&resampler, QM_RESAMPLE_STEP, QM_RESAMPLE_DEN);
     for (uint64_t index = 0; index < 512u; ++index) {
         uint64_t native_index = 0;
         uint32_t fraction = 0;
-        qm_resampler_position(index, &native_index, &fraction);
+        qm_resampler_position(&resampler, index, &native_index, &fraction);
         int32_t left = (int32_t)(native_index * 1000u);
         int32_t right = (int32_t)((native_index + 1u) * 1000u);
-        int32_t got = qm_resampler_interpolate(left, right, fraction);
+        int32_t got = qm_resampler_interpolate(left, right, fraction, resampler.den);
         int64_t ideal = (int64_t)(index * (uint64_t)QM_RESAMPLE_STEP) * 1000 /
                         (int64_t)QM_RESAMPLE_DEN;
         assert(got == (int32_t)ideal);
     }
     /* No point sampling: the midpoint is strictly between the two taps. */
-    int32_t mid = qm_resampler_interpolate(100, 200, QM_RESAMPLE_DEN / 2u);
+    int32_t mid = qm_resampler_interpolate(100, 200, QM_RESAMPLE_DEN / 2u,
+                                           QM_RESAMPLE_DEN);
     assert(mid == 150);
     assert(mid != 100 && mid != 200);
 }

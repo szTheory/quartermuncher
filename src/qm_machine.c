@@ -29,6 +29,7 @@ struct qm_machine {
     qm_video video;
     qm_sound sound;
     qm_sound_bus *sound_bus;
+    qm_sound_oki_backend oki_backend; /* Authored backend selector, applied at reset. */
     uint8_t ram[WORK_RAM_BYTES];
     int16_t frame_pcm[QM_FRAME_PCM_CAPACITY];
     qm_cpu cpu;
@@ -193,7 +194,14 @@ bool qm_machine_reset(qm_machine *machine)
     memset(&machine->sound, 0, sizeof(machine->sound));
     memset(machine->frame_pcm, 0, sizeof(machine->frame_pcm));
     qm_sound_bus_reset(machine->sound_bus, machine->cart->z80, machine->cart->samples,
-                       machine->cart->interactive ? &machine->sound : NULL);
+                       machine->cart->interactive ? (size_t)QM_SAMPLE_BYTES
+                                                  : (size_t)QM_FFIGHT_SAMPLE_BYTES,
+                       machine->cart->interactive &&
+                               machine->oki_backend == QM_SOUND_OKI_BACKEND_AUTHORED
+                           ? &machine->sound
+                           : NULL,
+                       machine->cart->interactive ? machine->oki_backend
+                                                  : QM_SOUND_OKI_BACKEND_FOUR_VOICE);
 
     machine->cpu.bus.code_limit = machine->cart->program_size;
     bool loaded = qm_cpu_reset(&machine->cpu);
@@ -237,6 +245,13 @@ qm_probe_state qm_machine_probe_state(const qm_machine *machine)
 qm_sound_bus *qm_machine_sound_bus(qm_machine *machine)
 {
     return machine->sound_bus;
+}
+
+void qm_machine_set_oki_backend(qm_machine *machine, qm_sound_oki_backend backend)
+{
+    if (!machine)
+        return;
+    machine->oki_backend = backend;
 }
 
 qm_sound_bus_state qm_machine_sound_bus_state(const qm_machine *machine)

@@ -6,7 +6,11 @@
 
 enum { QM_SAMPLE_BYTES = 128 };
 
-/* The authored OKI witness. The FM device is project-owned in qm_ym2151; this
+/* The authored single-voice OKI witness. It remains the bus backend for the
+ * existing authored fixtures so their PCM and digests are unchanged; the new
+ * four-voice authored control and retail content decode through qm_oki. Its
+ * -2 reset is the ADPCM2/MSM9810 value, not the M6295's 0/0, so it must never
+ * be copied into qm_oki. The FM device is project-owned in qm_ym2151; this
  * struct now carries only the OKI sample engine and its 48 kHz clock. */
 typedef struct {
     uint32_t oki_clock;
