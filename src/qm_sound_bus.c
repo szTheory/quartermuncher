@@ -599,17 +599,26 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
     hash = digest_word(hash, (uint64_t)bus->command_latch);
     hash = digest_word(hash, (uint64_t)bus->fade_latch);
     hash = digest_bytes(hash, bus->ram, sizeof(bus->ram));
-    /* YM timer state in a fixed explicit order (never the struct or a
-     * pointer): programmed values, running/flag state, then the bus counters. */
+    /* YM state in a fixed explicit order (never the struct, a pointer, padding
+     * or a host-layout field): the 256-byte register file, then the device
+     * scalars, then the resampler and the output stage, then the bus counters. */
+    hash = digest_bytes(hash, bus->ym.regs, sizeof(bus->ym.regs));
+    hash = digest_word(hash, bus->ym.native_index);
+    hash = digest_word(hash, bus->ym.busy_until_cycle);
     hash = digest_word(hash, (uint64_t)bus->ym.timer_a_value);
     hash = digest_word(hash, (uint64_t)bus->ym.timer_b_value);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_a_period);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_b_period);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_a_remaining);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_b_remaining);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_a_expiries);
+    hash = digest_word(hash, (uint64_t)bus->ym.timer_b_expiries);
     hash = digest_word(hash, (uint64_t)bus->ym.timer_mode);
     hash = digest_word(hash, (uint64_t)bus->ym.timer_enable);
     hash = digest_word(hash, bus->ym.timer_a_flag ? 1u : 0u);
     hash = digest_word(hash, bus->ym.timer_b_flag ? 1u : 0u);
     hash = digest_word(hash, bus->ym.timer_a_running ? 1u : 0u);
     hash = digest_word(hash, bus->ym.timer_b_running ? 1u : 0u);
-    hash = digest_word(hash, bus->ym.busy_until_cycle);
     hash = digest_word(hash, (uint64_t)bus->ym_timer_a);
     hash = digest_word(hash, (uint64_t)bus->ym_timer_b);
     hash = digest_word(hash, (uint64_t)bus->ym_clear_a);
@@ -617,13 +626,15 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
     hash = digest_word(hash, (uint64_t)bus->ym_status_reads);
     hash = digest_word(hash, (uint64_t)bus->ym_a_frame);
     hash = digest_word(hash, (uint64_t)bus->ym_b_frame);
-    hash = digest_word(hash, bus->ym_order);
     hash = digest_word(hash, bus->resampler.phase);
     hash = digest_word(hash, (uint64_t)(uint32_t)bus->resampler.prev);
     hash = digest_word(hash, (uint64_t)(uint32_t)bus->resampler.current);
+    hash = digest_word(hash, bus->native_emitted);
+    hash = digest_word(hash, bus->pcm_emitted);
+    hash = digest_word(hash, (uint64_t)bus->ym_writes);
+    hash = digest_word(hash, bus->ym_order);
     hash = digest_word(hash, (uint64_t)bus->holes_read);
     hash = digest_word(hash, (uint64_t)bus->holes_write);
-    hash = digest_word(hash, (uint64_t)bus->ym_writes);
     hash = digest_word(hash, (uint64_t)bus->oki_writes);
     hash = digest_bytes(hash, bus->coverage[0], sizeof(bus->coverage));
     return hash;

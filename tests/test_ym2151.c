@@ -79,6 +79,21 @@ static void reset_case(void)
     assert(ym.phase == 0u);
     assert(ym.native_index == 0);
     assert(ym.busy_until_cycle == 0);
+    /* Timer fields return to their register defaults, not stale activity. */
+    assert(ym.timer_a_value == 0u);
+    assert(ym.timer_b_value == 0u);
+    assert(ym.timer_a_period == 1024u);
+    assert(ym.timer_b_period == 16u * 256u);
+    assert(ym.timer_a_remaining == 0u);
+    assert(ym.timer_b_remaining == 0u);
+    assert(ym.timer_a_expiries == 0u);
+    assert(ym.timer_b_expiries == 0u);
+    assert(ym.timer_mode == 0u);
+    assert(ym.timer_enable == 0u);
+    assert(!ym.timer_a_running);
+    assert(!ym.timer_b_running);
+    assert(!ym.timer_a_flag);
+    assert(!ym.timer_b_flag);
     for (unsigned channel = 0; channel < QM_YM2151_CHANNELS; ++channel) {
         assert(ym.channels[channel].algorithm == 0u);
         assert(ym.channels[channel].feedback == 0u);
@@ -373,6 +388,9 @@ static void resampler_ratio_case(void)
     assert(QM_RESAMPLE_DEN == 614400);
     qm_resampler resampler;
     qm_resampler_reset(&resampler);
+    assert(resampler.phase == 0u);
+    assert(resampler.prev == 0);
+    assert(resampler.current == 0);
     qm_resampler_step first = qm_resampler_advance(&resampler);
     assert(first.native_advance == 1u);
     assert(first.fraction == (uint32_t)(QM_RESAMPLE_STEP - QM_RESAMPLE_DEN));
