@@ -679,7 +679,10 @@ void qm_sound_bus_advance(qm_sound_bus *bus, uint64_t main_cycle)
      * authored witness's original per-cycle order. */
     for (uint64_t cycle = bus->main_cycle + 1; cycle <= main_cycle; ++cycle) {
         bus->sync_cycle = cycle;
-        uint64_t target = cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ;
+        /* The declaration is split from the marked assignment so deleting the
+         * marked line still compiles and leaves the target at zero. */
+        uint64_t target = 0;
+        target = cycle * (uint64_t)QM_SOUND_Z80_HZ / (uint64_t)QM_SOUND_MAIN_HZ; /* mutate: z80-clock */
         while (bus_cpu_cycles(bus) < target) {
             /* A held level line is re-asserted every step because the core
              * clears int_pending on acceptance. The line is the external held
