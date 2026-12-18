@@ -246,8 +246,30 @@ static inline uint8_t *phase2_fixture_make(unsigned control)
     p2_z80_write(sound, &pc, 0xf006, 1);
     p2_z80_ym(sound, &pc, 0x20, 0xc7);
     p2_z80_ym(sound, &pc, 0x28, 0x4a);
+    /* The real OPM needs a live envelope: AR 0 is no attack and stays silent.
+     * One TL, KS/AR, D1R, D2R and D1L/RR write per operator of channel 0.
+     * Member sizes and the QMD0 v3 header are unchanged. */
     p2_z80_ym(sound, &pc, 0x60, 32);
-    p2_z80_ym(sound, &pc, 0x08, (control & PHASE2_NO_YM) != 0u ? 0 : 0x08);
+    p2_z80_ym(sound, &pc, 0x68, 32);
+    p2_z80_ym(sound, &pc, 0x70, 32);
+    p2_z80_ym(sound, &pc, 0x78, 32);
+    p2_z80_ym(sound, &pc, 0x80, 0x1f);
+    p2_z80_ym(sound, &pc, 0x88, 0x1f);
+    p2_z80_ym(sound, &pc, 0x90, 0x1f);
+    p2_z80_ym(sound, &pc, 0x98, 0x1f);
+    p2_z80_ym(sound, &pc, 0xa0, 0x00);
+    p2_z80_ym(sound, &pc, 0xa8, 0x00);
+    p2_z80_ym(sound, &pc, 0xb0, 0x00);
+    p2_z80_ym(sound, &pc, 0xb8, 0x00);
+    p2_z80_ym(sound, &pc, 0xc0, 0x00);
+    p2_z80_ym(sound, &pc, 0xc8, 0x00);
+    p2_z80_ym(sound, &pc, 0xd0, 0x00);
+    p2_z80_ym(sound, &pc, 0xd8, 0x00);
+    p2_z80_ym(sound, &pc, 0xe0, 0x0f);
+    p2_z80_ym(sound, &pc, 0xe8, 0x0f);
+    p2_z80_ym(sound, &pc, 0xf0, 0x0f);
+    p2_z80_ym(sound, &pc, 0xf8, 0x0f);
+    p2_z80_ym(sound, &pc, 0x08, (control & PHASE2_NO_YM) != 0u ? 0 : 0x78);
     p2_z80_write(sound, &pc, 0xf002, 0x81);
     p2_z80_write(sound, &pc, 0xf002, (control & PHASE2_NO_OKI) != 0u ? 0 : 0x10);
     static const uint8_t duration[] = {

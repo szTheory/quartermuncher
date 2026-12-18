@@ -69,6 +69,7 @@ static void keyed_voice_case(void)
     write_reg(&ym, 0x20u, 0xC7u); /* Connect both sides, algorithm 7. */
     write_reg(&ym, 0x28u, 0x4Au); /* Octave 4, key code 10. */
     write_reg(&ym, 0x60u, 32u);   /* Carrier level. */
+    write_reg(&ym, 0x80u, 0x1Fu); /* Attack rate greater than zero. */
     write_reg(&ym, 0x08u, 0x08u); /* Channel 0, operator 0 keyed. */
 
     bool nonzero = false;

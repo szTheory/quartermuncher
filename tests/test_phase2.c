@@ -37,6 +37,16 @@ static size_t first_signal(const int16_t *pcm, size_t count)
     return count;
 }
 
+/* The one final saturation the bus applies to the linear sum. */
+static int16_t clamp_sample(int32_t value)
+{
+    if (value > INT16_MAX)
+        return INT16_MAX;
+    if (value < INT16_MIN)
+        return INT16_MIN;
+    return (int16_t)value;
+}
+
 static observation run_scene(unsigned control)
 {
     qm_machine *machine = qm_machine_create();
@@ -217,7 +227,8 @@ int main(void)
     assert(oki_start >= 737 && oki_start < 780);
     assert(ym_start != oki_start);
     for (size_t i = 0; i < mixed.count; ++i)
-        assert(mixed.pcm[i] == ym.pcm[i] + oki.pcm[i]);
+        assert(mixed.pcm[i] ==
+               clamp_sample((int32_t)ym.pcm[i] + (int32_t)oki.pcm[i]));
     sound_bus_hole();
     real_map_scene();
     version_refusals();
