@@ -42,6 +42,7 @@ typedef struct {
 typedef struct {
     int32_t fb_prev[2]; /* The last two operator-0 outputs, for feedback. */
     uint8_t keycode;    /* Octave in bits 4-6, note in bits 0-3. */
+    uint8_t kf;         /* Key fraction 0..63 from 0x30-0x37 (fine tuning). */
     uint8_t algorithm;  /* 0..7. */
     uint8_t feedback;   /* 0..7. */
     uint8_t pan;        /* Bit 6 left, bit 7 right. */
@@ -54,8 +55,6 @@ typedef struct {
 typedef struct {
     uint8_t regs[QM_YM2151_REGISTERS];
     uint8_t address;
-    uint8_t keyed; /* One bit per channel: any operator keyed on. */
-    uint32_t phase; /* Retained: the tracer slice's phase, cleared by reset. */
     qm_ym2151_operator ops[QM_YM2151_CHANNELS][QM_YM2151_OPERATORS];
     qm_ym2151_channel channels[QM_YM2151_CHANNELS];
     uint64_t native_index;

@@ -10,11 +10,13 @@
 enum {
     QM_SOUND_RAM_BYTES = 0x800,
     QM_SOUND_MAIN_HZ = 10000000,
-    QM_SOUND_Z80_HZ = 3579545,
-    QM_SOUND_AUDIO_RATE = 48000,
+    /* The Z80 and the OPM share the 3.579545 MHz master clock; the device
+     * header owns that fact and the bus derives both rates from it. */
+    QM_SOUND_Z80_HZ = QM_YM2151_NATIVE_HZ,
+    QM_SOUND_AUDIO_RATE = QM_AUDIO_RATE,
     QM_SOUND_IRQ_ACCEPT_TSTATES = 13,
-    QM_SOUND_YM_HZ = 3579545,
-    QM_SOUND_YM_DIVIDER = 64,
+    QM_SOUND_YM_HZ = QM_YM2151_NATIVE_HZ,
+    QM_SOUND_YM_DIVIDER = QM_YM2151_NATIVE_DIVIDER,
     QM_SOUND_PCM_RING = 1024,
     /* The probe folds the first 256 YM address/data writes into one order key. */
     QM_SOUND_YM_ORDER_WRITES = 256
@@ -41,7 +43,6 @@ typedef struct {
     uint64_t ym_order;
     /* Status byte observed at the snapshot cycle (busy/timer bits). */
     uint8_t ym_status;
-    uint32_t coverage_opcodes;
     uint64_t coverage_steps;
     uint32_t coverage_base_count;
     uint32_t coverage_prefixed_count;

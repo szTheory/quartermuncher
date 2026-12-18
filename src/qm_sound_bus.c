@@ -32,6 +32,10 @@ enum {
     FADE_LATCH_END = 0x80018F,
     COVERAGE_BYTES = 32,
     COVERAGE_MAPS = 5,
+    /* Native samples retained behind the generation frontier. Output sample j
+     * reads native[floor(P_j)] and native[floor(P_j)+1]; the 8-deep history
+     * covers the at-most-two-sample lead the absolute clocks can produce. */
+    NATIVE_HISTORY = 8,
     OPEN_BUS_VALUE = 0xFF
 };
 
@@ -41,7 +45,9 @@ struct qm_sound_bus {
     const uint8_t *samples; /* Borrowed sample ROM for the authored device. */
     qm_sound *devices;      /* Borrowed authored OKI backend, or NULL for retail stubs. */
     qm_ym2151 ym;           /* Instance-owned OPM. */
-    qm_resampler resampler;
+    /* Native samples by absolute index modulo NATIVE_HISTORY. Output sample j
+     * interpolates native[floor(P_j)] and native[floor(P_j)+1]. */
+    int32_t native_history[NATIVE_HISTORY];
     int16_t pcm_ring[QM_SOUND_PCM_RING];
     uint8_t ram[QM_SOUND_RAM_BYTES];
     /* One 256-bit map each: unprefixed then the CB, ED, DD and FD prefixes. */
@@ -77,7 +83,6 @@ struct qm_sound_bus {
     uint32_t ym_order_count;
     bool ym_a_frame_seen;
     bool ym_b_frame_seen;
-    uint32_t coverage_opcodes;
     uint8_t command_latch;
     uint8_t fade_latch;
     uint8_t bank;
@@ -111,26 +116,39 @@ static uint64_t pcm_target(uint64_t main_cycle)
     return main_cycle * (uint64_t)QM_SOUND_AUDIO_RATE / (uint64_t)QM_SOUND_MAIN_HZ;
 }
 
-/* The one native-sample producer. Native samples are generated only up to the
- * absolute target, so a sync before a read and the continuous loop can never
- * double-generate. The 48 kHz count is the absolute-clock difference (the
- * caller passes its target); the resampler phase supplies only the fractional
- * weight, so a phase change moves the samples, never the cadence. */
+/* The one native-sample producer. The generated sample is retained by its
+ * absolute index so an output sample can read the absolute pair it needs. */
+static void bus_emit_native(qm_sound_bus *bus)
+{
+    int32_t sample = qm_ym2151_sample(&bus->ym);
+    bus->native_history[(size_t)(bus->native_emitted % (uint64_t)NATIVE_HISTORY)] = sample;
+    ++bus->native_emitted;
+}
+
+static int32_t bus_native_at(const qm_sound_bus *bus, uint64_t index)
+{
+    return bus->native_history[(size_t)(index % (uint64_t)NATIVE_HISTORY)];
+}
+
+/* The one output-sample producer. Output sample j sits at the absolute native
+ * position P_j = j*STEP/DEN and interpolates native[floor(P_j)] with
+ * native[floor(P_j)+1] at frac(P_j). Output must be generated in order, so the
+ * generator runs at most one native sample ahead of the absolute clock. The
+ * 48 kHz count stays the absolute-clock difference; no phase accumulates. */
 static void bus_generate_to(qm_sound_bus *bus, uint64_t native, uint64_t pcm)
 {
-    while (bus->native_emitted < native) {
-        int32_t sample = qm_ym2151_sample(&bus->ym);
-        bus->resampler.prev = bus->resampler.current;
-        bus->resampler.current = sample;
-        ++bus->native_emitted;
-    }
-    /* The device owns the expiry counters; mirror them after every catch-up so
-     * a status read and the continuous loop see the same native index. */
-    bus->ym_timer_a = bus->ym.timer_a_expiries;
-    bus->ym_timer_b = bus->ym.timer_b_expiries;
+    while (bus->native_emitted < native)
+        bus_emit_native(bus);
     while (bus->pcm_emitted < pcm) {
-        (void)qm_resampler_advance(&bus->resampler);
-        int32_t mixed = qm_resampler_interpolate(&bus->resampler);
+        uint64_t native_index = 0;
+        uint32_t fraction = 0;
+        qm_resampler_position(bus->pcm_emitted, &native_index, &fraction);
+        /* The two taps are floor(P_j) and the next native sample. */
+        while (bus->native_emitted < native_index + 2u)
+            bus_emit_native(bus);
+        int32_t mixed = qm_resampler_interpolate(bus_native_at(bus, native_index),
+                                                 bus_native_at(bus, native_index + 1u),
+                                                 fraction);
         if (bus->devices)
             mixed += qm_sound_sample(bus->devices, bus->samples);
         if (mixed > INT16_MAX)
@@ -140,6 +158,10 @@ static void bus_generate_to(qm_sound_bus *bus, uint64_t native, uint64_t pcm)
         bus->pcm_ring[bus->pcm_emitted % QM_SOUND_PCM_RING] = (int16_t)mixed;
         ++bus->pcm_emitted;
     }
+    /* The device owns the expiry counters; mirror them after every catch-up so
+     * a status read and the continuous loop see the same native index. */
+    bus->ym_timer_a = bus->ym.timer_a_expiries;
+    bus->ym_timer_b = bus->ym.timer_b_expiries;
 }
 
 /* The complete retail decode. Every unclaimed address is an observable hole:
@@ -336,8 +358,8 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->pcm_emitted = 0;
     bus->sync_cycle = 0;
     memset(bus->pcm_ring, 0, sizeof(bus->pcm_ring));
+    memset(bus->native_history, 0, sizeof(bus->native_history));
     qm_ym2151_reset(&bus->ym);
-    qm_resampler_reset(&bus->resampler);
     bus->deficit_max = 0;
     bus->coverage_steps = 0;
     bus->cyc_wrap = 0;
@@ -357,7 +379,6 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->ym_order_count = 0;
     bus->ym_a_frame_seen = false;
     bus->ym_b_frame_seen = false;
-    bus->coverage_opcodes = 0;
     bus->command_latch = 0;
     bus->fade_latch = 0;
     bus->bank = 0;
@@ -509,7 +530,6 @@ qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus)
     state.ym_b_frame = bus->ym_b_frame;
     state.ym_order = bus->ym_order;
     state.ym_status = qm_ym2151_status(&bus->ym, bus->sync_cycle);
-    state.coverage_opcodes = bus->coverage_counts[0];
     state.coverage_steps = bus->coverage_steps;
     state.coverage_base_count = bus->coverage_counts[0];
     state.coverage_prefixed_count = bus->coverage_counts[1] + bus->coverage_counts[2] +
@@ -603,6 +623,7 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
      * or a host-layout field): the 256-byte register file, then the device
      * scalars, then the resampler and the output stage, then the bus counters. */
     hash = digest_bytes(hash, bus->ym.regs, sizeof(bus->ym.regs));
+    hash = digest_word(hash, (uint64_t)bus->ym.address);
     hash = digest_word(hash, bus->ym.native_index);
     hash = digest_word(hash, bus->ym.busy_until_cycle);
     hash = digest_word(hash, (uint64_t)bus->ym.timer_a_value);
@@ -626,9 +647,15 @@ uint64_t qm_sound_bus_digest(const qm_sound_bus *bus)
     hash = digest_word(hash, (uint64_t)bus->ym_status_reads);
     hash = digest_word(hash, (uint64_t)bus->ym_a_frame);
     hash = digest_word(hash, (uint64_t)bus->ym_b_frame);
-    hash = digest_word(hash, bus->resampler.phase);
-    hash = digest_word(hash, (uint64_t)(uint32_t)bus->resampler.prev);
-    hash = digest_word(hash, (uint64_t)(uint32_t)bus->resampler.current);
+    /* The resampler has no stored accumulator: output sample j sits at the
+     * absolute position P_j, so fold the derived pair as the resampler state. */
+    {
+        uint64_t resample_native = 0;
+        uint32_t resample_fraction = 0;
+        qm_resampler_position(bus->pcm_emitted, &resample_native, &resample_fraction);
+        hash = digest_word(hash, resample_native);
+        hash = digest_word(hash, (uint64_t)resample_fraction);
+    }
     hash = digest_word(hash, bus->native_emitted);
     hash = digest_word(hash, bus->pcm_emitted);
     hash = digest_word(hash, (uint64_t)bus->ym_writes);

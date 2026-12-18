@@ -9,7 +9,8 @@
  * the rate steps, the key scaling and the busy/noise/LFO handling are project
  * choices bounded to the observed retail route. LFO 0x18-0x1B and noise 0x0F
  * are stored and inert here because the retail program never enables them;
- * PMS/AMS 0x38-0x3F are stored zeros. Timer A/B, the status byte, the data-write
+ * key fraction 0x30-0x37 is applied as fine tuning and PMS/AMS 0x38-0x3F are
+ * stored zeros. Timer A/B, the status byte, the data-write
  * busy window and the level IRQ live here; the bus ORs the YM level into its
  * held Z80 line. No floating point, no sin()/exp(): only static integer
  * tables and fixed-width arithmetic. */
@@ -85,10 +86,15 @@ static const uint8_t algorithm_carriers[8] = {
     0x08u, 0x08u, 0x0Cu, 0x0Cu, 0x0Eu, 0x0Eu, 0x0Eu, 0x0Fu
 };
 
-/* Key-code pitch in milli-Hz for one octave; octave shifts the value. */
+/* OPM key code to phase increment. The 16-entry table holds the block-4
+ * frequencies in milli-Hz: note 10 is 440.000 Hz and code 15 is one octave
+ * above code 0. The OPM "gappy" mapping duplicates the semitones at codes 4,
+ * 8 and 12 so twelve notes fit sixteen codes; those duplicates are explicit
+ * here (note 3 == note 4, note 7 == note 8, note 11 == note 12). Block 0 is
+ * four octaves below block 4, so the octave shift is 2^(octave - 4). */
 static const uint32_t pitch_mhz[16] = {
-    277183, 293665, 311127, 311127, 329628, 349228, 369994, 369994,
-    391995, 415305, 440000, 440000, 466164, 493883, 523251, 523251
+    277183, 293665, 311127, 329628, 329628, 349228, 369994, 391995,
+    391995, 415305, 440000, 466164, 466164, 493883, 523251, 554366
 };
 
 /* One quarter-wave table lookup plus the other three quadrants. */
@@ -136,17 +142,26 @@ static void update_rates(qm_ym2151 *ym, unsigned channel, unsigned op)
     o->rr_rate = scale_rate((uint8_t)rr, o->ks, keycode);
 }
 
-/* Cache the phase increment from key code, multiplier and both detunes. */
+/* Cache the phase increment from key code, key fraction, multiplier and both
+ * detunes. */
 static void update_step(qm_ym2151 *ym, unsigned channel, unsigned op)
 {
     static const int16_t fine[4] = {0, 8, 16, 24};   /* 1/1024 of the step. */
     static const int16_t coarse[4] = {0, 32, 64, 96}; /* 1/1024 of the step. */
     qm_ym2151_operator *o = &ym->ops[channel][op];
-    uint8_t keycode = ym->channels[channel].keycode;
+    qm_ym2151_channel *c = &ym->channels[channel];
+    uint8_t keycode = c->keycode;
     unsigned note = (unsigned)(keycode & 15u);
-    unsigned octave = (unsigned)(keycode >> 4);
+    unsigned octave = (unsigned)((keycode >> 4) & 7u);
     unsigned mul2 = o->mul == 0u ? 1u : (unsigned)o->mul * 2u;
-    uint64_t pitch = (uint64_t)pitch_mhz[note] << octave;
+    /* Block-4 base frequency, then the 6-bit key fraction as fine tuning
+     * across the semitone: ymfm's 768-entry phase-step table is linear within
+     * each of its 64 steps, so the semitone spans (2^(1/12) - 1). */
+    uint64_t pitch = (uint64_t)pitch_mhz[note];
+    pitch += pitch * UINT64_C(59463) * (uint64_t)c->kf /
+             (UINT64_C(1000000) * 64u);
+    /* Block 0 is four octaves below the block-4 table. */
+    pitch = octave >= 4u ? pitch << (octave - 4u) : pitch >> (4u - octave);
     uint64_t scaled = pitch * mul2 / 2u;
     int32_t detune = fine[o->dt1 & 3u];
     if ((o->dt1 & 4u) != 0u)
@@ -180,10 +195,6 @@ static void key_on(qm_ym2151 *ym, uint8_t data)
         }
     }
     c->keyed = mask != 0u ? 1u : 0u;
-    if (mask != 0u)
-        ym->keyed = (uint8_t)(ym->keyed | (uint8_t)(1u << channel));
-    else
-        ym->keyed = (uint8_t)(ym->keyed & (uint8_t)~(1u << channel));
 }
 
 /* 0x10/0x11 form a 10-bit timer A value; 0x12 is the 8-bit timer B value. */
@@ -266,6 +277,7 @@ static void write_data(qm_ym2151 *ym, uint8_t value)
         return;
     }
     if (reg < 0x30u) {
+        /* 0x28-0x2F: octave in bits 6-4, note in bits 3-0. */
         unsigned channel = (unsigned)(reg & 7u);
         ym->channels[channel].keycode = (uint8_t)(value & 0x7Fu);
         for (unsigned op = 0; op < QM_YM2151_OPERATORS; ++op) {
@@ -274,8 +286,17 @@ static void write_data(qm_ym2151 *ym, uint8_t value)
         }
         return;
     }
+    if (reg < 0x38u) {
+        /* 0x30-0x37: per-channel key fraction (KF), bits 7-2, 0..63. It is the
+         * fine tuning applied over the note's semitone. */
+        unsigned channel = (unsigned)(reg & 7u);
+        ym->channels[channel].kf = (uint8_t)((value >> 2) & 0x3Fu);
+        for (unsigned op = 0; op < QM_YM2151_OPERATORS; ++op)
+            update_step(ym, channel, op);
+        return;
+    }
     if (reg < 0x40u) {
-        /* 0x30-0x3F: DT/AMS/PMS are stored; PMS/AMS are inert zeros here. */
+        /* 0x38-0x3F: PMS/AMS are stored and inert on this route. */
         return;
     }
     {

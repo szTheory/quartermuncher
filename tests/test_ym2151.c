@@ -67,7 +67,7 @@ static void reset_case(void)
     write_reg(&ym, 0x80u, 0x1Fu);
     write_reg(&ym, 0x08u, 0x08u);
     assert(ym.regs[0x20] == 0xC7u);
-    assert(ym.keyed != 0u);
+    assert(ym.channels[0].keyed != 0u);
     (void)qm_ym2151_sample(&ym);
     assert(ym.native_index == 1);
 
@@ -75,8 +75,6 @@ static void reset_case(void)
     for (unsigned i = 0; i < QM_YM2151_REGISTERS; ++i)
         assert(ym.regs[i] == 0u);
     assert(ym.address == 0u);
-    assert(ym.keyed == 0u);
-    assert(ym.phase == 0u);
     assert(ym.native_index == 0);
     assert(ym.busy_until_cycle == 0);
     /* Timer fields return to their register defaults, not stale activity. */
@@ -99,6 +97,7 @@ static void reset_case(void)
         assert(ym.channels[channel].feedback == 0u);
         assert(ym.channels[channel].pan == 0u);
         assert(ym.channels[channel].keycode == 0u);
+        assert(ym.channels[channel].kf == 0u);
         assert(ym.channels[channel].keyed == 0u);
         assert(ym.channels[channel].fb_prev[0] == 0);
         for (unsigned op = 0; op < QM_YM2151_OPERATORS; ++op) {
@@ -134,12 +133,11 @@ static void register_surface_case(void)
 
     /* Channel 7 with all four operators keyed: only channel 7 changes. */
     write_reg(&ym, 0x08u, 0xFFu);
-    assert((ym.keyed & 0x80u) != 0u);
     assert(ym.channels[7].keyed != 0u);
     /* Channel 0 with no operators: channel 0 clears, channel 7 stays. */
     write_reg(&ym, 0x08u, 0x00u);
-    assert((ym.keyed & 0x01u) == 0u);
-    assert((ym.keyed & 0x80u) != 0u);
+    assert(ym.channels[0].keyed == 0u);
+    assert(ym.channels[7].keyed != 0u);
 }
 
 /* AR greater than zero attacks and sounds; AR equal to zero never leaves
@@ -379,47 +377,124 @@ static void timer_sync_case(void)
     assert(qm_ym2151_irq(&ym));
 }
 
-/* The declared ratio: one output sample adds exactly 715909/614400 native
- * samples to the accumulator, advances one or two natives, and the accumulator
- * advances exactly that ratio over a long run. */
-static void resampler_ratio_case(void)
+/* The cached phase increment for channel 0, operator 0, at MUL 1 so the value
+ * is the key code's own frequency. QM_YM_PITCH_DIVISOR (55,930,391) is the
+ * device's mHz-per-native-sample denominator. */
+static uint32_t phase_step_kf(qm_ym2151 *ym, uint8_t keycode, uint8_t kf)
+{
+    qm_ym2151_reset(ym);
+    write_reg(ym, 0x40u, 0x01u);
+    write_reg(ym, 0x30u, (uint8_t)(kf << 2));
+    write_reg(ym, 0x28u, keycode);
+    return ym->ops[0][0].step;
+}
+
+static uint32_t phase_step(qm_ym2151 *ym, uint8_t keycode)
+{
+    return phase_step_kf(ym, keycode, 0u);
+}
+
+/* The block-4 pitch table: key code 0x4A is 440 Hz, block 0 is four octaves
+ * below block 4, the gap codes duplicate at 4/8/12, and code 15 is the octave
+ * above code 0 within the same block. */
+static void pitch_case(void)
+{
+    qm_ym2151 ym;
+    const uint64_t divisor = UINT64_C(55930391);
+    const uint64_t turn = UINT64_C(4294967296);
+
+    uint32_t a4 = phase_step(&ym, 0x4Au);
+    assert(a4 == (uint32_t)((uint64_t)440000u * turn / divisor));
+
+    uint32_t a4_block0 = phase_step(&ym, 0x0Au);
+    assert(a4_block0 == (uint32_t)((uint64_t)(440000u >> 4) * turn / divisor));
+
+    assert(phase_step(&ym, 0x43u) == phase_step(&ym, 0x44u));
+    assert(phase_step(&ym, 0x47u) == phase_step(&ym, 0x48u));
+    assert(phase_step(&ym, 0x4Bu) == phase_step(&ym, 0x4Cu));
+
+    uint32_t code0 = phase_step(&ym, 0x40u);
+    uint32_t code15 = phase_step(&ym, 0x4Fu);
+    assert(code15 >= code0 * 2u && code15 <= code0 * 2u + 1u);
+}
+
+/* The 6-bit key fraction is fine tuning inside the semitone: KF 63 raises the
+ * step by the declared 2^(1/12) - 1 spread (about 5.95%). */
+static void key_fraction_case(void)
+{
+    qm_ym2151 ym;
+    uint32_t plain = phase_step(&ym, 0x4Au);
+    uint32_t fine = phase_step_kf(&ym, 0x4Au, 63u);
+    assert(fine > plain + plain * 5u / 100u);
+    assert(fine < plain + plain * 6u / 100u);
+}
+
+/* A keyed 440 Hz voice crosses zero upward about 440 times in one native
+ * second, so the pitch reaches the waveform, not just the cached step. */
+static void pitch_frequency_case(void)
+{
+    qm_ym2151 ym;
+    key_voice(&ym, 7u, 0xC0u, 0x1Fu);
+    for (unsigned op = 0; op < QM_YM2151_OPERATORS; ++op)
+        write_reg(&ym, (uint8_t)(0x40u + 8u * op), 0x01u); /* MUL 1. */
+    write_reg(&ym, 0x08u, 0x78u); /* Restart with the new steps. */
+
+    enum { NATIVE_SAMPLES = 55930 }; /* 3,579,545 / 64, one native second. */
+    unsigned crossings = 0;
+    int32_t previous = 0;
+    for (unsigned i = 0; i < NATIVE_SAMPLES; ++i) {
+        int32_t value = qm_ym2151_sample(&ym);
+        if (previous < 0 && value >= 0)
+            ++crossings;
+        previous = value;
+    }
+    assert(crossings >= 439u && crossings <= 441u);
+}
+
+/* The absolute position: output sample j sits at P_j = j*STEP/DEN native
+ * samples, and successive positions advance by one or two natives. */
+static void resampler_position_case(void)
 {
     assert(QM_RESAMPLE_STEP == 715909);
     assert(QM_RESAMPLE_DEN == 614400);
-    qm_resampler resampler;
-    qm_resampler_reset(&resampler);
-    assert(resampler.phase == 0u);
-    assert(resampler.prev == 0);
-    assert(resampler.current == 0);
-    qm_resampler_step first = qm_resampler_advance(&resampler);
-    assert(first.native_advance == 1u);
-    assert(first.fraction == (uint32_t)(QM_RESAMPLE_STEP - QM_RESAMPLE_DEN));
-    /* The raw phase step is the declared numerator, in 1/614400 native units. */
-    assert(resampler.phase == (uint64_t)(QM_RESAMPLE_STEP - QM_RESAMPLE_DEN));
-    uint64_t total = first.native_advance;
-    for (unsigned i = 0; i < 1000; ++i) {
-        uint64_t before = resampler.phase;
-        qm_resampler_step step = qm_resampler_advance(&resampler);
-        uint64_t advanced = before + (uint64_t)QM_RESAMPLE_STEP;
-        assert(step.native_advance == (uint32_t)(advanced / QM_RESAMPLE_DEN));
-        assert(step.fraction == (uint32_t)(advanced % QM_RESAMPLE_DEN));
-        assert(step.native_advance == 1u || step.native_advance == 2u);
-        total += step.native_advance;
+    uint64_t last = 0;
+    for (uint64_t index = 0; index < 1001u; ++index) {
+        uint64_t native_index = 0;
+        uint32_t fraction = 0;
+        qm_resampler_position(index, &native_index, &fraction);
+        uint64_t product = index * (uint64_t)QM_RESAMPLE_STEP;
+        assert(native_index == product / (uint64_t)QM_RESAMPLE_DEN);
+        assert(fraction == (uint32_t)(product % (uint64_t)QM_RESAMPLE_DEN));
+        if (index != 0) {
+            uint64_t prior = 0;
+            uint32_t prior_fraction = 0;
+            qm_resampler_position(index - 1u, &prior, &prior_fraction);
+            assert(native_index - prior == 1u || native_index - prior == 2u);
+        }
+        last = native_index;
     }
-    assert(total == (uint64_t)(1001u * QM_RESAMPLE_STEP / QM_RESAMPLE_DEN));
+    assert(last == (uint64_t)1000u * QM_RESAMPLE_STEP / (uint64_t)QM_RESAMPLE_DEN);
 }
 
-/* No point sampling: an interpolated sample between two distinct natives
- * differs from both. */
-static void resampler_interpolation_case(void)
+/* A ramp through the absolute-position interpolator equals the ideal linear
+ * interpolation at P_j, which a rolling pair one step ahead cannot reproduce. */
+static void resampler_ramp_case(void)
 {
-    qm_resampler resampler = {0};
-    resampler.prev = 100;
-    resampler.current = 200;
-    resampler.phase = QM_RESAMPLE_DEN / 2u;
-    int32_t mid = qm_resampler_interpolate(&resampler);
+    for (uint64_t index = 0; index < 512u; ++index) {
+        uint64_t native_index = 0;
+        uint32_t fraction = 0;
+        qm_resampler_position(index, &native_index, &fraction);
+        int32_t left = (int32_t)(native_index * 1000u);
+        int32_t right = (int32_t)((native_index + 1u) * 1000u);
+        int32_t got = qm_resampler_interpolate(left, right, fraction);
+        int64_t ideal = (int64_t)(index * (uint64_t)QM_RESAMPLE_STEP) * 1000 /
+                        (int64_t)QM_RESAMPLE_DEN;
+        assert(got == (int32_t)ideal);
+    }
+    /* No point sampling: the midpoint is strictly between the two taps. */
+    int32_t mid = qm_resampler_interpolate(100, 200, QM_RESAMPLE_DEN / 2u);
     assert(mid == 150);
-    assert(mid != resampler.prev && mid != resampler.current);
+    assert(mid != 100 && mid != 200);
 }
 
 /* The 48 kHz count is the absolute-clock difference at the frame boundary, not
@@ -441,8 +516,9 @@ static void frame_count_case(void)
     assert((uint64_t)FRAME_CYCLES * QM_AUDIO_RATE / MAIN_HZ == 804u);
 }
 
-/* A local explicit-field fold over the same device and resampler state the bus
- * digests (never the struct, a pointer or padding). */
+/* A local explicit-field fold over the device state the bus digest also folds
+ * (never the struct, a pointer or padding). The bus digest additionally folds
+ * the resampler position and the bus counters; this control is device-only. */
 static uint64_t fold_word(uint64_t hash, uint64_t word)
 {
     return (hash ^ word) * UINT64_C(0x100000001b3);
@@ -459,12 +535,11 @@ static uint64_t fold_bytes(uint64_t hash, const uint8_t *bytes, size_t size)
     return hash;
 }
 
-static uint64_t device_digest(const qm_ym2151 *ym, const qm_resampler *resampler)
+static uint64_t device_digest(const qm_ym2151 *ym)
 {
     uint64_t hash = UINT64_C(0xcbf29ce484222325);
     hash = fold_bytes(hash, ym->regs, sizeof(ym->regs));
     hash = fold_word(hash, (uint64_t)ym->address);
-    hash = fold_word(hash, (uint64_t)ym->keyed);
     hash = fold_word(hash, ym->native_index);
     hash = fold_word(hash, ym->busy_until_cycle);
     hash = fold_word(hash, (uint64_t)ym->timer_a_value);
@@ -481,9 +556,6 @@ static uint64_t device_digest(const qm_ym2151 *ym, const qm_resampler *resampler
     hash = fold_word(hash, ym->timer_b_running ? 1u : 0u);
     hash = fold_word(hash, ym->timer_a_flag ? 1u : 0u);
     hash = fold_word(hash, ym->timer_b_flag ? 1u : 0u);
-    hash = fold_word(hash, resampler->phase);
-    hash = fold_word(hash, (uint64_t)(uint32_t)resampler->prev);
-    hash = fold_word(hash, (uint64_t)(uint32_t)resampler->current);
     return hash;
 }
 
@@ -493,30 +565,26 @@ static void digest_sensitivity_case(void)
 {
     qm_ym2151 first;
     qm_ym2151 second;
-    qm_resampler first_resampler;
-    qm_resampler second_resampler;
     qm_ym2151_reset(&first);
     qm_ym2151_reset(&second);
-    qm_resampler_reset(&first_resampler);
-    qm_resampler_reset(&second_resampler);
 
-    uint64_t base = device_digest(&first, &first_resampler);
+    uint64_t base = device_digest(&first);
     assert(base != 0);
-    assert(base == device_digest(&second, &second_resampler));
-    assert(base == device_digest(&first, &first_resampler));
+    assert(base == device_digest(&second));
+    assert(base == device_digest(&first));
 
     /* Programming timer A changes the folded register bytes, value and period. */
     write_reg(&second, 0x10u, 0x90u);
     write_reg(&second, 0x11u, 0x00u);
-    uint64_t timer_changed = device_digest(&second, &second_resampler);
+    uint64_t timer_changed = device_digest(&second);
     assert(timer_changed != base);
-    assert(timer_changed == device_digest(&second, &second_resampler));
+    assert(timer_changed == device_digest(&second));
 
-    /* One resampler output step changes the folded accumulator phase. */
-    (void)qm_resampler_advance(&first_resampler);
-    uint64_t phase_changed = device_digest(&first, &first_resampler);
-    assert(phase_changed != base);
-    assert(phase_changed == device_digest(&first, &first_resampler));
+    /* An address-only write is its own folded field, so it cannot hide behind
+     * the bounded register-order fold. */
+    write_reg(&first, 0x28u, 0x4Au);
+    (void)qm_ym2151_write(&first, 0x20u, false, 0);
+    assert(device_digest(&first) != base);
 }
 
 int main(void)
@@ -532,8 +600,11 @@ int main(void)
     busy_case();
     mode_bits_case();
     timer_sync_case();
-    resampler_ratio_case();
-    resampler_interpolation_case();
+    pitch_case();
+    key_fraction_case();
+    pitch_frequency_case();
+    resampler_position_case();
+    resampler_ramp_case();
     frame_count_case();
     digest_sensitivity_case();
     return 0;
