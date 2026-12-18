@@ -12,6 +12,7 @@ usage()
         '       tools/retail-witness.sh --state-selftest BUNDLE' \
         '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' \
         '       tools/retail-witness.sh [--route FILE] --probe BUNDLE FRAMES' \
+        '       tools/retail-witness.sh [--route FILE] --probe-retail BUNDLE FRAMES' \
         '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
     exit 2
 }
@@ -24,7 +25,7 @@ if [ "${1:-}" = --route ]; then
     route=$2
     shift 2
     case $1 in
-        --probe) [ "$#" -eq 3 ] || usage ;;
+        --probe | --probe-retail) [ "$#" -eq 3 ] || usage ;;
         --* | '') usage ;;
         *) [ "$#" -eq 5 ] || usage ;;
     esac
@@ -46,6 +47,14 @@ case "${1:-}" in
         fi
         ;;
     --probe)
+        [ "$#" -eq 3 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 4 ] || [ "$3" -gt 3600 ]; then
+            printf '%s\n' 'probe frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --probe-retail)
         [ "$#" -eq 3 ] || usage
         case $3 in '' | *[!0-9]* | 0*) usage ;; esac
         if [ "${#3}" -gt 4 ] || [ "$3" -gt 3600 ]; then
@@ -358,6 +367,13 @@ case $1 in
         witness "$2" --probe "$3"
     fi
     ;;
+--probe-retail)
+    if [ -n "$route" ]; then
+        witness "$2" --route "$route" --probe-retail "$3"
+    else
+        witness "$2" --probe-retail "$3"
+    fi
+    ;;
 --state)
     checkpoint --compare "$2" "$3"
     ;;
@@ -490,6 +506,35 @@ case $1 in
     printf 'QMFFprobe-frame' > "$work/probe-frame.qmff"
     expect 2 'probe out-of-run timer frame refused' "$work/probe-frame.qmff" --probe 4
     grep -q 'probe timer frame is outside the run' "$work/control.log"
+    # The seven OKI fields and both clip counters are required and bounded the
+    # same way: a missing field, a non-numeric count, a 15-digit fold, an
+    # out-of-run first-command frame and an over-bound clip run are each refused
+    # path-free.
+    printf 'QMFFprobe-nooki' > "$work/probe-nooki.qmff"
+    expect 2 'probe missing OKI field refused' "$work/probe-nooki.qmff" --probe 4
+    grep -q 'probe record lacks a declared field' "$work/control.log"
+    printf 'QMFFprobe-oki-malformed' > "$work/probe-oki-malformed.qmff"
+    expect 2 'probe malformed OKI count refused' "$work/probe-oki-malformed.qmff" --probe 4
+    grep -q 'probe OKI count is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-oki-order' > "$work/probe-oki-order.qmff"
+    expect 2 'probe short OKI order refused' "$work/probe-oki-order.qmff" --probe 4
+    grep -q 'probe OKI write order is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-oki-frame' > "$work/probe-oki-frame.qmff"
+    expect 2 'probe out-of-run OKI frame refused' "$work/probe-oki-frame.qmff" --probe 4
+    grep -q 'probe OKI first command frame is outside the run' "$work/control.log"
+    printf 'QMFFprobe-clip' > "$work/probe-clip.qmff"
+    expect 2 'probe over-bound clip run refused' "$work/probe-clip.qmff" --probe 4
+    grep -q 'probe clip run exceeds the structural bound' "$work/control.log"
+    # The retail mode requires a completed, running, paced run; it prints the
+    # received line before any refusal so the clip counters stay observable.
+    expect 0 'probe-retail running accepted' "$work/probe-running.qmff" --probe-retail 4
+    grep -q '^probe cpu=main stop=running ' "$work/control.log"
+    expect 2 'probe-retail waiting refused' "$work/probe-waiting.qmff" --probe-retail 4
+    grep -q 'retail probe did not run to the declared end' "$work/control.log"
+    expect 2 'probe-retail fault refused' "$work/probe-fault.qmff" --probe-retail 4
+    grep -q 'retail probe did not run to the declared end' "$work/control.log"
+    expect 2 'probe-retail unpaced audio refused' "$work/short.qmff" --probe-retail 4
+    grep -q 'retail audio is not complete and paced' "$work/control.log"
 
     # The stand-in shows one picture throughout, so only its guest stop in call
     # 4 can keep the later mark from matching.

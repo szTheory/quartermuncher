@@ -198,7 +198,11 @@ static void emit_probe(void)
                " ym_writes=%" PRIu32 " ym_order=%016" PRIx64
                " ym_a=%" PRIu32 " ym_b=%" PRIu32 " ym_c14a=%" PRIu32
                " ym_c14b=%" PRIu32 " ym_status=%u ym_a_frame=%" PRIu32
-               " ym_b_frame=%" PRIu32 "\n",
+               " ym_b_frame=%" PRIu32
+               " oki_writes=%" PRIu32 " oki_order=%016" PRIx64
+               " oki_status=%u oki_status_reads=%" PRIu32 " oki_invalids=%" PRIu32
+               " oki_last_invalid=%u oki_first_cmd_frame=%" PRIu32
+               " clip_samples=%" PRIu32 " clip_run_max=%" PRIu32 "\n",
                cpu_name, stop, probe_frames, run.cycles, pc, run.fault.address,
                (unsigned)run.fault.opcode, fault, latch, irq, pcs, new_pcs,
                progressed,
@@ -207,7 +211,10 @@ static void emit_probe(void)
                bus.coverage_prefixed_count, sdigest,
                bus.ym_writes, bus.ym_order, bus.ym_timer_a, bus.ym_timer_b,
                bus.ym_clear_a, bus.ym_clear_b, (unsigned)bus.ym_status,
-               bus.ym_a_frame, bus.ym_b_frame);
+               bus.ym_a_frame, bus.ym_b_frame, bus.oki_writes, bus.oki_order,
+               (unsigned)bus.oki_status, bus.oki_status_reads, bus.oki_invalids,
+               (unsigned)bus.oki_last_invalid, bus.oki_first_cmd_frame,
+               bus.clip_samples, bus.clip_run_max);
 }
 
 void retro_set_environment(retro_environment_t callback)

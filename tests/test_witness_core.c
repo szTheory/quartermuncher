@@ -13,7 +13,9 @@
  * deficit at the bound so the witness must refuse it, and "probe-lying"'s
  * waiting class contradicts its counts so the witness must refuse it.
  * "probe-noym", "probe-malformed", "probe-order" and "probe-frame" each break
- * one YM field the witness must require and bound. */
+ * one YM field the witness must require and bound; "probe-nooki",
+ * "probe-oki-malformed", "probe-oki-order", "probe-oki-frame" and "probe-clip"
+ * break one OKI or clip field in the same way. */
 #include "libretro.h"
 
 #include <stdint.h>
@@ -26,7 +28,7 @@ static retro_audio_sample_t sample;
 static retro_audio_sample_batch_t batch;
 static uint32_t pixels[WIDTH * HEIGHT];
 static int16_t pcm[2 * MOST];
-static char mode[16];
+static char mode[32];
 static uint64_t calls;
 static unsigned long deficit;
 static retro_log_printf_t logger;
@@ -77,6 +79,9 @@ void retro_run(void)
         const char *ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
                          " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=0"
                          " ym_b_frame=0 progress=0";
+        const char *oki = " oki_writes=0 oki_order=0000000000000000 oki_status=240"
+                          " oki_status_reads=0 oki_invalids=0 oki_last_invalid=0"
+                          " oki_first_cmd_frame=0 clip_samples=0 clip_run_max=0";
         if (strcmp(mode, "probe-waiting") == 0) {
             stop = "stop=waiting";
             counts = "pcs=2 new_pcs=0";
@@ -129,14 +134,49 @@ void retro_run(void)
             ym = " ym_writes=0 ym_order=0000000000000000 ym_a=0 ym_b=0"
                  " ym_c14a=0 ym_c14b=0 ym_status=0 ym_a_frame=99"
                  " ym_b_frame=0 progress=0";
+        } else if (strcmp(mode, "probe-nooki") == 0) {
+            /* A record without oki_writes must be refused. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            oki = " oki_order=0000000000000000 oki_status=240"
+                  " oki_status_reads=0 oki_invalids=0 oki_last_invalid=0"
+                  " oki_first_cmd_frame=0 clip_samples=0 clip_run_max=0";
+        } else if (strcmp(mode, "probe-oki-malformed") == 0) {
+            /* A non-numeric status-read count must be refused. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            oki = " oki_writes=0 oki_order=0000000000000000 oki_status=240"
+                  " oki_status_reads=abc oki_invalids=0 oki_last_invalid=0"
+                  " oki_first_cmd_frame=0 clip_samples=0 clip_run_max=0";
+        } else if (strcmp(mode, "probe-oki-order") == 0) {
+            /* A 15-digit OKI fold is not the declared 16-digit shape. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            oki = " oki_writes=0 oki_order=0123456789abcde oki_status=240"
+                  " oki_status_reads=0 oki_invalids=0 oki_last_invalid=0"
+                  " oki_first_cmd_frame=0 clip_samples=0 clip_run_max=0";
+        } else if (strcmp(mode, "probe-oki-frame") == 0) {
+            /* A first-command frame after the run must be refused. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            oki = " oki_writes=0 oki_order=0000000000000000 oki_status=240"
+                  " oki_status_reads=0 oki_invalids=0 oki_last_invalid=0"
+                  " oki_first_cmd_frame=99 clip_samples=0 clip_run_max=0";
+        } else if (strcmp(mode, "probe-clip") == 0) {
+            /* A clip run above the structural bound must be refused. */
+            stop = "stop=running";
+            counts = "pcs=70 new_pcs=3";
+            oki = " oki_writes=0 oki_order=0000000000000000 oki_status=240"
+                  " oki_status_reads=0 oki_invalids=0 oki_last_invalid=0"
+                  " oki_first_cmd_frame=0 clip_samples=9 clip_run_max=5";
         }
         if (stop)
             logger(RETRO_LOG_INFO,
                    "probe cpu=main %s %s cycles=670720 pc=000100"
                    " address=000000 opcode=4e71 %s last_latch=none last_irq=none"
                    " window=60 %s mode=1 iff1=1 tdeficit=%lu holes_r=0 holes_w=0"
-                   " coverage=1:0 sdigest=0000000000000000%s\n",
-                   stop, frame_field, fault, counts, deficit, ym);
+                   " coverage=1:0 sdigest=0000000000000000%s%s\n",
+                   stop, frame_field, fault, counts, deficit, ym, oki);
     }
     size_t frames = (size_t)(due(calls) - due(calls - 1));
     unsigned width = calls == 4 && strcmp(mode, "resize") == 0 ? WIDTH / 2 : WIDTH;

@@ -86,8 +86,9 @@ static unsigned errors;
 static uint32_t pixel;
 static bool blank;
 static char error_log[256];
-/* The probe line now carries the YM timer/status fields after sdigest. */
-static char probe_log[1024];
+/* The probe line now carries the YM timer/status fields and the OKI/clip
+ * fields after sdigest. */
+static char probe_log[2048];
 static unsigned probe_lines;
 static bool have_probe;
 static unsigned batches;
@@ -109,8 +110,8 @@ static size_t on_audio(const int16_t *samples, size_t frames)
 
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
-    /* The probe line grew with the YM timer/status fields. */
-    char line[1024] = {0};
+    /* The probe line grew with the YM timer/status and OKI/clip fields. */
+    char line[2048] = {0};
     va_list args;
     va_start(args, format);
     if (level == RETRO_LOG_ERROR)
@@ -359,6 +360,16 @@ static void check_probe(void)
     assert(strstr(probe_log, " ym_status=") != NULL);
     assert(strstr(probe_log, " ym_a_frame=") != NULL);
     assert(strstr(probe_log, " ym_b_frame=") != NULL);
+    /* The probe also carries the seven OKI fields and both clip counters. */
+    assert(strstr(probe_log, " oki_writes=") != NULL);
+    assert(strstr(probe_log, " oki_order=") != NULL);
+    assert(strstr(probe_log, " oki_status=") != NULL);
+    assert(strstr(probe_log, " oki_status_reads=") != NULL);
+    assert(strstr(probe_log, " oki_invalids=") != NULL);
+    assert(strstr(probe_log, " oki_last_invalid=") != NULL);
+    assert(strstr(probe_log, " oki_first_cmd_frame=") != NULL);
+    assert(strstr(probe_log, " clip_samples=") != NULL);
+    assert(strstr(probe_log, " clip_run_max=") != NULL);
     assert(strchr(probe_log, '/') == NULL);
 
     /* A stopped guest holds one frame-boundary PC, so the full 60-frame window

@@ -22,6 +22,9 @@ enum {
     MARK_LIMIT = 16,
     NAME_LIMIT = 31,
     PATH_BYTES = 1024,
+    /* The project's structural no-sustained-clipping bound: no more than four
+     * consecutive clamped output samples, never a route-specific tolerance. */
+    CLIP_RUN_LIMIT = 4,
     REFUSED = 2
 };
 
@@ -31,7 +34,7 @@ static bool bad_video;
 static bool guest_stopped;
 
 /* The one probe record a --probe run carries back from the core. */
-static char probe_line[512];
+static char probe_line[2048];
 static unsigned probe_lines;
 static bool have_probe;
 
@@ -65,7 +68,7 @@ static size_t mark_count;
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
     (void)level;
-    char line[512];
+    char line[2048];
     va_list args;
     va_start(args, format);
     vsnprintf(line, sizeof(line), format, args);
@@ -233,13 +236,13 @@ static bool field_count(const char *line, const char *name, uint64_t *value)
     return true;
 }
 
-/* Read the exactly 16-hex-digit YM write-order fold. */
-static bool field_order(const char *line, uint64_t *value)
+/* Read the exactly 16-hex-digit write-order fold named by `name`. */
+static bool field_order(const char *line, const char *name, uint64_t *value)
 {
-    const char *at = strstr(line, " ym_order=");
+    const char *at = strstr(line, name);
     if (!at)
         return false;
-    at += strlen(" ym_order=");
+    at += strlen(name);
     uint64_t parsed = 0;
     for (unsigned i = 0; i < 16; ++i) {
         char c = at[i];
@@ -611,6 +614,115 @@ static int sweep(const char *core, const char *content, const char *directory)
                                                                           : EXIT_FAILURE;
 }
 
+/* Judge the one probe record against the declared field set, the run length,
+ * the stop class and the structural bounds. Returns NULL when it is valid, else
+ * one fixed path-free refusal sentence. */
+static const char *probe_record_fault(unsigned long count, bool require_running)
+{
+    if (probe_lines != 1 || !have_probe)
+        return "probe record is missing or repeated";
+    static const char *const required[] = {
+        " cpu=", " stop=", " frames=", " cycles=", " pc=", " address=",
+        " opcode=", " fault=", " last_latch=", " last_irq=", " window=60",
+        " pcs=", " new_pcs=", " progress=", " mode=", " iff1=", " tdeficit=", " holes_r=",
+        " holes_w=", " coverage=", " sdigest=", " ym_writes=", " ym_order=",
+        " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=", " ym_status=",
+        " ym_a_frame=", " ym_b_frame=", " oki_writes=", " oki_order=",
+        " oki_status=", " oki_status_reads=", " oki_invalids=",
+        " oki_last_invalid=", " oki_first_cmd_frame=", " clip_samples=",
+        " clip_run_max="
+    };
+    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+        if (!strstr(probe_line, required[i]))
+            return "probe record lacks a declared field";
+    }
+    const char *stop = strstr(probe_line, " stop=");
+    const char *fault = strstr(probe_line, " fault=");
+    const char *pcs = strstr(probe_line, " pcs=");
+    const char *new_pcs = strstr(probe_line, " new_pcs=");
+    const char *progress = strstr(probe_line, " progress=");
+    const char *frames = strstr(probe_line, " frames=");
+    if (!stop || !fault || !pcs || !new_pcs || !progress || !frames)
+        return "probe record lacks a declared field";
+    stop += strlen(" stop=");
+    unsigned long pcs_value = strtoul(pcs + strlen(" pcs="), NULL, 10);
+    unsigned long new_value = strtoul(new_pcs + strlen(" new_pcs="), NULL, 10);
+    unsigned long progress_value = strtoul(progress + strlen(" progress="), NULL, 10);
+    /* The core counts completed frames, so a faulting call does not advance
+     * frames=: a fault record may report fewer than the calls made, never more.
+     * Every other class completes every call and must agree exactly. */
+    unsigned long reported = strtoul(frames + strlen(" frames="), NULL, 10);
+    bool fault_stop = strncmp(stop, "fault", 5) == 0;
+    if (fault_stop ? reported > count : reported != count)
+        return "probe record frames disagree with the run";
+    /* A mode that asserts the retail class requires a completed, running run. */
+    if (require_running && (fault_stop || strncmp(stop, "running", 7) != 0))
+        return "probe record is not running";
+    if (strncmp(stop, "waiting", 7) == 0) {
+        if (new_value != 0 || progress_value != 0 || pcs_value > 64)
+            return "probe waiting class contradicts its counts";
+    } else if (fault_stop) {
+        if (strncmp(fault + strlen(" fault="), "none", 4) == 0)
+            return "probe fault class lacks a fault";
+    } else if (strncmp(stop, "running", 7) != 0) {
+        return "probe record has an unknown stop class";
+    }
+    /* The tracked T-state deficit excludes the 13-cycle IM 1 acceptance, so it
+     * measures instruction overshoot only and must stay below 24 T-states. */
+    const char *tdeficit = strstr(probe_line, " tdeficit=");
+    char *end = NULL;
+    unsigned long deficit = tdeficit ? strtoul(tdeficit + strlen(" tdeficit="), &end, 10) : 0;
+    if (!tdeficit || end == tdeficit + strlen(" tdeficit="))
+        return "probe record lacks a declared field";
+    if (deficit >= 24)
+        return "probe T-state deficit exceeds its bound";
+    /* The YM and OKI fields are bounded counts, never free text: each parses as
+     * an unsigned decimal, the first-read frames stay inside the run, and each
+     * write-order fold is exactly 16 hexadecimal digits. */
+    static const char *const counts[] = {
+        " ym_writes=", " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=",
+        " ym_status=", " ym_a_frame=", " ym_b_frame="
+    };
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        uint64_t unused;
+        if (!field_count(probe_line, counts[i], &unused))
+            return "probe YM count is missing or malformed";
+    }
+    static const char *const oki_counts[] = {
+        " oki_writes=", " oki_status=", " oki_status_reads=", " oki_invalids=",
+        " oki_last_invalid=", " oki_first_cmd_frame=", " clip_samples=",
+        " clip_run_max="
+    };
+    for (size_t i = 0; i < sizeof(oki_counts) / sizeof(oki_counts[0]); ++i) {
+        uint64_t unused;
+        if (!field_count(probe_line, oki_counts[i], &unused))
+            return "probe OKI count is missing or malformed";
+    }
+    uint64_t frame_a, frame_b, order;
+    if (!field_count(probe_line, " ym_a_frame=", &frame_a) ||
+        !field_count(probe_line, " ym_b_frame=", &frame_b))
+        return "probe YM count is missing or malformed";
+    if (frame_a > reported || frame_b > reported)
+        return "probe timer frame is outside the run";
+    if (!field_order(probe_line, " ym_order=", &order))
+        return "probe YM write order is missing or malformed";
+    (void)order; /* Presence and shape are the witness's concern; the fold's
+                  * value is judged against the reference in the probe record. */
+    uint64_t oki_order, oki_frame, clip_run;
+    if (!field_order(probe_line, " oki_order=", &oki_order))
+        return "probe OKI write order is missing or malformed";
+    (void)oki_order;
+    if (!field_count(probe_line, " oki_first_cmd_frame=", &oki_frame))
+        return "probe OKI count is missing or malformed";
+    if (oki_frame > reported)
+        return "probe OKI first command frame is outside the run";
+    if (!field_count(probe_line, " clip_run_max=", &clip_run))
+        return "probe OKI count is missing or malformed";
+    if (clip_run > (uint64_t)CLIP_RUN_LIMIT)
+        return "probe clip run exceeds the structural bound";
+    return NULL;
+}
+
 /* Run the declared probe bound and judge its one record: every declared field
  * is present, the frames agree with the run, and the class fits its counts. */
 static int probe(const char *core, const char *content, const char *frame_text)
@@ -627,80 +739,42 @@ static int probe(const char *core, const char *content, const char *frame_text)
     for (unsigned long frame = 1; frame <= count; ++frame)
         run_frame(&api, frame);
     unload(&api);
-    if (probe_lines != 1 || !have_probe)
-        return refuse("probe record is missing or repeated");
-    static const char *const required[] = {
-        " cpu=", " stop=", " frames=", " cycles=", " pc=", " address=",
-        " opcode=", " fault=", " last_latch=", " last_irq=", " window=60",
-        " pcs=", " new_pcs=", " progress=", " mode=", " iff1=", " tdeficit=", " holes_r=",
-        " holes_w=", " coverage=", " sdigest=", " ym_writes=", " ym_order=",
-        " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=", " ym_status=",
-        " ym_a_frame=", " ym_b_frame="
-    };
-    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
-        if (!strstr(probe_line, required[i]))
-            return refuse("probe record lacks a declared field");
-    }
-    const char *stop = strstr(probe_line, " stop=");
-    const char *fault = strstr(probe_line, " fault=");
-    const char *pcs = strstr(probe_line, " pcs=");
-    const char *new_pcs = strstr(probe_line, " new_pcs=");
-    const char *progress = strstr(probe_line, " progress=");
-    const char *frames = strstr(probe_line, " frames=");
-    if (!stop || !fault || !pcs || !new_pcs || !progress || !frames)
-        return refuse("probe record lacks a declared field");
-    stop += strlen(" stop=");
-    unsigned long pcs_value = strtoul(pcs + strlen(" pcs="), NULL, 10);
-    unsigned long new_value = strtoul(new_pcs + strlen(" new_pcs="), NULL, 10);
-    unsigned long progress_value = strtoul(progress + strlen(" progress="), NULL, 10);
-    /* The core counts completed frames, so a faulting call does not advance
-     * frames=: a fault record may report fewer than the calls made, never more.
-     * Every other class completes every call and must agree exactly. */
-    unsigned long reported = strtoul(frames + strlen(" frames="), NULL, 10);
-    bool fault_stop = strncmp(stop, "fault", 5) == 0;
-    if (fault_stop ? reported > count : reported != count)
-        return refuse("probe record frames disagree with the run");
-    if (strncmp(stop, "waiting", 7) == 0) {
-        if (new_value != 0 || progress_value != 0 || pcs_value > 64)
-            return refuse("probe waiting class contradicts its counts");
-    } else if (strncmp(stop, "fault", 5) == 0) {
-        if (strncmp(fault + strlen(" fault="), "none", 4) == 0)
-            return refuse("probe fault class lacks a fault");
-    } else if (strncmp(stop, "running", 7) != 0) {
-        return refuse("probe record has an unknown stop class");
-    }
-    /* The tracked T-state deficit excludes the 13-cycle IM 1 acceptance, so it
-     * measures instruction overshoot only and must stay below 24 T-states. */
-    const char *tdeficit = strstr(probe_line, " tdeficit=");
-    char *end = NULL;
-    unsigned long deficit = tdeficit ? strtoul(tdeficit + strlen(" tdeficit="), &end, 10) : 0;
-    if (!tdeficit || end == tdeficit + strlen(" tdeficit="))
-        return refuse("probe record lacks a declared field");
-    if (deficit >= 24)
-        return refuse("probe T-state deficit exceeds its bound");
-    /* The YM fields are bounded counts, never free text: each parses as an
-     * unsigned decimal, the two first-read frames stay inside the run, and the
-     * write-order fold is exactly 16 hexadecimal digits. */
-    static const char *const counts[] = {
-        " ym_writes=", " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=",
-        " ym_status=", " ym_a_frame=", " ym_b_frame="
-    };
-    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
-        uint64_t unused;
-        if (!field_count(probe_line, counts[i], &unused))
-            return refuse("probe YM count is missing or malformed");
-    }
-    uint64_t frame_a, frame_b, order;
-    if (!field_count(probe_line, " ym_a_frame=", &frame_a) ||
-        !field_count(probe_line, " ym_b_frame=", &frame_b))
-        return refuse("probe YM count is missing or malformed");
-    if (frame_a > reported || frame_b > reported)
-        return refuse("probe timer frame is outside the run");
-    if (!field_order(probe_line, &order))
-        return refuse("probe YM write order is missing or malformed");
-    (void)order; /* Presence and shape are the witness's concern; the fold's
-                  * value is judged against the reference in the probe record. */
+    const char *reason = probe_record_fault(count, false);
+    if (reason)
+        return refuse(reason);
     fputs(probe_line, stdout);
+    return EXIT_SUCCESS;
+}
+
+/* The retail half of the probe: the same record validation, but the run must be
+ * a completed, running, paced retail run. The received line is printed before
+ * any validation so an over-bound clip run's counters stay observable. */
+static int probe_retail(const char *core, const char *content, const char *frame_text)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
+        return refuse("retail probe frame is outside 1..3600");
+    if (setenv("QM_PROBE", "1", 1) != 0)
+        return refuse("probe environment could not be set");
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0)
+        return status;
+    if (!retail_content) {
+        unload(&api);
+        return refuse("retail probe did not run to the declared end");
+    }
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    if (have_probe)
+        fputs(probe_line, stdout);
+    /* Audio completeness is judged before the record, so an unpaced stand-in is
+     * refused for its audio rather than for a missing line. */
+    if (!audio_ok(count))
+        return refuse("retail audio is not complete and paced");
+    if (probe_record_fault(count, true) != NULL)
+        return refuse("retail probe did not run to the declared end");
     return EXIT_SUCCESS;
 }
 
@@ -716,6 +790,8 @@ int main(int argc, char **argv)
     }
     if (argc == 5 && strcmp(argv[3], "--probe") == 0)
         return probe(argv[1], argv[2], argv[4]);
+    if (argc == 5 && strcmp(argv[3], "--probe-retail") == 0)
+        return probe_retail(argv[1], argv[2], argv[4]);
     if (argc == 6 && strcmp(argv[3], "--capture") == 0)
         return capture(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 9 && strcmp(argv[3], "--match") == 0)
@@ -724,6 +800,7 @@ int main(int argc, char **argv)
         return sweep(argv[1], argv[2], argv[4]);
     fputs("usage: qm-witness CORE CONTENT [--route FILE] --capture FRAME OUT\n"
           "       qm-witness CORE CONTENT [--route FILE] --probe FRAMES\n"
+          "       qm-witness CORE CONTENT [--route FILE] --probe-retail FRAMES\n"
           "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n"
           "       qm-witness CORE CONTENT --route FILE --sweep REFDIR\n",
           stderr);
