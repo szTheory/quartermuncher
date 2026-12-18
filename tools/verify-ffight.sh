@@ -6,7 +6,11 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 "${CC:-cc}" -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror \
-    -I"$root/include" -I"$root/src" "$root/tools/qm-ffight.c" \
+    -I"$root/include" -I"$root/src" -I"$root/vendor/z80" \
+    -Wno-implicit-int-conversion -Wno-sign-conversion -c "$root/vendor/z80/z80.c" -o "$work/z80.o"
+"${CC:-cc}" -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror \
+    -I"$root/include" -I"$root/src" -I"$root/vendor/z80" "$root/tools/qm-ffight.c" \
     "$root/src/qm_ffight.c" "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" \
-    "$root/src/qm_video.c" "$root/src/qm_sound.c" -o "$work/verify-ffight"
+    "$root/src/qm_video.c" "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" \
+    "$work/z80.o" -o "$work/verify-ffight"
 "$work/verify-ffight" "$@"

@@ -74,7 +74,7 @@ digest_matches "$copy"
 digest=$(sha256sum < "$copy" | cut -d' ' -f1)
 
 step=members
-payload='BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h
+payload='BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h z80-LICENSE
 quartermuncher-diagnostic.qmd quartermuncher_libretro.info quartermuncher_libretro.so'
 # shellcheck disable=SC2086 # One word per member name.
 printf '%s\n' $payload | LC_ALL=C sort > "$work/expected-payload"
