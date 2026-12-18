@@ -159,32 +159,52 @@ Flatpak or Discover route, version 1.22.2.
    another machine with `tools/verify-ffight.sh --prepare` (steps 2 and 3
    above), then copy the prepared file to private storage on the Deck.
 
+### Xbox controls on the Deck
+
+The Deck route is controller-first: launch, play and quit from the pad, with no
+keyboard and no manual remapping. The launcher already sets the Start + Select
+quit combo and the one-user cap, so these bindings are the documented route for
+TV play.
+
+| Control | Action |
+|---------|--------|
+| View | Add a credit |
+| Menu | Start |
+| D-pad | Move |
+| A | Attack |
+| B | Jump |
+| View + Menu | Return to ES-DE |
+
+The quit combo maps Start + Select on the pad, which is View + Menu here. A
+keyboard still works as a fallback: Escape twice, the second press straight
+away, because RetroArch asks for the second press by default.
+
 ### One pad, one user
 
 One Xbox pad drove both fighters in the first pass. The core reads player 1 and
 player 2 on separate ports, so the duplicate came from the launch setup.
 
-Set the one-user cap in the RetroArch configuration used by the ES-DE CPS-1
-entry:
+The one-user cap is set by the CPS-1 launcher, which writes it to its isolated
+per-launch RetroArch configuration:
 
 ```ini
 input_max_users = "1"
 ```
 
-The cap was set in the launcher used for the pass; location unconfirmed.
 Setting `input_libretro_device_p2 = "0"` alone did not stop the duplicate input.
 An explicit player 2 assignment was not tried.
 
 ### Listen, quit and relaunch
 
 The listen has not been recorded yet, so this guide does not claim game sound
-for the installed core.
+for the installed core. Physical quit on the Phase 28 candidate is also still
+pending.
 
-1. Launch Final Fight from the ES-DE CPS-1 entry and play the route: coin, Start,
-   Right and B1.
+1. Launch Final Fight from the ES-DE CPS-1 entry. Press View for a credit, Menu
+   to start, then move with the D-pad and use A to attack and B to jump.
 2. Listen for the game's own music and effects across the route.
-3. Press Escape, then press Escape again straight away. RetroArch asks for the
-   second press by default.
+3. Press View + Menu to return to ES-DE. On a keyboard, press Escape twice
+   instead.
 4. Relaunch the same route and confirm no stuck audio.
 
 Desktop Linux install compatibility remains unverified.
