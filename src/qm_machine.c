@@ -36,7 +36,6 @@ struct qm_machine {
     uint32_t locked_coins; /* Coin buttons the retail cabinet rejects. */
     uint64_t cycles;
     uint64_t next_vblank;
-    uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
     unsigned step_cycles_left;
     qm_fault fault;
     qm_cps_b_read cps_b_read;
@@ -187,7 +186,6 @@ bool qm_machine_reset(qm_machine *machine)
     machine->next_vblank = retail_board(machine) ? CYCLES_PER_FRAME : FIRST_VBLANK;
     machine->vblank_scheduled = true;
     machine->step_cycles_left = 0;
-    machine->silent_clock = 0;
     memset(machine->ram, 0, sizeof(machine->ram));
     if (machine->cart->interactive || machine->cart->cps_startup)
         memset(&machine->video, 0, sizeof(machine->video));
@@ -628,6 +626,32 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
     qm_sound_bus *bus = machine->sound_bus;
     for (size_t i = 0; i < count; ++i)
         machine->frame_pcm[i] = qm_sound_bus_pcm_at(bus, start + i);
+    *frame = (qm_frame){machine->cycles, machine->video.pixels,
+                        machine->frame_pcm, count};
+    return true;
+}
+
+bool qm_machine_silence_frame(qm_machine *machine, qm_frame *frame)
+{
+    if (!frame)
+        return false;
+    *frame = (qm_frame){0};
+    if (!machine || !machine->reset ||
+        (!machine->cart->interactive && !machine->cart->cps_startup) ||
+        UINT64_MAX - machine->cycles < CYCLES_PER_FRAME)
+        return false;
+    /* Derive the count from the same frame boundary a real frame uses, so a
+     * guest stop mid-frame still contributes exactly 804 or 805 samples. */
+    uint64_t start_cycle = machine->cycles - machine->cycles % CYCLES_PER_FRAME;
+    uint64_t end = start_cycle + CYCLES_PER_FRAME;
+    uint64_t start = start_cycle * QM_AUDIO_RATE / MAIN_CLOCK;
+    uint64_t end_index = end * QM_AUDIO_RATE / MAIN_CLOCK;
+    size_t count = (size_t)(end_index - start);
+    if (count > QM_FRAME_PCM_CAPACITY)
+        count = 0;
+    for (size_t i = 0; i < count; ++i)
+        machine->frame_pcm[i] = 0;
+    machine->cycles = end;
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
                         machine->frame_pcm, count};
     return true;

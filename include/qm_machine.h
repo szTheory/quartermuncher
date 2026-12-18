@@ -95,5 +95,10 @@ bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t 
  * boundary. Retail PCM is the frame's real 48 kHz slice: 804 or 805 samples.
  * Returns false once the guest has faulted. */
 bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame);
+/* The one stopped-guest silence helper. Advance one frame period on the same
+ * absolute index, returning the 804/805 zero samples the frame carries. It
+ * never steps the guest, the Z80 or the sound-bus ring, so a later real frame
+ * slices from its own boundary without a gap. */
+bool qm_machine_silence_frame(qm_machine *machine, qm_frame *frame);
 
 #endif

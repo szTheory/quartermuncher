@@ -12,7 +12,6 @@
 enum {
     BUFFERED_PCM_FRAMES = 806,
     FRAME_CYCLES = 167680,
-    MAIN_CLOCK = 10000000,
     PROGRESS_CYCLE = 285056000, /* Frame 1700. */
     PALETTE_RETURN_CYCLE = 1232310,
     PALETTE_RETURN_PC = 0x05e878
@@ -33,7 +32,6 @@ static bool stopped;
 static bool retail;
 static bool progress_logged;
 static uint64_t retail_cycles;
-static uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
 
 /* Probe-only instrumentation for the declared 60-second route. None of this
  * reaches the guest, a frame, or any run result: it is read back only to emit
@@ -223,7 +221,6 @@ void retro_unload_game(void)
     retail = false;
     progress_logged = false;
     retail_cycles = 0;
-    silent_clock = 0;
     probe_enabled = false;
     reset_probe();
 }
@@ -333,7 +330,6 @@ void retro_reset(void)
         first_frame = false;
         progress_logged = false;
         retail_cycles = 0;
-        silent_clock = 0;
         reset_probe();
     }
 }
@@ -383,17 +379,6 @@ static void send_audio(const qm_frame *frame)
     }
 }
 
-/* The silence a retail call carries. It is counted on every call, so it goes on
- * without a gap when the guest stops and the frontend keeps its pace. */
-static qm_frame next_silence(void)
-{
-    static const int16_t zero[BUFFERED_PCM_FRAMES];
-    silent_clock += (uint64_t)FRAME_CYCLES * QM_AUDIO_RATE;
-    size_t count = (size_t)(silent_clock / MAIN_CLOCK);
-    silent_clock %= MAIN_CLOCK;
-    return (qm_frame){.pcm = zero, .pcm_count = count};
-}
-
 static void log_guest_stop(qm_fault fault)
 {
     if (logger)
@@ -433,9 +418,6 @@ void retro_run(void)
     qm_frame frame;
     size_t pitch = QM_VIDEO_WIDTH * sizeof(uint32_t);
     uint32_t buttons = machine ? sample_input() : 0;
-    qm_frame quiet = {0};
-    if (retail)
-        quiet = next_silence();
     if (!machine || stopped || !(retail ? run_retail_frame(buttons, &frame)
                                         : qm_machine_run_frame(machine, buttons, &frame))) {
         if (machine && !stopped)
@@ -443,8 +425,13 @@ void retro_run(void)
         stopped = true;
         if (video)
             video(blank_frame, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
-        if (retail)
-            send_audio(&quiet);
+        /* One machine-owned helper carries the stopped cadence, so the whole
+         * total stays exactly frames * 167680 * 48000 / 10000000. */
+        if (retail && machine) {
+            qm_frame quiet;
+            if (qm_machine_silence_frame(machine, &quiet))
+                send_audio(&quiet);
+        }
         return;
     }
     if (video) video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch); /* mutate: frame-video */
