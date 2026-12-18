@@ -889,6 +889,13 @@ static void test_devices(void)
     };
     for (size_t i = 0; i < sizeof(latch_ok) / sizeof(latch_ok[0]); ++i)
         put(bus, latch_ok[i].address, latch_ok[i].size, 0x12);
+    /* The probe snapshot retains the last accepted latch write: the even word
+     * at 0x80018e, with the size and value it was written with. */
+    qm_probe_state latch_snapshot = qm_machine_probe_state(machine);
+    assert(latch_snapshot.have_latch);
+    assert(latch_snapshot.latch_address == 0x80018e);
+    assert(latch_snapshot.latch_value == 0x12 && latch_snapshot.latch_size == 2);
+    assert(latch_snapshot.latch_cycle > 0);
     assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count >= 804);
     uint32_t value = 0;
     static const uint32_t unreadable[] = {0x800030, 0x800180, 0x800002, 0x800020};

@@ -17,10 +17,12 @@
 qm_ffight_result qm_test_load_retail(qm_machine *machine, const void *data, size_t size);
 
 enum { PLAYERS_WORD = 0x0000, SYSTEM_WORD = 0x0018, NO_LOCKOUT_WRITE = -1 };
+enum { SHAPE_READ, SHAPE_STOP, SHAPE_SPIN };
 
 static unsigned input_word; /* Low half of the address the program reads. */
 static int lockout_write;   /* Word stored at 0x800030 first, if any. */
 static bool stopping;       /* The program ends in an illegal instruction. */
+static int program_shape;   /* SHAPE_READ unless a probe-class test overrides it. */
 
 static size_t put_words(uint8_t *program, size_t at, const uint16_t *words, size_t count)
 {
@@ -54,10 +56,18 @@ qm_ffight_result qm_test_load_retail(qm_machine *machine, const void *data, size
     at = put_words(cart->program, at, read, 3);
     PUT(0x33c0, 0x0090, 0xc3fe);         /* The background entry of page 5. */
     PUT(0x33fc, 0x90c0, 0x0080, 0x010a); /* Copy the palette. */
-    if (stopping)
-        PUT(0x4afc);                     /* ILLEGAL. */
-    else
-        PUT(0x60ea);                     /* Back to the read. */
+    if (program_shape == SHAPE_STOP) {
+        PUT(0x4e72, 0x2700); /* STOP #$2700: interrupts stay masked. */
+        PUT(0x60fe);         /* BRA.s *: a trap-free fallback if one resumes. */
+    } else if (program_shape == SHAPE_SPIN) {
+        for (unsigned i = 0; i < 5; ++i)
+            PUT(0x4e71);     /* NOP. */
+        PUT(0x60f4);         /* BRA.s back over the five NOPs. */
+    } else if (stopping) {
+        PUT(0x4afc);         /* ILLEGAL. */
+    } else {
+        PUT(0x60ea);         /* Back to the read. */
+    }
     cart->program_size = 0x100;
     cart->cps_startup = true;
     cart->cps_b_04 = true;
@@ -155,6 +165,15 @@ static void load(unsigned word, int lockout, bool stop)
                                    .size = QM_FFIGHT_BUNDLE_HEADER_SIZE};
     assert(retro_load_game(&game));
     frames_run = samples_run = 0;
+}
+
+/* Load a program of the requested shape; the adapter reads the shape once,
+ * while building the cartridge, so it is restored immediately. */
+static void load_shape(int shape)
+{
+    program_shape = shape;
+    load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
+    program_shape = SHAPE_READ;
 }
 
 static void reset(void)
@@ -303,7 +322,36 @@ static void check_probe(void)
     assert(probe_lines == 1 && have_probe);
     assert(strncmp(probe_log, "probe cpu=main stop=fault", 25) == 0);
     assert(strstr(probe_log, " fault=opcode") != NULL);
+    assert(strstr(probe_log, " frames=0 ") != NULL); /* The faulting call completed no frame. */
     assert(strchr(probe_log, '/') == NULL);
+
+    /* A stopped guest holds one frame-boundary PC, so the full 60-frame window
+     * first saw it before the window opened: waiting, with no new PCs. */
+    load_shape(SHAPE_STOP);
+    probe_lines = 0;
+    have_probe = false;
+    probe_log[0] = '\0';
+    for (unsigned i = 0; i < 64; ++i)
+        step(0, 0);
+    retro_unload_game();
+    assert(probe_lines == 1 && have_probe);
+    assert(strncmp(probe_log, "probe cpu=main stop=waiting", 27) == 0);
+    assert(strstr(probe_log, " frames=64 ") != NULL);
+    assert(strstr(probe_log, " pcs=1 new_pcs=0") != NULL);
+
+    /* A spin moves the frame-boundary PC, so a short window holds PCs first
+     * seen inside it: running, with new PCs. */
+    load_shape(SHAPE_SPIN);
+    probe_lines = 0;
+    have_probe = false;
+    probe_log[0] = '\0';
+    for (unsigned i = 0; i < 8; ++i)
+        step(0, 0);
+    retro_unload_game();
+    assert(probe_lines == 1 && have_probe);
+    assert(strncmp(probe_log, "probe cpu=main stop=running", 27) == 0);
+    assert(strstr(probe_log, " frames=8 ") != NULL);
+    assert(strstr(probe_log, " new_pcs=0") == NULL);
 
     assert(unsetenv("QM_PROBE") == 0);
     load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
