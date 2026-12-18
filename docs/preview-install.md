@@ -3,7 +3,7 @@
 - Final Fight (World, set 1) is the only commercial set.
 - The supported route is coin, Start, fighter selection, then movement and
   attack in the first section.
-- There is no game sound.
+- The game's own music and effects play on the documented Steam Deck route.
 
 The package holds the core, its info file and an authored diagnostic. It
 holds no game media.
@@ -184,8 +184,7 @@ away, because RetroArch asks for the second press by default.
 One Xbox pad drove both fighters in the first pass. The core reads player 1 and
 player 2 on separate ports, so the duplicate came from the launch setup.
 
-The one-user cap is set by the CPS-1 launcher, which writes it to its isolated
-per-launch RetroArch configuration:
+The one-user cap is set by the launcher: the CPS-1 launcher writes input_max_users = "1" into its isolated per-launch RetroArch configuration.
 
 ```ini
 input_max_users = "1"
@@ -196,9 +195,7 @@ An explicit player 2 assignment was not tried.
 
 ### Listen, quit and relaunch
 
-The listen has not been recorded yet, so this guide does not claim game sound
-for the installed core. Physical quit on the Phase 28 candidate is also still
-pending.
+The listen has been recorded. The owner heard the game's own music and effects on the documented route. Physical quit on the Phase 28 candidate was also observed.
 
 1. Launch Final Fight from the ES-DE CPS-1 entry. Press View for a credit, Menu
    to start, then move with the D-pad and use A to attack and B to jump.
@@ -233,13 +230,14 @@ and confirm the fighter.
 
 ## What is not qualified
 
-- Final Fight has no game sound. No sound hardware is emulated for it. The
-  core delivers silent samples so that the frontend can pace itself. The
-  automated checks measured pacing only in an emulated Linux container.
+- Final Fight's game sound plays: the owner heard the game's own music and
+  effects on the documented Steam Deck route. The automated checks measured
+  pacing and a non-silent PCM record in an emulated Linux container, not the
+  listener's gain.
 - Play past 30 emulated seconds is unmeasured.
 - Save states are unsupported.
-- ES-DE integration, physical Steam Deck play and other operating systems
-  are unqualified.
+- ES-DE integration and other operating systems are unqualified.
+  Physical Steam Deck play is owner-observed on the documented route.
 - Sprites are drawn. They have been compared with reference pixels from the
   game only at the eight declared checkpoints: four up to the fighter
   confirm, one in the introduction and three in the first section.
