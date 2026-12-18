@@ -151,6 +151,32 @@ static size_t z80_reti(uint8_t *code, size_t pc)
     return pc;
 }
 
+static size_t z80_ld_bc(uint8_t *code, size_t pc, unsigned value)
+{
+    code[pc++] = 0x01;
+    code[pc++] = (uint8_t)value;
+    code[pc++] = (uint8_t)(value >> 8);
+    return pc;
+}
+
+static size_t z80_dec_bc(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0x0B;
+    return pc;
+}
+
+static size_t z80_ld_a_b(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0x78;
+    return pc;
+}
+
+static size_t z80_or_c(uint8_t *code, size_t pc)
+{
+    code[pc++] = 0xB1;
+    return pc;
+}
+
 /* Append a two-byte relative jump and return the branch site for patching. */
 static size_t z80_jr(uint8_t *code, size_t pc, uint8_t opcode)
 {
@@ -927,6 +953,41 @@ static void four_voice_digest_case(void)
     qm_machine_destroy(machine);
 }
 
+/* A status read on the four-voice backend reflects voices that already ended
+ * at the read cycle: after a bounded delay the same voice reads 0xF0, not
+ * 0xF1. The producer is brought current to the read cycle first. */
+static void four_voice_status_end_case(void)
+{
+    uint8_t program[64];
+    size_t pc = 0;
+    pc = z80_ld_a_imm(program, pc, 0x80);
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_a_imm(program, pc, 0x10);
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_bc(program, pc, 0x0400); /* ~74,000 main cycles, well past end. */
+    size_t loop = pc;
+    pc = z80_dec_bc(program, pc);
+    pc = z80_ld_a_b(program, pc);
+    pc = z80_or_c(program, pc);
+    size_t branch = z80_jr(program, pc, 0x20); /* JR NZ,loop */
+    pc += 2;
+    z80_patch_jr(program, branch, loop);
+    pc = z80_ld_a_mem(program, pc, 0xf002);
+    pc = z80_ld_mem_a(program, pc, 0xD000);
+    pc = z80_halt(program, pc);
+    assert(pc < sizeof(program));
+
+    qm_machine *machine = four_voice_machine(program, pc, true);
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(qm_sound_bus_read_ram(sound, 0xD000) == 0xF0);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.oki_playing_mask == 0);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -971,6 +1032,7 @@ int main(void)
     digest_replay_case();
     digest_sensitivity_case();
     four_voice_status_case();
+    four_voice_status_end_case();
     four_voice_reset_case();
     four_voice_digest_case();
     return 0;
