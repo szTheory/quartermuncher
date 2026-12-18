@@ -92,11 +92,6 @@ static bool has_signal(const qm_frame *frame)
  * (180063). Retail device writes are inert and the frame stays silent. */
 static void absolute_clock_case(void)
 {
-    /* A retail restart vector and a main CPU that stops immediately. */
-    static const uint8_t idle[] = {
-        0x00, 0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x08,
-        0x4e, 0x72, 0x27, 0x00 /* STOP. */
-    };
     static const uint8_t halt[] = {0x76};
     static const size_t samples_expected[] = {SILENT_SAMPLES_LOW, SILENT_SAMPLES_HIGH,
                                               SILENT_SAMPLES_HIGH};
@@ -467,6 +462,29 @@ static void digest_replay_case(void)
     assert(first_pcm == second_pcm);
 }
 
+/* The digest is the cross-reference identity, so it must change when a folded
+ * field changes. Two freshly reset buses start identical; one command-latch
+ * byte makes exactly one folded field differ. */
+static void digest_sensitivity_case(void)
+{
+    qm_sound_bus *first = qm_sound_bus_init();
+    qm_sound_bus *second = qm_sound_bus_init();
+    assert(first && second);
+    qm_sound_bus_reset(first, NULL, NULL, NULL);
+    qm_sound_bus_reset(second, NULL, NULL, NULL);
+    uint64_t base = qm_sound_bus_digest(first);
+    assert(base != 0);
+    assert(base == qm_sound_bus_digest(second));
+
+    qm_sound_bus_latch_write(second, 0x800180u, 2, 0x00ab);
+    uint64_t changed = qm_sound_bus_digest(second);
+    assert(changed != base);
+    /* Folding the same state again is stable, so the difference is the field. */
+    assert(changed == qm_sound_bus_digest(second));
+    qm_sound_bus_dispose(first);
+    qm_sound_bus_dispose(second);
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -505,5 +523,6 @@ int main(void)
     read_twice_case();
     im1_case();
     digest_replay_case();
+    digest_sensitivity_case();
     return 0;
 }
