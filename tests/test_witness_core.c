@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* A stand-in core for the witness's controls. The content is "QMFF" and then
- * the name of one behaviour: "silent" meets the retail audio rule, "stop" also
- * meets it and reports a guest stop during its fourth call, "resize" also meets
- * it and sends one frame of the wrong size during its fourth call, and each
- * other name breaks exactly one part of the rule. "probe-waiting",
+ * the name of one behaviour: "silent" and "loud" both meet the retail audio
+ * rule, because a complete, paced batch is accepted whether silent or loud;
+ * "stop" also meets it and reports a guest stop during its fourth call,
+ * "resize" also meets it and sends one frame of the wrong size during its
+ * fourth call, and each other name breaks exactly one part of the rule
+ * ("short" and "long" send an 803 or 806 frame batch). "probe-waiting",
  * "probe-running", "probe-fault", "probe-short", "probe-deficit" and
  * "probe-lying" instead emit one probe line during their fourth call;
  * "probe-short" reports fewer completed frames than calls for its declared
@@ -113,6 +115,12 @@ void retro_run(void)
     } else if (strcmp(mode, "uneven") == 0) {
         /* Illegal lengths with the right sum after an even number of calls. */
         batch(pcm, calls % 2 ? frames - 2 : frames + 2);
+    } else if (strcmp(mode, "short") == 0) {
+        /* A legal total is not enough: 803 frames is off by one low. */
+        batch(pcm, frames - 1);
+    } else if (strcmp(mode, "long") == 0) {
+        /* A legal total is not enough: 806 frames is off by one high. */
+        batch(pcm, frames + 1);
     } else if (strcmp(mode, "bunched") == 0) {
         /* The right batches, none on odd calls and two on even ones. */
         if (calls % 2 == 0) {

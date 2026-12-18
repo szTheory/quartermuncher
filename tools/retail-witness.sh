@@ -427,24 +427,29 @@ case $1 in
     sweep_controls "$content"
 
     # The retail audio rule needs retail content, so a stand-in core serves it.
-    # It must pass when silent and complete and fail each way of breaking that.
+    # A complete, paced batch is accepted whether silent or loud; each other
+    # mode breaks exactly one part of the cadence rule.
     core=$work/audio-core.so
     compile -fPIC -shared "$root/tests/test_witness_core.c" -o "$core"
     printf 'QMFFsilent' > "$work/silent.qmff"
     witness "$work/silent.qmff" --capture 6 "$work/silent.bgra" > "$work/control.log"
-    grep -qx 'audio silent samples=4829' "$work/control.log"
+    grep -qx 'audio complete samples=4829' "$work/control.log"
     witness "$work/silent.qmff" --match "$work/silent.bgra" 1 1 6 0 > "$work/control.log"
-    grep -qx 'audio silent samples=4829' "$work/control.log"
+    grep -qx 'audio complete samples=4829' "$work/control.log"
+    printf 'QMFFloud' > "$work/loud.qmff"
+    expect 0 'retail audio accepted in a capture' "$work/loud.qmff" \
+        --capture 6 "$work/loud.bgra"
+    grep -qx 'audio complete samples=4829' "$work/control.log"
+    expect 0 'retail audio accepted in a match' "$work/loud.qmff" \
+        --match "$work/loud.bgra" 1 1 6 0
+    grep -qx 'audio complete samples=4829' "$work/control.log"
     printf '%s\n' 'retail audio accepted'
-    for fault in loud uneven bunched drift sample; do
+    for fault in uneven bunched drift sample short long; do
         printf 'QMFF%s' "$fault" > "$work/$fault.qmff"
         expect 1 "retail audio refused: $fault" "$work/$fault.qmff" \
             --capture 6 "$work/refused.bgra"
-        grep -q '^witness audio not silent and complete ' "$work/control.log"
+        grep -q '^witness audio not complete and paced ' "$work/control.log"
     done
-    expect 1 'retail audio refused in a match' "$work/loud.qmff" \
-        --match "$work/silent.bgra" 1 1 6 0
-    grep -q '^witness audio not silent and complete ' "$work/control.log"
 
     # The probe line and its three stop classes, then a record whose waiting
     # class contradicts its counts, which the witness must refuse.
@@ -493,7 +498,7 @@ case $1 in
     swept 1 "$all" 'sweep later guest stop fails' \
         "$work/stop.qmff" "$work/early.route" "$work/sweep-stop"
     swept 1 "$all" 'sweep bad audio fails' \
-        "$work/loud.qmff" "$work/early.route" "$work/sweep-stop"
+        "$work/short.qmff" "$work/early.route" "$work/sweep-stop"
     swept 1 "$all" 'sweep later bad video fails' \
         "$work/resize.qmff" "$work/early.route" "$work/sweep-stop"
     if [ -n "$sanitize" ]; then

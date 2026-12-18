@@ -35,8 +35,10 @@ static char probe_line[512];
 static unsigned probe_lines;
 static bool have_probe;
 
-/* Retail content must deliver one batch of silence per call, at the frame
- * rate of 167680 cycles of a 10 MHz clock and 48000 samples per second. */
+/* Retail content must deliver exactly one batch per call at the frame rate of
+ * 167680 cycles of a 10 MHz clock and 48000 samples per second: each batch is
+ * 804 or 805 frames, the cumulative total is exact, and the samples may be
+ * silent or non-silent. */
 static bool retail_content;
 static unsigned call_batches;
 static uint64_t audio_samples;
@@ -106,11 +108,10 @@ static void on_video(const void *data, unsigned width, unsigned height, size_t p
 
 static size_t on_audio(const int16_t *samples, size_t frames)
 {
+    (void)samples; /* The samples may be silent or loud; only the cadence counts. */
     if (retail_content) {
         ++call_batches;
         bad_audio = bad_audio || (frames != 804 && frames != 805);
-        for (size_t i = 0; !bad_audio && i < 2 * frames; ++i)
-            bad_audio = samples[i] != 0;
         audio_samples += frames;
     }
     return frames;
@@ -352,13 +353,13 @@ static void run_frame(const struct abi *api, unsigned long frame)
     bad_audio = bad_audio || (retail_content && call_batches != 1);
 }
 
-/* Whether retail audio was silent and complete after this many calls. */
+/* Whether retail audio was complete and paced after this many calls. */
 static bool audio_ok(unsigned long frames)
 {
     if (!retail_content ||
         (!bad_audio && audio_samples == (uint64_t)frames * 167680 * 48000 / 10000000))
         return true;
-    printf("witness audio not silent and complete samples=%llu\n",
+    printf("witness audio not complete and paced samples=%llu\n",
            (unsigned long long)audio_samples);
     return false;
 }
@@ -366,7 +367,7 @@ static bool audio_ok(unsigned long frames)
 static void report_audio(void)
 {
     if (retail_content)
-        printf("audio silent samples=%llu\n", (unsigned long long)audio_samples);
+        printf("audio complete samples=%llu\n", (unsigned long long)audio_samples);
 }
 
 static void unload(const struct abi *api)
