@@ -988,6 +988,33 @@ static void four_voice_status_end_case(void)
     qm_machine_destroy(machine);
 }
 
+/* A four-voice OKI source at a silent command volume (9) is playing but
+ * contributes exactly zero, so the mixed sample is the YM path alone (idle
+ * here, so zero) and no clipping is possible. */
+static void four_voice_muted_case(void)
+{
+    uint8_t program[32];
+    size_t pc = 0;
+    pc = z80_ld_a_imm(program, pc, 0x80); /* Select sample 0. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_a_imm(program, pc, 0x19); /* Second half: voice 0, volume 9. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_halt(program, pc);
+    assert(pc < sizeof(program));
+
+    qm_machine *machine = four_voice_machine(program, pc, true);
+    qm_frame frame = {0};
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    assert(frame.pcm_count == SILENT_SAMPLES_LOW || frame.pcm_count == SILENT_SAMPLES_HIGH);
+    for (size_t s = 0; s < frame.pcm_count; ++s)
+        assert(frame.pcm[s] == 0);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.oki_nonzero == 0);
+    assert(state.clip_samples == 0);
+    assert(state.clip_run_max == 0);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
     qm_cartridge *cart = calloc(1, sizeof(*cart));
@@ -1035,5 +1062,6 @@ int main(void)
     four_voice_status_end_case();
     four_voice_reset_case();
     four_voice_digest_case();
+    four_voice_muted_case();
     return 0;
 }
