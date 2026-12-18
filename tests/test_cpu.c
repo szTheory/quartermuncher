@@ -1225,7 +1225,7 @@ static void test_unimplemented_faults(void)
         0xc0c1, 0xc1c1, 0x80c1, 0x81c1,         /* MULU, MULS, DIVU, DIVS */
         0x8140, 0x8180,                         /* PACK, UNPK */
         0x4800,                                 /* NBCD */
-        0xd141, 0x9141, 0xb348, 0xc180,         /* ADDX, SUBX, CMPM, AND to Dn */
+        0xb348, 0xc180,                         /* CMPM, AND to Dn */
         0xe0c0, 0xe1c0, 0xe1c8, 0xe0fa, 0xe1fc, /* ASL, ASR, illegal modes */
         0xe8d0, 0xe9d0, 0xeed0,                 /* Memory shifts, bit 11 set */
         0xe7c0, 0xe7c8, 0xe7fa, 0xe7fc,         /* ROL memory, illegal modes */
@@ -1302,6 +1302,94 @@ static void test_random_opcodes(void)
     printf("random opcode words run: %u\n", words);
 }
 
+/* ADDX and SUBX carry X between two registers or two predecremented bytes.
+ * The retail divide loop at fixed program 0x3218 shifts D0:D3 left through
+ * ADDX.L D0,D0; the hand-played route reached it and stopped on the missing
+ * encoding, so this is the authored regression for that stop. */
+static void test_addx_subx(void)
+{
+    qm_cpu cpu = fresh();
+    /* ADDX.L D0,D0 with and without X. */
+    cpu.data[0] = 1;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 2);
+    assert(cpu.sr == 0x2700);
+    cpu.data[0] = 1;
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 3);
+    assert(cpu.sr == 0x2700);
+
+    /* A carry out sets C and X; N follows the result. */
+    cpu.data[0] = 0xffffffffu;
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 0xffffffffu);
+    assert(cpu.sr == (0x2700 | FLAG_N | FLAG_X | FLAG_C));
+
+    /* A zero result leaves Z as it was. */
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700 | FLAG_Z;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 0);
+    assert(cpu.sr == (0x2700 | FLAG_Z));
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 0);
+    assert(cpu.sr == 0x2700);
+
+    /* ADDX.W keeps the upper half of the register. */
+    cpu.data[0] = 0x1234ffffu;
+    cpu.data[1] = 1;
+    cpu.sr = 0x2700;
+    assert(RUN(cpu, 0xd141) == 4 && cpu.data[0] == 0x12340000u);
+    assert(cpu.sr == (0x2700 | FLAG_X | FLAG_C));
+
+    /* SUBX.L borrows through X. */
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0x9180) == 8 && cpu.data[0] == 0xffffffffu);
+    assert(cpu.sr == (0x2700 | FLAG_N | FLAG_X | FLAG_C));
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700;
+    assert(RUN(cpu, 0x9180) == 8 && cpu.data[0] == 0);
+    assert(cpu.sr == 0x2700);
+
+    /* ADDX.B -(A1),-(A0) predecrements both addresses. */
+    cpu = fresh();
+    cpu.address[0] = 0x2000;
+    cpu.address[1] = 0x3000;
+    poke(0x1fff, 1, 2);
+    poke(0x2fff, 1, 1);
+    assert(RUN(cpu, 0xd121) == 18 && peek(0x1fff, 1) == 3);
+    assert(cpu.address[0] == 0x1fff && cpu.address[1] == 0x2fff);
+
+    /* ADD still refuses an address-register destination. */
+    cpu = fresh();
+    refuse(cpu, QM_FAULT_OPCODE, 0xd188, 0);
+
+    /* The retail loop as authored content: 100 / 7 = 14 remainder 2. */
+    cpu = fresh();
+    static const uint16_t loop[] = {
+        0x7000,          /* MOVEQ #0,D0 */
+        0x781f,          /* MOVEQ #31,D4 */
+        0xd683,          /* ADD.L D3,D3 */
+        0xd180,          /* ADDX.L D0,D0 */
+        0xb082,          /* CMP.L D2,D0 */
+        0x6504,          /* BCS +4 */
+        0x9082,          /* SUB.L D2,D0 */
+        0x5283,          /* ADDQ.L #1,D3 */
+        0x51cc, 0xfff2,  /* DBRA D4, -14 */
+        0x4e72, 0x2700   /* STOP */
+    };
+    for (size_t i = 0; i < sizeof(loop) / sizeof(loop[0]); ++i)
+        poke(CODE_AT + 2u * (uint32_t)i, 2, loop[i]);
+    cpu.data[2] = 7;
+    cpu.data[3] = 100;
+    for (unsigned steps = 0; steps < 400 && cpu.pc != CODE_AT + 20u; ++steps) {
+        assert(qm_cpu_decode(&cpu) != 0);
+        qm_cpu_finish(&cpu);
+        assert(cpu.fault.kind == QM_FAULT_NONE);
+    }
+    assert(cpu.pc == CODE_AT + 20u && cpu.data[3] == 14 && cpu.data[0] == 2);
+}
+
 int main(void)
 {
     test_privilege_and_trap();
@@ -1318,6 +1406,7 @@ int main(void)
     test_failed_store();
     test_sbcd();
     test_abcd();
+    test_addx_subx();
     test_devices();
     test_unimplemented_faults();
     test_random_opcodes();

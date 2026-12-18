@@ -48,7 +48,7 @@ typedef enum {
     /* The rest reach their operands in operate. */
     OP_MOVE, OP_MOVEA, OP_CLR, OP_TST, OP_SCC,
     OP_MOVE_FROM_SR, OP_MOVE_CCR, OP_MOVE_SR, OP_ANDI_CCR, OP_ORI_CCR,
-    OP_NOT, OP_NEG, OP_AND, OP_OR, OP_EOR, OP_ADD, OP_SUB, OP_CMP,
+    OP_NOT, OP_NEG, OP_AND, OP_OR, OP_EOR, OP_ADD, OP_SUB, OP_ADDX, OP_SUBX, OP_CMP,
     OP_ADDA, OP_SUBA, OP_CMPA, OP_BTST, OP_BCLR, OP_BSET, OP_ABCD, OP_SBCD, OP_SHIFT, OP_SWAP, OP_EXT
 } operation;
 
@@ -168,6 +168,52 @@ static void compare(qm_cpu *cpu, uint32_t destination, uint32_t source, unsigned
     uint16_t extend = cpu->sr & SR_EXTEND;
     (void)subtract(cpu, destination, source, size);
     cpu->sr = (uint16_t)((cpu->sr & ~SR_EXTEND) | extend);
+}
+
+/* ADDX and SUBX: the plain arithmetic with X carried in. Z is unchanged when
+ * the result is zero; N, V, C and X come from the result. */
+static uint32_t add_extended(qm_cpu *cpu, uint32_t destination, uint32_t source,
+                             unsigned size)
+{
+    unsigned extend = (cpu->sr & SR_EXTEND) != 0u;
+    uint64_t sum = (uint64_t)destination + (uint64_t)source + (uint64_t)extend;
+    uint32_t result = (uint32_t)sum & size_mask(size);
+    uint16_t zero = cpu->sr & SR_ZERO;
+    int64_t total = (int64_t)(int32_t)sign_extend(destination, size) +
+                    (int64_t)(int32_t)sign_extend(source, size) + (int64_t)extend;
+    int64_t limit = (int64_t)1 << (8u * size - 1u);
+    cpu->sr &= (uint16_t)~(SR_NZVC | SR_EXTEND);
+    if (result == 0u)
+        cpu->sr |= zero;
+    if ((result & sign_bit(size)) != 0u)
+        cpu->sr |= SR_NEGATIVE;
+    if (total < -limit || total > limit - 1)
+        cpu->sr |= SR_OVERFLOW;
+    if (sum > size_mask(size))
+        cpu->sr |= SR_CARRY | SR_EXTEND;
+    return result;
+}
+
+static uint32_t subtract_extended(qm_cpu *cpu, uint32_t destination, uint32_t source,
+                                  unsigned size)
+{
+    unsigned extend = (cpu->sr & SR_EXTEND) != 0u;
+    uint32_t difference = (uint32_t)((uint64_t)destination - (uint64_t)source -
+                                     (uint64_t)extend) & size_mask(size);
+    uint16_t zero = cpu->sr & SR_ZERO;
+    int64_t total = (int64_t)(int32_t)sign_extend(destination, size) -
+                    (int64_t)(int32_t)sign_extend(source, size) - (int64_t)extend;
+    int64_t limit = (int64_t)1 << (8u * size - 1u);
+    cpu->sr &= (uint16_t)~(SR_NZVC | SR_EXTEND);
+    if (difference == 0u)
+        cpu->sr |= zero;
+    if ((difference & sign_bit(size)) != 0u)
+        cpu->sr |= SR_NEGATIVE;
+    if (total < -limit || total > limit - 1)
+        cpu->sr |= SR_OVERFLOW;
+    if ((uint64_t)destination < (uint64_t)source + (uint64_t)extend)
+        cpu->sr |= SR_CARRY | SR_EXTEND;
+    return difference;
 }
 
 /* One bit at a time, so every count up to 63 behaves as the processor does:
@@ -923,6 +969,16 @@ static unsigned decode_binary(qm_cpu_instruction *in, uint16_t opcode)
     operation op = line == 0x8u ? OP_OR : line == 0x9u ? OP_SUB
                  : line == 0xbu ? OP_CMP : line == 0xcu ? OP_AND : OP_ADD;
     unsigned size = 1u << (opmode & 3u);
+    /* ADDX and SUBX share the ADD and SUB lines. Opmode 4-6 with a data
+     * register or a predecrement operand is the extended form, which carries X
+     * between the two registers and predecrements both addresses. */
+    if ((line == 0x9u || line == 0xdu) && opmode >= 4u &&
+        (mode == EA_DN || mode == EA_PREDEC)) {
+        operands(in, line == 0xdu ? OP_ADDX : OP_SUBX, size, mode, reg, mode, data);
+        if (mode == EA_DN)
+            return size == 4 ? 8 : 4;
+        return size == 4 ? 30 : 18;
+    }
     if (opmode < 4u) { /* <ea>,Dn */
         unsigned modes = logical || size == 1 ? DATA_MODES : ALL_MODES;
         if (!allowed(mode, modes))
@@ -1159,6 +1215,8 @@ static bool operate(qm_cpu *cpu, extension *ext)
     case OP_EOR:
     case OP_ADD:
     case OP_SUB:
+    case OP_ADDX:
+    case OP_SUBX:
     case OP_ABCD:
     case OP_SBCD:
     case OP_SHIFT:
@@ -1168,6 +1226,10 @@ static bool operate(qm_cpu *cpu, extension *ext)
             value = add(cpu, old, value, size);
         } else if (in->operation == OP_SUB) {
             value = subtract(cpu, old, value, size);
+        } else if (in->operation == OP_ADDX) {
+            value = add_extended(cpu, old, value, size);
+        } else if (in->operation == OP_SUBX) {
+            value = subtract_extended(cpu, old, value, size);
         } else if (in->operation == OP_NEG) {
             value = subtract(cpu, 0, old, size);
         } else if (in->operation == OP_ABCD) {
@@ -1352,6 +1414,8 @@ void qm_cpu_finish(qm_cpu *cpu)
     case OP_EOR:
     case OP_ADD:
     case OP_SUB:
+    case OP_ADDX:
+    case OP_SUBX:
     case OP_CMP:
     case OP_ADDA:
     case OP_SUBA:
