@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#define _POSIX_C_SOURCE 200809L /* setenv */
 /* The retail input and video path through the libretro adapter, on authored
  * content. The adapter object is built with its retail bundle loader renamed to
  * qm_test_load_retail, which installs one of the programs below. Each program

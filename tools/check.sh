@@ -28,8 +28,16 @@ set -- "$@" -I"$source_root/include" -I"$source_root/vendor/z80"
 
 # The vendored Z80 core is compiled once, outside the strict list, with only
 # the two conversion exceptions its upstream code needs. Sanitizer flags in
-# "$@" still reach it.
-"$compiler" "$@" -Wno-implicit-int-conversion -Wno-sign-conversion \
+# "$@" still reach it. Clang and GCC name the implicit conversion warning
+# differently, so the exception follows the compiler that is running.
+conversion_exceptions='-Wno-conversion -Wno-sign-conversion'
+if "$compiler" --version 2>/dev/null | grep -q clang; then
+    conversion_exceptions='-Wno-implicit-int-conversion -Wno-sign-conversion'
+fi
+# -fPIC lets the same object join the shared core; GCC's default PIE is not
+# enough for an external data reference in a shared object.
+# shellcheck disable=SC2086 # conversion_exceptions is two fixed flags.
+"$compiler" "$@" -fPIC $conversion_exceptions \
     -c "$source_root/vendor/z80/z80.c" -o z80.o
 
 # The retail input and video path through the adapter runs first, so a broken

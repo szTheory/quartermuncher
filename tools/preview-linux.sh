@@ -20,7 +20,16 @@ compiler=${CC:-cc}
 archive=quartermuncher-linux-x86_64-preview.tar.gz
 
 set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
-"$compiler" "$@" -O2 -fvisibility=hidden -Ivendor/z80 -Wno-implicit-int-conversion -Wno-sign-conversion \
+# Clang and GCC name the vendored Z80's implicit conversion warning differently,
+# so the vendor-only exception follows the compiler that is running.
+conversion_exceptions='-Wno-conversion -Wno-sign-conversion'
+if "$compiler" --version 2>/dev/null | grep -q clang; then
+    conversion_exceptions='-Wno-implicit-int-conversion -Wno-sign-conversion'
+fi
+# -fPIC lets the object join the shared module; GCC's default PIE is not enough
+# for an external data reference in a shared object.
+# shellcheck disable=SC2086 # conversion_exceptions is two fixed flags.
+"$compiler" "$@" -O2 -fPIC -fvisibility=hidden -Ivendor/z80 $conversion_exceptions \
     -c vendor/z80/z80.c -o "$work/z80.o"
 "$compiler" "$@" -O2 -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
     -Iinclude -Ivendor/libretro -Ivendor/z80 src/qm_cpu.c src/qm_machine.c src/qm_media.c src/qm_video.c \

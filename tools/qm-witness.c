@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#define _POSIX_C_SOURCE 200809L /* setenv */
 /* Judge a core, loaded through the libretro ABI, against one private frame. */
 #include "libretro.h"
 

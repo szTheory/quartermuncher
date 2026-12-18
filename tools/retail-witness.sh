@@ -108,7 +108,16 @@ fi
 core=${QM_WITNESS_CORE:-$work/core.so}
 
 # The vendored Z80 core, compiled once with only its two conversion exceptions.
-compile -Wno-implicit-int-conversion -Wno-sign-conversion \
+# Clang and GCC name the implicit conversion warning differently, so the
+# exception follows the compiler that is running.
+conversion_exceptions='-Wno-conversion -Wno-sign-conversion'
+if "$compiler" --version 2>/dev/null | grep -q clang; then
+    conversion_exceptions='-Wno-implicit-int-conversion -Wno-sign-conversion'
+fi
+# -fPIC lets the same object join the shared core; GCC's default PIE is not
+# enough for an external data reference in a shared object.
+# shellcheck disable=SC2086 # conversion_exceptions is two fixed flags.
+compile -fPIC $conversion_exceptions \
     -c "$root/vendor/z80/z80.c" -o "$work/z80.o"
 
 build_harness()
