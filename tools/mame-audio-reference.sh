@@ -120,6 +120,19 @@ if grep -E ' (WRONG CHECKSUMS|WRONG LENGTH|NOT FOUND)' mame.log | grep -qv '^s22
     printf '%s\n' 'Refused: unexpected ROM warning. See mame.log in the output directory.' >&2
     exit 1
 fi
+# Prove the route's presses reached the guest, as tools/mame-reference.sh does.
+# A route whose presses silently failed would otherwise capture attract audio.
+if [ -n "$presses" ]; then
+    expected_inputs=$(printf '%s\n' "$route" | awk '$1 == "press" { n++ } END { print n + 0 }')
+    if [ ! -f inputs.txt ] || [ "$(wc -l < inputs.txt)" -ne "$expected_inputs" ]; then
+        printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
+        exit 1
+    fi
+    if grep -q '^unseen ' inputs.txt; then
+        printf '%s\n' 'Reference run failed: an input was not seen by the guest.' >&2
+        exit 1
+    fi
+fi
 
 # Validate the fixed 44-byte PCM header byte by byte. Only the two little-endian
 # numeric fields are read as numbers; every field is compared as its byte hex.
