@@ -1173,9 +1173,10 @@ static qm_machine *authored_four_voice_machine(const uint8_t *program,
  * QM_SOUND_RETAIL_GAIN_Q15, an identical retail twin reset to unity and an
  * authored four-voice twin of the same shape prove where the scale applies.
  * Both the YM and the OKI source are live, so the scene distinguishes scaling
- * the int64 sum once from scaling either term. Every unsaturated retail sample
- * must be the half-away-from-zero Q15 scale of its unity twin, and the authored
- * twin must equal the unity twin exactly. */
+ * the int64 sum once from scaling either term; the YM oscillation also drives
+ * the mix negative, exercising the sign branch of the rounding. Every
+ * unsaturated retail sample must be the half-away-from-zero Q15 scale of its
+ * unity twin, and the authored twin must equal the unity twin exactly. */
 static void retail_gain_case(void)
 {
     uint8_t program[PROGRAM_BYTES];
@@ -1205,11 +1206,14 @@ static void retail_gain_case(void)
 
     uint32_t compared = 0;
     uint32_t scaled = 0;
+    uint32_t negative = 0;
     for (size_t i = 0; i < unity_frame.pcm_count; ++i) {
         int16_t base = unity_frame.pcm[i];
         assert(authored_frame.pcm[i] == base);
         if (base == INT16_MAX || base == INT16_MIN)
             continue;
+        if (base < 0)
+            ++negative;
         int16_t expected =
             clamp_sample64(scale_q15_oracle(base, QM_SOUND_RETAIL_GAIN_Q15));
         assert(retail_frame.pcm[i] == expected);
@@ -1219,7 +1223,12 @@ static void retail_gain_case(void)
     }
     assert(compared > 0);
     assert(scaled > 0);
-    printf("retail gain: compared=%u scaled=%u\n", compared, scaled);
+    /* Both signs must be compared, or the half-away-from-zero offset's sign
+     * branch would go unproven: an unconditional positive offset still rounds
+     * positive samples identically. */
+    assert(negative > 0);
+    printf("retail gain: compared=%u scaled=%u negative=%u\n", compared, scaled,
+           negative);
 
     qm_machine_destroy(retail);
     qm_machine_destroy(unity);
