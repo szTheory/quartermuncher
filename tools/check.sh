@@ -104,7 +104,7 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     resampler-anchor:qm_resampler:oki \
     phrase-bounds:qm_oki:oki pin7-divisor:qm_oki:oki \
     ignore-start:qm_oki:oki oki-status:qm_oki:oki \
-    retail-gain:qm_sound_bus:bus; do
+    retail-gain:qm_sound_bus:bus bundle-sound:qm_ffight:ffight; do
     mutant=${case%%:*}
     test_name=${case##*:}
     unit=${case#*:}
@@ -124,6 +124,8 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
         set_test=$source_root/tests/test_ym2151.c
     elif [ "$test_name" = oki ]; then
         set_test=$source_root/tests/test_oki.c
+    elif [ "$test_name" = ffight ]; then
+        set_test=$source_root/tests/test_ffight.c
     else
         set_test=retail-test.o
     fi
@@ -143,8 +145,13 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
         qm_ym2151) ym=mutant.o ;;
         qm_oki) oki=mutant.o ;;
         qm_resampler) resampler=mutant.o ;;
+        qm_ffight) ffight=mutant.o ;;
     esac
-    test "$test_name" = retail || { adapter=; ffight=; }
+    case $test_name in
+        retail) ;;
+        ffight) adapter= ;;
+        *) adapter=; ffight= ;;
+    esac
     { "$compiler" "$@" -Wno-error ${define:+"$define"} -I"$source_root/src" \
             -I"$source_root/tests" -I"$source_root/vendor/z80" \
             -I"$source_root/vendor/libretro" -c mutant.c -o mutant.o &&
