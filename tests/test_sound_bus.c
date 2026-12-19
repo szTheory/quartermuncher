@@ -212,6 +212,28 @@ static int16_t clamp_sample(int32_t value)
     return (int16_t)value;
 }
 
+/* The retail gain's independent oracle: the same unity short-circuit and
+ * half-away-from-zero rounding as the declared contract, written here rather
+ * than borrowed from src/ so the test does not prove the code with itself. */
+static int64_t scale_q15_oracle(int64_t value, int32_t gain_q15)
+{
+    if (gain_q15 == QM_SOUND_GAIN_UNITY_Q15)
+        return value;
+    int64_t scaled = value * (int64_t)gain_q15;
+    scaled += scaled >= 0 ? 16384 : -16384;
+    return scaled / 32768;
+}
+
+/* The one final saturation in the int64 domain. */
+static int16_t clamp_sample64(int64_t value)
+{
+    if (value > INT16_MAX)
+        return INT16_MAX;
+    if (value < INT16_MIN)
+        return INT16_MIN;
+    return (int16_t)value;
+}
+
 /* The declared gains are applied exactly once. The same YM-only program drives
  * the authored backend (no gain, no OKI device) and the four-voice backend with
  * an idle OKI source. At every unsaturated sample the authored PCM is the raw
@@ -1114,6 +1136,83 @@ static qm_machine *four_voice_machine(const uint8_t *program, size_t program_siz
     return machine;
 }
 
+/* The authored four-voice control: an interactive cart, so retail_board() is
+ * false, that explicitly selects the four-voice backend. It shares the backend
+ * with retail content, so it proves the gain is keyed on the content kind and
+ * not on the backend enum. */
+static qm_machine *authored_four_voice_machine(const uint8_t *program,
+                                               size_t program_size)
+{
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    memcpy(cart->program, idle, sizeof(idle));
+    cart->program_size = PROGRAM_BYTES;
+    cart->interactive = true;
+    cart->cps_startup = false;
+    fill_oki_phrase(cart->samples);
+    memcpy(cart->z80, program, program_size);
+    qm_machine_install_cart(machine, cart);
+    qm_machine_set_oki_backend(machine, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    assert(qm_machine_reset(machine));
+    return machine;
+}
+
+/* The retail gain seam end to end: a retail-shaped cart carries
+ * QM_SOUND_RETAIL_GAIN_Q15, an identical retail twin reset to unity and an
+ * authored four-voice twin of the same shape prove where the scale applies.
+ * Every unsaturated retail sample must be the half-away-from-zero Q15 scale of
+ * its unity twin, and the authored twin must equal the unity twin exactly. */
+static void retail_gain_case(void)
+{
+    uint8_t program[32];
+    size_t pc = 0;
+    pc = z80_ld_a_imm(program, pc, 0x80); /* Select sample 0. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_ld_a_imm(program, pc, 0x10); /* Start voice 0 at volume 0. */
+    pc = z80_ld_mem_a(program, pc, 0xf002);
+    pc = z80_halt(program, pc);
+    assert(pc < sizeof(program));
+
+    qm_machine *retail = four_voice_machine(program, pc, true);
+    qm_machine *unity = four_voice_machine(program, pc, true);
+    qm_sound_bus *unity_sound = qm_machine_sound_bus(unity);
+    assert(unity_sound);
+    qm_sound_bus_set_output_gain_q15(unity_sound, QM_SOUND_GAIN_UNITY_Q15);
+    qm_machine *authored = authored_four_voice_machine(program, pc);
+
+    qm_frame retail_frame = {0};
+    qm_frame unity_frame = {0};
+    qm_frame authored_frame = {0};
+    assert(qm_machine_run_frame(retail, 0, &retail_frame));
+    assert(qm_machine_run_frame(unity, 0, &unity_frame));
+    assert(qm_machine_run_frame(authored, 0, &authored_frame));
+    assert(retail_frame.pcm_count == unity_frame.pcm_count);
+    assert(authored_frame.pcm_count == unity_frame.pcm_count);
+
+    uint32_t compared = 0;
+    uint32_t scaled = 0;
+    for (size_t i = 0; i < unity_frame.pcm_count; ++i) {
+        int16_t base = unity_frame.pcm[i];
+        assert(authored_frame.pcm[i] == base);
+        if (base == INT16_MAX || base == INT16_MIN)
+            continue;
+        int16_t expected =
+            clamp_sample64(scale_q15_oracle(base, QM_SOUND_RETAIL_GAIN_Q15));
+        assert(retail_frame.pcm[i] == expected);
+        if (retail_frame.pcm[i] != base)
+            ++scaled;
+        ++compared;
+    }
+    assert(compared > 0);
+    assert(scaled > 0);
+    printf("retail gain: compared=%u scaled=%u\n", compared, scaled);
+
+    qm_machine_destroy(retail);
+    qm_machine_destroy(unity);
+    qm_machine_destroy(authored);
+}
+
 /* The same four-voice machine with the long phrase entry, for a voice that
  * outlives a frame. */
 static qm_machine *four_voice_long_phrase_machine(const uint8_t *program,
@@ -1556,6 +1655,7 @@ int main(void)
     four_voice_muted_case();
     oki_event_ring_case();
     four_voice_gain_case();
+    retail_gain_case();
     mid_playback_pin7_case();
     oki_rate_case();
     return 0;

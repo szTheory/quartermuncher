@@ -103,7 +103,8 @@ for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
     key-on-mask:qm_ym2151:ym2151 resampler-phase:qm_resampler:ym2151 \
     resampler-anchor:qm_resampler:oki \
     phrase-bounds:qm_oki:oki pin7-divisor:qm_oki:oki \
-    ignore-start:qm_oki:oki oki-status:qm_oki:oki; do
+    ignore-start:qm_oki:oki oki-status:qm_oki:oki \
+    retail-gain:qm_sound_bus:bus; do
     mutant=${case%%:*}
     test_name=${case##*:}
     unit=${case#*:}
