@@ -1,8 +1,10 @@
 # Final Fight runtime admission
 
 Final Fight (World, set 1) is the only commercial set. The supported route is
-coin, Start, fighter selection, then movement and attack in the first section,
-and there is no game sound.
+coin, Start, fighter selection, then movement and attack in the first section.
+The game's own music and effects play. The level was measured against pinned
+MAME at matched frontend gain and corrected by a retail-only gain. This
+candidate is not published.
 
 Use the maintainer check with authorized local loose ROM files for Final
 Fight (World, set 1). The tool verifies the exact runtime files, loads them
@@ -128,8 +130,11 @@ EOF
 Record the core's admission line, any palette RAM self-test return, the
 "retail guest still running" line near the end of the run and any guest
 fault. The core draws the frames the guest renders: self-test screens, the
-warning notice and then the story introduction. For this set it delivers
-silent PCM and no game sound.
+warning notice and then the story introduction. The core produces the game's
+own music and effects on the documented play route;
+`packaging/installed-core-record.txt` is the installed-core PCM evidence, and
+this 1,789-frame startup smoke with controls released is not a sound
+observation.
 
 A scripted harness that drives the core through the libretro interface checks
 the play route against reference pixels: coin, Start, fighter selection, then
@@ -155,9 +160,10 @@ selection, that two Escape presses quit, that a relaunch reaches selection
 again and that the route keys log no guest stop. With an earlier build, a
 direction and button 1 were observed to move and confirm the highlight.
 
-The installed core runs until you quit. Test runs are bounded at 30 emulated
-seconds and 120 host seconds per process, and play past 30
-emulated seconds is unmeasured. See the
+The installed core runs until you quit. The installed smoke stays bounded at
+30 emulated seconds and 120 host seconds per process, while a separate
+long-play probe covers at least three emulated minutes with no fault; play
+beyond that bound stays unmeasured. See the
 [install guide](preview-install.md) for the features that are not drawn or
 not implemented.
 

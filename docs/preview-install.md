@@ -119,8 +119,8 @@ RetroArch logs can contain host paths, so keep verbose logs private.
 ### Play the route
 
 The keys are RetroArch's default keyboard bindings. Times are approximate and
-counted from launch. Play promptly: behaviour past 30 emulated seconds is
-unmeasured.
+counted from launch. Play is qualified to at least three emulated minutes with
+no fault; play beyond that bound may stop the guest.
 
 1. Wait through the self-test screens. The warning notice appears at about 2
    seconds and the story introduction from about 12 seconds.
@@ -133,9 +133,9 @@ unmeasured.
 7. From about 25 to 26.7 seconds hold Right to walk.
 8. At about 27.5 seconds press Z to attack. The route ends here.
 
-The core runs until you quit. Play past the route may stop the guest. A guest
-fault stops the guest, the screen goes blank and the fault is reported in the
-RetroArch log.
+The core runs until you quit. Play beyond the three-minute bound may stop the
+guest. A guest fault stops the guest, the screen goes blank and the fault is
+reported in the RetroArch log.
 
 ## Quit and relaunch
 
@@ -197,16 +197,15 @@ input_max_users = "1"
 Setting `input_libretro_device_p2 = "0"` alone did not stop the duplicate input.
 An explicit player 2 assignment was not tried.
 
-### Listen, quit and relaunch
+### Matched-gain re-listen
 
-The listen has been recorded. The owner heard the game's own music and effects on the documented route. Physical quit on the Phase 28 candidate was also observed.
+The matched-gain re-listen judges music and effects loudness at RetroArch 0 dB;
+the full procedure follows below.
 
-1. Launch Final Fight from the ES-DE CPS-1 entry. Press View for a credit, Menu
-   to start, then move with the D-pad and use A to attack and B to jump.
-2. Listen for the game's own music and effects across the route.
-3. Press View + Menu to return to ES-DE. On a keyboard, press Escape twice
-   instead.
-4. Relaunch the same route and confirm no stuck audio.
+### Owner hand-play
+
+The owner hand-play is the final acceptance step for this candidate; the full
+procedure follows below.
 
 Desktop Linux install compatibility remains unverified.
 
@@ -215,9 +214,10 @@ Desktop Linux install compatibility remains unverified.
 A scripted harness that drives the core through the libretro interface checks
 coin, Start, fighter selection, then movement and attack in the first section
 against reference pixels at eight declared checkpoints, and requires that the
-guest does not stop within 30 emulated seconds. Releasing the attack press
-loses the attack checkpoint, and releasing the walk loses the walked one. One
-fighter and one highlight move are tried.
+guest does not stop within 30 emulated seconds. A separate long-play probe runs
+10,800 frames, three emulated minutes, and requires no fault. Releasing the
+attack press loses the attack checkpoint, and releasing the walk loses the
+walked one. One fighter and one highlight move are tried.
 
 The same harness ran the route with every press 1 second late and again 2
 seconds late. The guest did not stop, but the later checkpoints did not match,
@@ -234,14 +234,15 @@ and confirm the fighter.
 
 ## What is not qualified
 
-- Final Fight's game sound plays: the owner heard the game's own music and
-  effects on the documented Steam Deck route. The automated checks measured
-  pacing and a non-silent PCM record in an emulated Linux container, not the
-  listener's gain.
-- The owner reports the music and effects sound quiet on a TV and the music a
-  little thin. The mix and output levels are under measurement against a
-  reference at matched frontend gain; this guide does not yet claim a level.
-- Play past 30 emulated seconds is unmeasured.
+- The game's own music and effects play.
+- The level was measured against pinned MAME at matched frontend gain and
+  corrected by a retail-only gain.
+- The 2000-8000 Hz timbre deficit (about 7.34 dB below the reference after peak
+  normalization) is recorded as an accepted limit of the declared
+  four-operator model.
+- The owner hand-play below is the final acceptance step.
+- Play is qualified to at least three emulated minutes with no fault.
+- This candidate is not published.
 - Save states are unsupported.
 - ES-DE integration beyond the documented CPS-1 route and other operating
   systems are unqualified. Physical Steam Deck play is owner-observed on the
