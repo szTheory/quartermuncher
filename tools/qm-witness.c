@@ -18,6 +18,7 @@ enum {
     FRAME_BYTES = PIXELS * 4,
     FRAME_LIMIT = 1789,
     PROBE_LIMIT = 3600,
+    LONG_PLAY_LIMIT = 10800,
     CONTENT_LIMIT = 0x350008, /* The prepared bundle is the largest content. */
     PRESS_LIMIT = 64,
     MARK_LIMIT = 16,
@@ -310,7 +311,7 @@ static bool parse_press(char *const *word, size_t words)
     };
     unsigned long first, last;
     if (words != 4 || press_count == PRESS_LIMIT || !parse_count(word[2], &first) ||
-        !parse_count(word[3], &last) || first < 1 || first > last || last > PROBE_LIMIT)
+        !parse_count(word[3], &last) || first < 1 || first > last || last > LONG_PLAY_LIMIT)
         return false;
     for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
         if (strcmp(word[1], controls[i].name) != 0)
@@ -387,9 +388,10 @@ static bool read_route(const char *path)
     return ok;
 }
 
-/* A press may schedule the full probe window, but a mode that runs a fixed
- * 1,789-frame bound must still refuse a press it can never reach. The parser
- * admits up to PROBE_LIMIT; each bounded mode applies its own run bound. */
+/* A press may schedule the full long-play window, but a mode that runs a fixed
+ * bound must still refuse a press it can never reach. The parser admits up to
+ * LONG_PLAY_LIMIT; each bounded mode applies its own run bound, and the long
+ * mode applies LONG_PLAY_LIMIT. */
 static bool route_fits(unsigned long limit)
 {
     for (size_t i = 0; i < press_count; ++i) {

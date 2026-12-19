@@ -30,21 +30,26 @@ case "$4" in
         ;;
 esac
 count=3600
+# The capture still runs the fixed 3,600-frame reference. The validator admits
+# the declared long-play press bound, while marks stay inside the run.
+run_frames=$count
+press_limit=10800
 
 # A route holds "press CONTROL FIRST LAST" and "mark NAME FRAME FIRST LAST"
 # lines, blank lines and # comments. It is read before any directory change.
 route=
 if [ "$#" -eq 5 ]; then
-    if ! { [ -f "$5" ] && [ -r "$5" ] && route=$(LC_ALL=C awk '
-        function frame(s) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= 3600 }
+    if ! { [ -f "$5" ] && [ -r "$5" ] && route=$(LC_ALL=C awk -v press_limit="$press_limit" -v mark_limit=3600 '
+        function bounded(s, limit) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= limit }
         /^#/ || NF == 0 { next }
         $1 == "press" && NF == 4 && $2 ~ /^(coin|start|up|down|left|right|b1|b2)$/ &&
-            frame($3) && frame($4) && $3 + 0 <= $4 + 0 {
+            bounded($3, press_limit) && bounded($4, press_limit) && $3 + 0 <= $4 + 0 {
             print "press", $2, $3 + 0, $4 + 0
             next
         }
         $1 == "mark" && NF == 5 && $2 ~ /^[a-z0-9-]+$/ && !($2 in names) &&
-            frame($3) && frame($4) && frame($5) && $4 + 0 <= $3 + 0 && $3 + 0 <= $5 + 0 {
+            bounded($3, mark_limit) && bounded($4, mark_limit) && bounded($5, mark_limit) &&
+            $4 + 0 <= $3 + 0 && $3 + 0 <= $5 + 0 {
             names[$2] = 1
             marks++
             print "mark", $2, $3 + 0, $4 + 0, $5 + 0
@@ -109,10 +114,10 @@ if ! cd -- "$3" 2>/dev/null; then
     exit 2
 fi
 
-frames=3600
+frames=$run_frames
 presses=
 if [ -n "$route" ]; then
-    presses=$(printf '%s\n' "$route" | awk '$1 == "press" { printf "%s:%s-%s,", $2, $3, $4 }')
+    presses=$(printf '%s\n' "$route" | awk -v run_frames="$run_frames" '$1 == "press" && $3 + 0 <= run_frames { printf "%s:%s-%s,", $2, $3, $4 }')
     frames=$frames$(printf '%s\n' "$route" | awk '$1 == "mark" { printf ",%s", $3 }')
 fi
 
@@ -144,7 +149,7 @@ fi
 # Prove the route's presses reached the guest, as tools/mame-reference.sh does.
 # A route whose presses silently failed would otherwise capture attract audio.
 if [ -n "$presses" ]; then
-    expected_inputs=$(printf '%s\n' "$route" | awk '$1 == "press" { n++ } END { print n + 0 }')
+    expected_inputs=$(printf '%s\n' "$route" | awk -v run_frames="$run_frames" '$1 == "press" && $3 + 0 <= run_frames { n++ } END { print n + 0 }')
     if [ ! -f inputs.txt ] || [ "$(wc -l < inputs.txt)" -ne "$expected_inputs" ]; then
         printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
         exit 1

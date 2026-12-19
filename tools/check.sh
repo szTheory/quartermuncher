@@ -319,10 +319,17 @@ expect_recipe_refusal()
     test "$status" -eq 2 && test "$(cat recipe-diagnostic)" = "$expected" ||
         { cat recipe-diagnostic >&2; return 1; }
 }
-for bad in 'press jump 10 20' 'press coin 10 3601' 'press coin 20 10'; do
+for bad in 'press jump 10 20' 'press coin 10 10801' 'press coin 20 10'; do
     printf '%s\nmark authored 5 1 9\n' "$bad" > bad.route
     expect_recipe_refusal 'Refused: bad route file.' "$work/recipe-out" 1 "$work/bad.route"
 done
+# The mark bound stays at the reference run, while a press at the declared
+# long-play bound is admitted and reaches the digest refusal.
+printf '%s\n' 'mark a 3601 1 3601' > bad.route
+expect_recipe_refusal 'Refused: bad route file.' "$work/recipe-out" 1 "$work/bad.route"
+printf '%s\n' 'press coin 10 10800' 'mark authored 5 1 9' > long-bound.route
+expect_recipe_refusal 'Refused: not the pinned MAME executable.' "$work/recipe-out" 1 \
+    "$work/long-bound.route"
 mkdir recipe-used
 : > recipe-used/kept
 expect_recipe_refusal 'Refused: the output directory is not empty.' "$work/recipe-used" 1
@@ -331,6 +338,20 @@ for route in "$source_root"/tools/*.route; do
 done
 test ! -e recipe-out
 printf '%s\n' 'reference recipe refusals passed'
+# The audio recipe validates the same committed routes before it checks the
+# MAME digest, so every one must reach that refusal, not a route refusal.
+printf '#!/bin/sh\nexit 0\n' > authored-mame-exec
+chmod +x authored-mame-exec
+for route in "$source_root"/tools/*.route; do
+    status=0
+    "$source_root/tools/mame-audio-reference.sh" "$work/authored-mame-exec" "$work" \
+        "$work/audio-recipe-out" 3600 "$route" > audio-recipe-diagnostic 2>&1 || status=$?
+    test "$status" -eq 2 &&
+        test "$(cat audio-recipe-diagnostic)" = 'Refused: not the pinned MAME executable.' ||
+        { cat audio-recipe-diagnostic >&2; exit 1; }
+done
+test ! -e audio-recipe-out
+printf '%s\n' 'audio reference recipe route accepted'
 
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" -I"$source_root/vendor/libretro" --analyze -Xanalyzer -analyzer-werror \
