@@ -32,6 +32,26 @@ static const struct {
     {UINT32_C(0x72e1e135), "81af4076f0a5b25421e28033efb4ab38452a9d3b"}
 };
 
+/* The full-bundle sound fixture changes four members. The other eight reuse
+ * fixture_digests; an all-zero entry means "use the shared digest". */
+static const struct {
+    uint32_t crc32;
+    const char *sha1;
+} sound_digests[QM_FFIGHT_COUNT] = {
+    {UINT32_C(0x3fa81651), "25d99100cc4f1567fd2e45d72bcbd14756b246a8"},
+    {UINT32_C(0xd98a9e83), "e905be928d8715691c6baea2585ff64f247ce491"},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {UINT32_C(0xdea100b8), "06d62b12921b988d0307fbde1aa66864ef1b7b70"},
+    {UINT32_C(0x80f8f611), "71289ae4f2aeec2456a3c49c37a30900f7f3488e"},
+    {0, NULL}
+};
+
 static void make_member(uint8_t *data, size_t index, size_t size)
 {
     static const uint8_t vector_even[] = {0x00, 0x80, 0x00, 0x00};
@@ -676,8 +696,81 @@ static void test_silence_after_diagnostic(void)
     qm_machine_destroy(machine);
 }
 
+/* The authored twelve-member bundle runs through the same validate, assemble,
+ * install, reset and sound-bus path the retail loader uses, so a member-split
+ * regression fails here without private media. The production digest table is
+ * not consulted: authored specs are passed to the loader's own validation seam. */
+static void test_full_bundle_sound(void)
+{
+    static const uint8_t z80_program[] = {
+        0x3e, 0x80,             /* LD A,0x80: select sample 0. */
+        0x32, 0x02, 0xf0,       /* LD (0xF002),A. */
+        0x3e, 0x10,             /* LD A,0x10: voice 0, volume 0. */
+        0x32, 0x02, 0xf0,       /* LD (0xF002),A. */
+        0x76                    /* HALT. */
+    };
+    qm_ffight_spec specs[QM_FFIGHT_COUNT];
+    qm_ffight_member members[QM_FFIGHT_COUNT];
+    uint8_t *buffers[QM_FFIGHT_COUNT];
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i) {
+        assert(qm_ffight_specs[i].size == sizes[i]);
+        buffers[i] = malloc(sizes[i]);
+        assert(buffers[i]);
+        make_member(buffers[i], i, sizes[i]);
+        uint32_t crc32 = sound_digests[i].sha1 ? sound_digests[i].crc32
+                                               : fixture_digests[i].crc32;
+        const char *sha1 = sound_digests[i].sha1 ? sound_digests[i].sha1
+                                                 : fixture_digests[i].sha1;
+        specs[i] = (qm_ffight_spec){qm_ffight_specs[i].name, sizes[i], crc32, sha1};
+        members[i] = (qm_ffight_member){qm_ffight_specs[i].name, buffers[i], sizes[i]};
+    }
+    /* BRA.s * at the reset PC 8: program[8..9] is member 0/1 offset 4. */
+    buffers[0][4] = 0x60;
+    buffers[1][4] = 0xfe;
+    memcpy(buffers[9], z80_program, sizeof(z80_program));
+    /* Sample 0 phrase: zero the entry, start 16, stop 79, then the data. */
+    memset(buffers[10], 0, 8);
+    buffers[10][2] = 16;
+    buffers[10][5] = 79;
+    for (size_t i = 16; i < 80; ++i)
+        buffers[10][i] = (i & 4u) != 0u ? 0x99 : 0x11;
+
+    const uint8_t *ordered[QM_FFIGHT_COUNT];
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_OK);
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    qm_ffight_assemble(cart, ordered);
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+    assert(memcmp(cart->z80, z80_program, sizeof(z80_program)) == 0);
+    assert(cart->samples[2] == 16 && cart->samples[5] == 79);
+
+    qm_frame frame;
+    uint64_t samples = 0;
+    uint64_t nonzero = 0;
+    int peak = 0;
+    for (unsigned i = 1; i <= 30; ++i) {
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        expect_sound(&frame, i, &samples, &nonzero, &peak);
+    }
+    assert(nonzero > 0);
+    assert(peak > 0 && peak <= INT16_MAX);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.clip_run_max <= QM_SOUND_CLIP_RUN_LIMIT);
+    assert(state.oki_writes == 2);
+    assert(state.oki_first_cmd_frame == 1);
+    assert(state.oki_nonzero > 0);
+    printf("bundle sound: nonzero=%llu peak=%d clip_run_max=%u oki_writes=%u\n",
+           (unsigned long long)nonzero, peak, state.clip_run_max, state.oki_writes);
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
+        free(buffers[i]);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
+    test_full_bundle_sound();
     test_retail_frame();
     test_retail_sound_frame();
     test_silence_after_diagnostic();
