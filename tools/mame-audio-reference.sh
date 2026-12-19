@@ -21,8 +21,8 @@ case "$4" in
         exit 2
         ;;
 esac
-if [ "$4" -lt 1 ] || [ "$4" -gt 3600 ]; then
-    printf '%s\n' 'Refused: frame count is outside 1..3600.' >&2
+if [ "$4" -ne 3600 ]; then
+    printf '%s\n' 'Refused: the capture runs the fixed 3,600-frame route.' >&2
     exit 2
 fi
 
