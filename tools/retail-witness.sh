@@ -34,6 +34,10 @@ if [ "${1:-}" = --route ]; then
     esac
 fi
 
+# Every harness process gets 120 host seconds at the 3,600-frame modes. The
+# long-play probe scales this with its declared frame count (see --probe-long).
+timeout_seconds=120
+
 case "${1:-}" in
     --authored) [ "$#" -eq 1 ] || usage ;;
     --sweep) [ "$#" -eq 4 ] && [ -n "$2" ] || usage ;;
@@ -71,6 +75,14 @@ case "${1:-}" in
         if [ "${#3}" -gt 5 ] || [ "$3" -gt 10800 ]; then
             printf '%s\n' 'long probe frame cap refused' >&2
             exit 2
+        fi
+        # The long mode may run three times the bounded modes' frames, so its
+        # host bound scales with the count at the same 120 s per 3,600 frames
+        # (360 s at the 10,800-frame bound). A slower host cannot kill a run the
+        # mode is declared to support.
+        timeout_seconds=$(( $3 / 30 ))
+        if [ "$timeout_seconds" -lt 120 ]; then
+            timeout_seconds=120
         fi
         ;;
     --oki-trace)
@@ -154,12 +166,13 @@ checkpoint()
     timeout 120s "$work/qm-checkpoint" "$@"
 }
 
-# witness CONTENT MODE...: every harness process has the same host limit.
+# witness CONTENT MODE...: every harness process has the same host limit, which
+# the long-play mode raises in proportion to its frame count.
 witness()
 {
     content=$1
     shift
-    timeout 120s "$work/qm-witness" "$core" "$content" "$@"
+    timeout "${timeout_seconds}s" "$work/qm-witness" "$core" "$content" "$@"
 }
 
 # expect STATUS LINE CONTENT MODE...: print LINE only for the expected status.
