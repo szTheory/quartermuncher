@@ -10,6 +10,9 @@ The reference is mono 16-bit 48 kHz. The core dump is interleaved stereo
 s16le at 48 kHz. Both determinism pairs must agree byte for byte before any
 measurement is printed. Standard output holds only path-free key=value lines.
 
+Band shares are scale-invariant: each share is a band's power divided by the
+sum of the four bands' power, so the peak normalization cancels in the ratio.
+
 Exit status is 0 for a completed comparison even when a tolerance fails, 2
 for a refusal, usage error or malformed input, and 1 for an operational
 failure such as an unreadable file.
@@ -34,6 +37,14 @@ BANDS = ((20, 200), (200, 2000), (2000, 8000), (8000, 20000))
 WELCH_SEGMENT = 4096
 WELCH_HOP = 2048
 FILE_LIMIT = 1 << 26
+
+WELCH_WINDOW = tuple(0.5 - 0.5 * math.cos(2.0 * math.pi * index / WELCH_SEGMENT)
+                     for index in range(WELCH_SEGMENT))
+BIN_BANDS = tuple(
+    next((position for position, (low, high) in enumerate(BANDS)
+          if low <= (index + 0.5) * SAMPLE_RATE / WELCH_SEGMENT < high), None)
+    for index in range(WELCH_SEGMENT // 2 + 1))
+FFT_STAGES = {}
 
 USAGE = ("usage: audio-compare.py --reference R1 R2 --core C1 C2 --sound PATH"
          " | --self-test")
@@ -131,6 +142,99 @@ def dbfs(value):
     return 20.0 * math.log10(value / 32768.0)
 
 
+def fft_stages(count):
+    stages = []
+    size = 2
+    while size <= count:
+        half = size // 2
+        angle = -2.0 * math.pi / size
+        stages.append((size, half,
+                       [complex(math.cos(angle * index), math.sin(angle * index))
+                        for index in range(half)]))
+        size <<= 1
+    return stages
+
+
+def fft(values):
+    count = len(values)
+    data = [complex(value, 0.0) for value in values]
+    target = 0
+    for index in range(1, count):
+        bit = count >> 1
+        while target & bit:
+            target ^= bit
+            bit >>= 1
+        target |= bit
+        if index < target:
+            data[index], data[target] = data[target], data[index]
+    stages = FFT_STAGES.get(count)
+    if stages is None:
+        stages = fft_stages(count)
+        FFT_STAGES[count] = stages
+    for size, half, twiddle in stages:
+        for start in range(0, count, size):
+            for index in range(half):
+                even = data[start + index]
+                odd = data[start + index + half] * twiddle[index]
+                data[start + index] = even + odd
+                data[start + index + half] = even - odd
+    return data
+
+
+def welch_powers(mono, peak):
+    scale = 1.0 / peak
+    powers = [0.0, 0.0, 0.0, 0.0]
+    start = 0
+    while start + WELCH_SEGMENT <= len(mono):
+        segment = mono[start:start + WELCH_SEGMENT]
+        mean = sum(segment) / WELCH_SEGMENT
+        transformed = fft([(segment[index] - mean) * WELCH_WINDOW[index] * scale
+                           for index in range(WELCH_SEGMENT)])
+        for index, band in enumerate(BIN_BANDS):
+            if band is not None:
+                value = transformed[index]
+                powers[band] += value.real * value.real + value.imag * value.imag
+        start += WELCH_HOP
+    return powers
+
+
+def band_shares(samples, count, channels):
+    if count < WELCH_SEGMENT:
+        raise Refused("the captures are too short for the band analysis")
+    if channels == 1:
+        mono = [float(samples[index]) for index in range(count)]
+    else:
+        mono = [(samples[2 * index] + samples[2 * index + 1]) / 2.0
+                for index in range(count)]
+    peak = max(abs(value) for value in mono)
+    if peak == 0.0:
+        raise Refused("a capture is silent")
+    powers = welch_powers(mono, peak)
+    total = sum(powers)
+    if total == 0.0:
+        raise Refused("a band carries no energy")
+    return [power / total for power in powers]
+
+
+def band_lines(reference_shares, core_shares):
+    lines = []
+    deltas = []
+    for index, (low, high) in enumerate(BANDS):
+        reference_share = reference_shares[index]
+        core_share = core_shares[index]
+        if reference_share == 0.0 or core_share == 0.0:
+            raise Refused("a band carries no energy")
+        delta = 10.0 * math.log10(core_share / reference_share)
+        deltas.append(delta)
+        passed = abs(delta) <= BAND_TOLERANCE_DB
+        lines.append(
+            f"band {low}-{high} reference_share={reference_share:.6f}"
+            f" core_share={core_share:.6f} delta_db={delta:+.2f}"
+            f" tolerance_db={BAND_TOLERANCE_DB}"
+            f" band={'pass' if passed else 'fail'}")
+    return lines, deltas
+
+
 def compare(reference_a, reference_b, core_a, core_b, sound):
     if same_file(reference_a, reference_b) or same_file(core_a, core_b):
         raise Refused("a determinism pair names the same file")
@@ -139,7 +243,6 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
     reference_digest_b, reference_b_samples = read_reference(reference_b)
     core_digest_a, core_a_samples = read_core(core_a)
     core_digest_b, core_b_samples = read_core(core_b)
-    bounded_read(sound)
 
     for samples in (reference_a_samples, reference_b_samples):
         if not any(samples):
@@ -159,6 +262,8 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
     if abs(difference) > LENGTH_TOLERANCE:
         raise Refused("the captures differ in length beyond one frame")
 
+    bounded_read(sound)
+
     compared = min(reference_total, core_total)
     reference_peak, reference_energy = reference_level(reference_a_samples,
                                                        compared)
@@ -172,8 +277,15 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
     core_rms_db = dbfs(core_rms)
     peak_delta = core_peak_db - reference_peak_db
     rms_delta = core_rms_db - reference_rms_db
+    level_pass = (abs(peak_delta) <= PEAK_TOLERANCE_DB
+                  and abs(rms_delta) <= RMS_TOLERANCE_DB)
 
-    return [
+    reference_shares = band_shares(reference_a_samples, compared, 1)
+    core_shares = band_shares(core_a_samples, compared, 2)
+    bands, band_deltas = band_lines(reference_shares, core_shares)
+    band_pass = all(abs(delta) <= BAND_TOLERANCE_DB for delta in band_deltas)
+
+    record = [
         "determinism reference=identical core=identical",
         f"reference channels=1 rate={SAMPLE_RATE} samples={reference_total}",
         f"core channels=2 rate={SAMPLE_RATE} samples={core_total}"
@@ -192,6 +304,10 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
         f"delta rms_db={rms_delta:+.2f} tolerance_db={RMS_TOLERANCE_DB}"
         f" rms={'pass' if abs(rms_delta) <= RMS_TOLERANCE_DB else 'fail'}",
     ]
+    record.extend(bands)
+    record.append(f"verdict level={'pass' if level_pass else 'fail'}"
+                  f" band={'pass' if band_pass else 'fail'}")
+    return record
 
 
 def write_wav(path, samples):
@@ -220,17 +336,31 @@ def remove_tree(path):
     os.rmdir(path)
 
 
+def interleave(values):
+    result = []
+    for value in values:
+        result.append(value)
+        result.append(value)
+    return result
+
+
 def build_fixtures(directory):
     tone = [int(round(8000 * math.sin(2.0 * math.pi * 440.0 * index
                                       / SAMPLE_RATE)))
             for index in range(SAMPLE_RATE // 2)]
+    tone_1k = [int(round(8000 * math.sin(2.0 * math.pi * 1000.0 * index
+                                       / SAMPLE_RATE)))
+               for index in range(SAMPLE_RATE // 2)]
+    tone_4k = [int(round(8000 * math.sin(2.0 * math.pi * 4000.0 * index
+                                       / SAMPLE_RATE)))
+               for index in range(SAMPLE_RATE // 2)]
     silence = [0] * len(tone)
-    stereo = []
-    for value in tone:
-        stereo.append(value)
-        stereo.append(value)
+    stereo = interleave(tone)
+    tone_stereo = interleave(tone_1k)
+    shift_stereo = interleave(tone_4k)
     gain = 10.0 ** (3.0 / 20.0)
     louder = [int(round(value * gain)) for value in stereo]
+    tone_louder = [int(round(value * gain)) for value in tone_stereo]
 
     paths = {
         "reference_a": os.path.join(directory, "reference-a.wav"),
@@ -241,6 +371,14 @@ def build_fixtures(directory):
         "core_b": os.path.join(directory, "core-b.pcm"),
         "core_gain_a": os.path.join(directory, "core-gain-a.pcm"),
         "core_gain_b": os.path.join(directory, "core-gain-b.pcm"),
+        "reference_tone_a": os.path.join(directory, "reference-tone-a.wav"),
+        "reference_tone_b": os.path.join(directory, "reference-tone-b.wav"),
+        "core_tone_a": os.path.join(directory, "core-tone-a.pcm"),
+        "core_tone_b": os.path.join(directory, "core-tone-b.pcm"),
+        "core_tone_gain_a": os.path.join(directory, "core-tone-gain-a.pcm"),
+        "core_tone_gain_b": os.path.join(directory, "core-tone-gain-b.pcm"),
+        "core_tone_shift_a": os.path.join(directory, "core-tone-shift-a.pcm"),
+        "core_tone_shift_b": os.path.join(directory, "core-tone-shift-b.pcm"),
         "sound": os.path.join(directory, "sound.txt"),
     }
     write_wav(paths["reference_a"], tone)
@@ -251,6 +389,14 @@ def build_fixtures(directory):
     write_core(paths["core_b"], stereo)
     write_core(paths["core_gain_a"], louder)
     write_core(paths["core_gain_b"], louder)
+    write_wav(paths["reference_tone_a"], tone_1k)
+    write_wav(paths["reference_tone_b"], tone_1k)
+    write_core(paths["core_tone_a"], tone_stereo)
+    write_core(paths["core_tone_b"], tone_stereo)
+    write_core(paths["core_tone_gain_a"], tone_louder)
+    write_core(paths["core_tone_gain_b"], tone_louder)
+    write_core(paths["core_tone_shift_a"], shift_stereo)
+    write_core(paths["core_tone_shift_b"], shift_stereo)
     with open(paths["sound"], "w", encoding="ascii") as stream:
         stream.write("S 1 pc=000000 irq=0 ymreg=20 ymdata=e0\n")
     return paths
@@ -326,6 +472,60 @@ def control_identical_input_refused(paths):
         raise AssertionError("an identical input was not refused")
 
 
+def control_band_tone_placement(paths):
+    lines = compare(paths["reference_tone_a"], paths["reference_tone_b"],
+                    paths["core_tone_a"], paths["core_tone_b"], paths["sound"])
+    band = next(line for line in lines if line.startswith("band 200-2000 "))
+    share = float(band.split("reference_share=")[1].split()[0])
+    if share <= 0.99:
+        raise AssertionError("a 1 kHz tone did not concentrate in 200-2000")
+
+
+def control_band_flat(paths):
+    lines = compare(paths["reference_tone_a"], paths["reference_tone_b"],
+                    paths["core_tone_a"], paths["core_tone_b"], paths["sound"])
+    bands = [line for line in lines if line.startswith("band ")]
+    if len(bands) != 4:
+        raise AssertionError("an identical pair did not give four band lines")
+    for line in bands:
+        delta = float(line.split("delta_db=")[1].split()[0])
+        if abs(delta) > 0.005:
+            raise AssertionError("an identical pair did not give a 0.00 dB delta")
+        if "band=pass" not in line:
+            raise AssertionError("an identical pair did not pass a band")
+    verdict = next(line for line in lines if line.startswith("verdict "))
+    if "band=pass" not in verdict:
+        raise AssertionError("the verdict did not pass the band check")
+
+
+def control_band_tone_shift(paths):
+    lines = compare(paths["reference_tone_a"], paths["reference_tone_b"],
+                    paths["core_tone_shift_a"], paths["core_tone_shift_b"],
+                    paths["sound"])
+    failed = {}
+    for line in lines:
+        if line.startswith("band "):
+            failed[line.split()[1]] = "band=fail" in line
+    for label in ("200-2000", "2000-8000"):
+        if not failed.get(label, False):
+            raise AssertionError("a tone shift did not fail the band tolerance")
+
+
+def control_band_gain_invariance(paths):
+    lines = compare(paths["reference_tone_a"], paths["reference_tone_b"],
+                    paths["core_tone_gain_a"], paths["core_tone_gain_b"],
+                    paths["sound"])
+    bands = [line for line in lines if line.startswith("band ")]
+    if len(bands) != 4:
+        raise AssertionError("a +3 dB core did not give four band lines")
+    for line in bands:
+        if "band=pass" not in line:
+            raise AssertionError("a +3 dB core failed a band tolerance")
+    verdict = next(line for line in lines if line.startswith("verdict "))
+    if "band=pass" not in verdict:
+        raise AssertionError("a +3 dB core failed the band verdict")
+
+
 def self_test():
     directory = tempfile.mkdtemp(prefix="audio-compare-")
     try:
@@ -336,6 +536,10 @@ def self_test():
             ("silent-refused", control_silent_refused),
             ("level-gain", control_level_gain),
             ("identical-input-refused", control_identical_input_refused),
+            ("band-tone-placement", control_band_tone_placement),
+            ("band-flat", control_band_flat),
+            ("band-tone-shift", control_band_tone_shift),
+            ("band-gain-invariance", control_band_gain_invariance),
         )
         for name, control in controls:
             try:
