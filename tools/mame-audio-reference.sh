@@ -1,0 +1,144 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+set -eu
+if [ "$#" -ne 4 ] && [ "$#" -ne 5 ]; then
+    printf '%s\n' 'usage: tools/mame-audio-reference.sh MAME ROM_DIRECTORY NEW_OUTPUT_DIRECTORY FRAMES [ROUTE]' >&2
+    exit 2
+fi
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+
+if [ ! -f "$1" ]; then
+    printf '%s\n' 'Refused: the MAME executable is missing.' >&2
+    exit 2
+fi
+if [ ! -d "$2" ]; then
+    printf '%s\n' 'Refused: the ROM directory is missing.' >&2
+    exit 2
+fi
+case "$4" in
+    ''|*[!0-9]*)
+        printf '%s\n' 'Refused: frame count is not a number.' >&2
+        exit 2
+        ;;
+esac
+if [ "$4" -lt 1 ] || [ "$4" -gt 3600 ]; then
+    printf '%s\n' 'Refused: frame count is outside 1..3600.' >&2
+    exit 2
+fi
+
+# A route holds "press CONTROL FIRST LAST" and "mark NAME FRAME FIRST LAST"
+# lines, blank lines and # comments. It is read before any directory change.
+route=
+if [ "$#" -eq 5 ]; then
+    if ! { [ -f "$5" ] && [ -r "$5" ] && route=$(LC_ALL=C awk '
+        function frame(s) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= 3600 }
+        /^#/ || NF == 0 { next }
+        $1 == "press" && NF == 4 && $2 ~ /^(coin|start|up|down|left|right|b1|b2)$/ &&
+            frame($3) && frame($4) && $3 + 0 <= $4 + 0 {
+            print "press", $2, $3 + 0, $4 + 0
+            next
+        }
+        $1 == "mark" && NF == 5 && $2 ~ /^[a-z0-9-]+$/ && !($2 in names) &&
+            frame($3) && frame($4) && frame($5) && $4 + 0 <= $3 + 0 && $3 + 0 <= $5 + 0 {
+            names[$2] = 1
+            marks++
+            print "mark", $2, $3 + 0, $4 + 0, $5 + 0
+            next
+        }
+        { bad = 1; exit }
+        END { if (bad || !marks) exit 1 }
+    ' < "$5"); }; then
+        printf '%s\n' 'Refused: bad route file.' >&2
+        exit 2
+    fi
+fi
+if [ -d "$3" ] && [ -n "$(ls -A -- "$3")" ]; then
+    printf '%s\n' 'Refused: the output directory is not empty.' >&2
+    exit 2
+fi
+expected=3d0509c9a5d6c6a46b7bd03eac204f1887698c208a1ac87065c1490e40c0abfb
+mame=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
+roms=$(CDPATH='' cd -- "$2" && pwd)
+if command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum < "$mame" | cut -d' ' -f1)
+else
+    actual=$(shasum -a 256 < "$mame" | cut -d' ' -f1)
+fi
+if [ "$actual" != "$expected" ]; then
+    printf '%s\n' 'Refused: not the pinned MAME executable.' >&2
+    exit 2
+fi
+mkdir -p -- "$3"
+cd -- "$3"
+
+count=$4
+frames=$4
+presses=
+if [ -n "$route" ]; then
+    presses=$(printf '%s\n' "$route" | awk '$1 == "press" { printf "%s:%s-%s,", $2, $3, $4 }')
+    frames=$frames$(printf '%s\n' "$route" | awk '$1 == "mark" { printf ",%s", $3 }')
+fi
+
+status=0
+QM_REF_ROUTE=$presses QM_REF_FRAMES=$frames SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    timeout -k 1s 220s "$mame" ffight -rompath "$roms" \
+    -noreadconfig -nowriteconfig -noautosave -nocheat -noplugins \
+    -video none -sound none -nothrottle -seconds_to_run 62 \
+    -keyboardprovider none -joystickprovider none -mouseprovider none -lightgunprovider none \
+    -autoboot_delay 0 -autoboot_script "$root/tools/mame-reference.lua" \
+    -samplerate 48000 -volume 0 -wavwrite reference.wav \
+    > mame.log 2>&1 || status=$?
+if [ "$status" -ne 0 ] || grep -q 'LUA ERROR' mame.log || ! grep -qx 'reference complete' mame.log ||
+    [ ! -f frames.txt ] || [ ! -f sound.txt ] ||
+    [ "$(wc -l < frames.txt)" -ne "$count" ] || [ "$(wc -l < sound.txt)" -ne "$count" ]; then
+    printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
+    exit 1
+fi
+# The run must be the exact set at the reference settings. The S224B PLD dump is
+# the one expected checksum warning.
+if ! grep -qx 'DSWA/B/C=ff f4 9f IN0=ff IN1=ffff' mame.log; then
+    printf '%s\n' 'Refused: unexpected DIP or input state.' >&2
+    exit 1
+fi
+if grep -E ' (WRONG CHECKSUMS|WRONG LENGTH|NOT FOUND)' mame.log | grep -qv '^s224b\.1a '; then
+    printf '%s\n' 'Refused: unexpected ROM warning. See mame.log in the output directory.' >&2
+    exit 1
+fi
+
+# Validate the fixed 44-byte PCM header byte by byte. Only the two little-endian
+# numeric fields are read as numbers; every field is compared as its byte hex.
+header_hex()
+{
+    od -An -tx1 -j "$1" -N "$2" reference.wav | tr -d ' \n'
+}
+if [ ! -f reference.wav ] || [ "$(wc -c < reference.wav | tr -d ' ')" -le 44 ]; then
+    printf '%s\n' 'Reference WAV is missing or short. See the output directory.' >&2
+    exit 1
+fi
+if [ "$(header_hex 0 4)" != '52494646' ] ||
+    [ "$(header_hex 8 4)" != '57415645' ] ||
+    [ "$(header_hex 36 4)" != '64617461' ] ||
+    [ "$(header_hex 22 2)" != '0100' ] ||
+    [ "$(header_hex 24 4)" != '80bb0000' ] ||
+    [ "$(header_hex 34 2)" != '1000' ]; then
+    printf '%s\n' 'Reference WAV header is not mono 16-bit 48 kHz. See the output directory.' >&2
+    exit 1
+fi
+file_bytes=$(wc -c < reference.wav | tr -d ' ')
+size=$((file_bytes - 44))
+expected_le=$(printf '%08x' "$size" | sed 's/\(..\)\(..\)\(..\)\(..\)/\4\3\2\1/')
+if [ "$(header_hex 40 4)" != "$expected_le" ]; then
+    printf '%s\n' 'Reference WAV length does not match its data chunk. See the output directory.' >&2
+    exit 1
+fi
+samples=$((size / 2))
+if [ "$samples" -le 0 ]; then
+    printf '%s\n' 'Reference WAV holds no samples. See the output directory.' >&2
+    exit 1
+fi
+if command -v sha256sum >/dev/null 2>&1; then
+    digest=$(sha256sum < reference.wav | cut -d' ' -f1)
+else
+    digest=$(shasum -a 256 < reference.wav | cut -d' ' -f1)
+fi
+printf '%s\n' "audio reference complete frames=$count channels=1 rate=48000 samples=$samples wav-bytes=$file_bytes sha256=$digest"
