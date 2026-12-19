@@ -338,6 +338,19 @@ for route in "$source_root"/tools/*.route; do
 done
 test ! -e recipe-out
 printf '%s\n' 'reference recipe refusals passed'
+# The video recipe filters presses by its fixed 3,600-frame run, never by the
+# documented dump-frame argument: with FRAMES=1 the six in-run play-route
+# presses must survive. The recipe's filter-only seam prints the values a real
+# run would use, so this control fails if the bound regresses to $4.
+status=0
+QM_REF_FILTER_ONLY=1 "$source_root/tools/mame-reference.sh" "$work/authored-mame" \
+    "$work" "$work/filter-out" 1 "$source_root/tools/ffight-play.route" \
+    > recipe-filter 2>&1 || status=$?
+test "$status" -eq 0 &&
+    grep -qx 'presses=coin:750-759,start:820-829,right:900-905,b1:1000-1005,right:1500-1599,b1:1650-1655,' recipe-filter &&
+    grep -qx 'expected_inputs=6' recipe-filter ||
+    { cat recipe-filter >&2; exit 1; }
+printf '%s\n' 'reference recipe press filter passed'
 # The audio recipe validates the same committed routes before it checks the
 # MAME digest, so every one must reach that refusal, not a route refusal.
 printf '#!/bin/sh\nexit 0\n' > authored-mame-exec
