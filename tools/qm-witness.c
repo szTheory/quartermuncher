@@ -778,6 +778,35 @@ static int probe(const char *core, const char *content, const char *frame_text)
     return EXIT_SUCCESS;
 }
 
+/* The long-play half of the probe: the same record validation, but the run may
+ * reach the declared long-play bound. The record is printed before it is judged
+ * so an over-bound or faulting run stays observable. A fault is evidence, not a
+ * tool failure; a waiting class means the route did not hold through the bound. */
+static int long_probe(const char *core, const char *content, const char *frame_text)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > LONG_PLAY_LIMIT)
+        return refuse("long probe frame is outside 1..10800");
+    if (setenv("QM_PROBE", "1", 1) != 0)
+        return refuse("long probe environment could not be set");
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0)
+        return status;
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    if (have_probe)
+        fputs(probe_line, stdout);
+    const char *reason = probe_record_fault(count, false);
+    if (reason)
+        return refuse(reason);
+    const char *stop = strstr(probe_line, " stop=");
+    if (stop && strncmp(stop + strlen(" stop="), "waiting", 7) == 0)
+        return refuse("long probe did not hold through the bound");
+    return EXIT_SUCCESS;
+}
+
 /* The retail half of the probe: the same record validation, but the run must be
  * a completed, running, paced, non-silent retail run. The received line and the
  * PCM counts are printed before any validation so an over-bound clip run's
@@ -880,6 +909,8 @@ int main(int argc, char **argv)
         return probe(argv[1], argv[2], argv[4]);
     if (argc == 5 && strcmp(argv[3], "--probe-retail") == 0)
         return probe_retail(argv[1], argv[2], argv[4]);
+    if (argc == 5 && strcmp(argv[3], "--probe-long") == 0)
+        return long_probe(argv[1], argv[2], argv[4]);
     if (argc == 6 && strcmp(argv[3], "--capture") == 0)
         return capture(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 6 && strcmp(argv[3], "--pcm-dump") == 0)
@@ -892,6 +923,7 @@ int main(int argc, char **argv)
           "       qm-witness CORE CONTENT [--route FILE] --pcm-dump FRAMES OUT\n"
           "       qm-witness CORE CONTENT [--route FILE] --probe FRAMES\n"
           "       qm-witness CORE CONTENT [--route FILE] --probe-retail FRAMES\n"
+          "       qm-witness CORE CONTENT [--route FILE] --probe-long FRAMES\n"
           "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n"
           "       qm-witness CORE CONTENT --route FILE --sweep REFDIR\n",
           stderr);

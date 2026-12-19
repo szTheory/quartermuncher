@@ -13,6 +13,7 @@ usage()
         '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' \
         '       tools/retail-witness.sh [--route FILE] --probe BUNDLE FRAMES' \
         '       tools/retail-witness.sh [--route FILE] --probe-retail BUNDLE FRAMES' \
+        '       tools/retail-witness.sh [--route FILE] --probe-long BUNDLE FRAMES' \
         '       tools/retail-witness.sh [--route FILE] --oki-trace BUNDLE OUT FRAMES' \
         '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
     exit 2
@@ -20,13 +21,13 @@ usage()
 
 route=
 if [ "${1:-}" = --route ]; then
-    # A route prefix is admitted only by the default match mode and --probe;
-    # every other mode refuses it instead of silently ignoring it.
+    # A route prefix is admitted only by the default match mode and the probe
+    # modes; every other mode refuses it instead of silently ignoring it.
     [ -n "${2:-}" ] || usage
     route=$2
     shift 2
     case ${1:-} in
-        --probe | --probe-retail) [ "$#" -eq 3 ] || usage ;;
+        --probe | --probe-retail | --probe-long) [ "$#" -eq 3 ] || usage ;;
         --oki-trace) [ "$#" -eq 4 ] || usage ;;
         --* | '') usage ;;
         *) [ "$#" -eq 5 ] || usage ;;
@@ -61,6 +62,14 @@ case "${1:-}" in
         case $3 in '' | *[!0-9]* | 0*) usage ;; esac
         if [ "${#3}" -gt 4 ] || [ "$3" -gt 3600 ]; then
             printf '%s\n' 'probe frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --probe-long)
+        [ "$#" -eq 3 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 5 ] || [ "$3" -gt 10800 ]; then
+            printf '%s\n' 'long probe frame cap refused' >&2
             exit 2
         fi
         ;;
@@ -397,6 +406,13 @@ case $1 in
         witness "$2" --probe-retail "$3"
     fi
     ;;
+--probe-long)
+    if [ -n "$route" ]; then
+        witness "$2" --route "$route" --probe-long "$3"
+    else
+        witness "$2" --probe-long "$3"
+    fi
+    ;;
 --state)
     checkpoint --compare "$2" "$3"
     ;;
@@ -568,6 +584,33 @@ case $1 in
     grep -q 'retail probe did not run to the declared end' "$work/control.log"
     expect 2 'probe-retail unpaced audio refused' "$work/short.qmff" --probe-retail 4
     grep -q 'retail audio is not complete and paced' "$work/control.log"
+
+    # The long-play mode accepts the declared bound and refuses a press past it;
+    # a running or fault record is a pass, a waiting record did not hold, and a
+    # count past the bound is refused by both the witness and the wrapper.
+    printf '%s\n' 'press coin 10800 10800' > "$work/long.route"
+    expect 0 'long route bound accepted' "$work/probe-running.qmff" \
+        --route "$work/long.route" --probe-long 4
+    printf '%s\n' 'press coin 10801 10801' > "$work/long-late.route"
+    expect 2 'long route frame cap refused' "$work/probe-running.qmff" \
+        --route "$work/long-late.route" --probe-long 4
+    expect 0 'long probe fault recorded' "$work/probe-fault.qmff" --probe-long 4
+    grep -q '^probe cpu=main stop=fault ' "$work/control.log"
+    expect 0 'long probe running recorded' "$work/probe-running.qmff" --probe-long 4
+    grep -q '^probe cpu=main stop=running ' "$work/control.log"
+    expect 2 'long probe waiting refused' "$work/probe-waiting.qmff" --probe-long 4
+    grep -q 'long probe did not hold through the bound' "$work/control.log"
+    expect 0 'long probe short fault recorded' "$work/probe-short.qmff" --probe-long 4
+    grep -q '^probe cpu=main stop=fault .*frames=3 ' "$work/control.log"
+    status=0
+    "$0" --probe-long "$work/probe-running.qmff" 10801 > "$work/long-cap.log" 2>&1 || status=$?
+    if [ "$status" -ne 2 ] ||
+        [ "$(cat "$work/long-cap.log")" != 'long probe frame cap refused' ]; then
+        cat "$work/long-cap.log" >&2
+        printf '%s\n' 'long probe wrapper cap did not refuse' >&2
+        exit 1
+    fi
+    printf '%s\n' 'long probe frame cap refused'
 
     # The stand-in shows one picture throughout, so only its guest stop in call
     # 4 can keep the later mark from matching.
