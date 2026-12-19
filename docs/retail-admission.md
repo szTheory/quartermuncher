@@ -134,7 +134,8 @@ warning notice and then the story introduction. The core produces the game's
 own music and effects on the documented play route;
 `packaging/installed-core-record.txt` is the installed-core PCM evidence, and
 this 1,789-frame startup smoke with controls released is not a sound
-observation.
+observation. The install guide documents the matched-gain re-listen and the
+owner hand-play that record the observation.
 
 A scripted harness that drives the core through the libretro interface checks
 the play route against reference pixels: coin, Start, fighter selection, then

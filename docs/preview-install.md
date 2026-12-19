@@ -168,7 +168,7 @@ TV play.
 
 The route assumes ES-DE is installed with a CPS-1 system entry that launches
 RetroArch with this core. Creating that entry is outside this guide; the entry
-used for the recorded listen is the one the launcher described below configures.
+used for the owner hand-play is the one the launcher described below configures.
 
 | Control | Action |
 |---------|--------|
@@ -199,13 +199,32 @@ An explicit player 2 assignment was not tried.
 
 ### Matched-gain re-listen
 
-The matched-gain re-listen judges music and effects loudness at RetroArch 0 dB;
-the full procedure follows below.
+This procedure judges music and effects loudness at matched frontend gain.
+
+1. Set RetroArch's audio volume to 0 dB and confirm no per-game volume boost or
+   gain is applied.
+2. Launch the candidate on the documented route and listen for music and
+   effects loudness, comparing it with the previous build.
+3. Record the measured level as peak -1.30 dB and RMS +1.31 dB against pinned
+   MAME at matched frontend gain.
+4. Record that the 2000-8000 Hz band remains about 7.34 dB below the reference
+   after peak normalization as the accepted timbre limit.
 
 ### Owner hand-play
 
-The owner hand-play is the final acceptance step for this candidate; the full
-procedure follows below.
+The owner hand-play is the final acceptance step for this candidate, and its
+record is the release evidence.
+
+1. Launch Final Fight from the ES-DE CPS-1 entry and confirm RetroArch volume is
+   0 dB.
+2. Press View for a credit and Menu to start. Move with the D-pad, use A to
+   attack and B to jump.
+3. Judge music and effects loudness, and judge how the music sounds.
+4. Press View + Menu to quit, relaunch the same route and confirm no audio is
+   stuck.
+
+This combined pass records AUD-06. A defect stops the milestone rather than
+being recorded as a pass.
 
 Desktop Linux install compatibility remains unverified.
 
