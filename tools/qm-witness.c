@@ -52,6 +52,12 @@ static int audio_peak;
 static bool require_pcm;
 static bool bad_audio;
 
+/* The raw PCM stream of a --pcm-dump run: the exact interleaved stereo batch
+ * the libretro frontend receives, and whether any batch failed to write in
+ * full. The path is never printed. */
+static FILE *pcm_dump;
+static bool bad_dump;
+
 /* The scripted presses of a route and the retro_run call being made. */
 static struct {
     unsigned id;
@@ -116,6 +122,10 @@ static void on_video(const void *data, unsigned width, unsigned height, size_t p
 
 static size_t on_audio(const int16_t *samples, size_t frames)
 {
+    /* The dump is the raw signal, written before any counting so a short write
+     * is judged on the same batch the counters see. */
+    if (pcm_dump && fwrite(samples, sizeof(int16_t), 2 * frames, pcm_dump) != 2 * frames)
+        bad_dump = true;
     if (retail_content) {
         ++call_batches;
         bad_audio = bad_audio || (frames != 804 && frames != 805);
@@ -806,6 +816,54 @@ static int probe_retail(const char *core, const char *content, const char *frame
     return EXIT_SUCCESS;
 }
 
+/* Dump the core's exact libretro PCM for a bounded retail run. The mode reuses
+ * probe_retail's validation order, but every file operation is checked and the
+ * record line holds counts only: the path is an argument, never printed. */
+static int pcm_dump_mode(const char *core, const char *content, const char *frame_text,
+                         const char *path)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
+        return refuse("pcm dump frame is outside 1..3600");
+    if (setenv("QM_PROBE", "1", 1) != 0)
+        return refuse("pcm dump environment could not be set");
+    require_pcm = true;
+    pcm_dump = fopen(path, "wb");
+    if (!pcm_dump)
+        return refuse("pcm dump could not be opened");
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0) {
+        fclose(pcm_dump);
+        pcm_dump = NULL;
+        return status;
+    }
+    if (!retail_content) {
+        fclose(pcm_dump);
+        pcm_dump = NULL;
+        unload(&api);
+        return refuse("pcm dump did not run to the declared end");
+    }
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    bool closed = fclose(pcm_dump) == 0;
+    pcm_dump = NULL;
+    if (bad_dump || !closed)
+        return refuse("pcm dump could not be written");
+    /* The same order probe_retail uses: pacing, then the record, then silence. */
+    if (!audio_ok(count))
+        return refuse("retail audio is not complete and paced");
+    if (probe_record_fault(count, true) != NULL)
+        return refuse("retail probe did not run to the declared end");
+    if (audio_nonzero == 0)
+        return refuse("retail audio is silent");
+    printf("pcm-dump frames=%lu samples=%llu nonzero=%llu peak=%d bytes=%llu\n", count,
+           (unsigned long long)audio_samples, (unsigned long long)audio_nonzero, audio_peak,
+           (unsigned long long)(audio_samples * 4));
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 5 && strcmp(argv[3], "--route") == 0) {
@@ -822,11 +880,14 @@ int main(int argc, char **argv)
         return probe_retail(argv[1], argv[2], argv[4]);
     if (argc == 6 && strcmp(argv[3], "--capture") == 0)
         return capture(argv[1], argv[2], argv[4], argv[5]);
+    if (argc == 6 && strcmp(argv[3], "--pcm-dump") == 0)
+        return pcm_dump_mode(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 9 && strcmp(argv[3], "--match") == 0)
         return match(argv[1], argv[2], argv + 4);
     if (argc == 5 && strcmp(argv[3], "--sweep") == 0)
         return sweep(argv[1], argv[2], argv[4]);
     fputs("usage: qm-witness CORE CONTENT [--route FILE] --capture FRAME OUT\n"
+          "       qm-witness CORE CONTENT [--route FILE] --pcm-dump FRAMES OUT\n"
           "       qm-witness CORE CONTENT [--route FILE] --probe FRAMES\n"
           "       qm-witness CORE CONTENT [--route FILE] --probe-retail FRAMES\n"
           "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n"
