@@ -851,6 +851,13 @@ int16_t qm_sound_bus_pcm_at(const qm_sound_bus *bus, uint64_t absolute_index)
 {
     if (!bus)
         return 0;
+    /* Only the retained window is readable: the newest QM_SOUND_PCM_RING
+     * samples. A future index and an evicted index both return 0, so a stale
+     * ring slot is never reported as live audio. */
+    if (absolute_index >= bus->pcm_emitted)
+        return 0;
+    if (bus->pcm_emitted - absolute_index > (uint64_t)QM_SOUND_PCM_RING)
+        return 0;
     return bus->pcm_ring[absolute_index % QM_SOUND_PCM_RING];
 }
 

@@ -134,7 +134,10 @@ uint32_t qm_sound_bus_coverage_count(const qm_sound_bus *bus, uint8_t prefix);
 uint64_t qm_sound_bus_digest(const qm_sound_bus *bus);
 qm_sound_bus_state qm_sound_bus_snapshot(const qm_sound_bus *bus);
 /* Total 48 kHz output samples generated since reset, and one by absolute
- * index. The machine frame slices the ring at the frame boundary. */
+ * index. Only the retained window is readable: the newest QM_SOUND_PCM_RING
+ * samples. A future index (>= emitted) and an evicted index (more than
+ * QM_SOUND_PCM_RING samples behind emitted) both return 0. The machine frame
+ * slices the ring at the frame boundary inside that window. */
 uint64_t qm_sound_bus_pcm_emitted(const qm_sound_bus *bus);
 int16_t qm_sound_bus_pcm_at(const qm_sound_bus *bus, uint64_t absolute_index);
 /* Bounded OKI command-event ring. Every 0xF002 write on either backend records

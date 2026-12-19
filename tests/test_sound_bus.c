@@ -548,6 +548,41 @@ static void pcm_slice_case(void)
     qm_machine_destroy(machine);
 }
 
+/* The PCM accessor serves only the retained window: the newest
+ * QM_SOUND_PCM_RING samples. The fixture emits no sound before the fourth
+ * frame, so eight frames guarantee the newest sample is non-silent. The
+ * evicted index maps to the same ring slot as the newest sample, so without
+ * the window check it would return that live sample instead of 0. */
+static void pcm_window_case(void)
+{
+    enum { WINDOW_FRAMES = 8, WINDOW_BUTTONS = 5 };
+    static const uint32_t buttons[WINDOW_BUTTONS] = {
+        QM_P1_START, QM_P1_COIN, QM_P1_COIN, QM_P1_START, QM_P1_RIGHT
+    };
+    qm_machine *machine = qm_machine_create();
+    uint8_t *fixture = phase2_fixture_make(PHASE2_FOUR_VOICES);
+    assert(machine && fixture);
+    assert(qm_machine_load(machine, fixture, PHASE2_BYTES) == QM_LOAD_OK);
+    memset(fixture, 0, PHASE2_BYTES);
+    free(fixture);
+    qm_machine_set_oki_backend(machine, QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    assert(qm_machine_reset(machine));
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    assert(sound);
+
+    qm_frame frame = {0};
+    for (unsigned index = 0; index < WINDOW_FRAMES; ++index) {
+        uint32_t input = index < WINDOW_BUTTONS ? buttons[index] : 0u;
+        assert(qm_machine_run_frame(machine, input, &frame));
+    }
+    uint64_t emitted = qm_sound_bus_pcm_emitted(sound);
+    assert(emitted > QM_SOUND_PCM_RING);
+    assert(qm_sound_bus_pcm_at(sound, emitted - 1u) != 0);
+    assert(qm_sound_bus_pcm_at(sound, emitted - 1u - QM_SOUND_PCM_RING) == 0);
+    assert(qm_sound_bus_pcm_at(sound, emitted) == 0);
+    qm_machine_destroy(machine);
+}
+
 /* The four-voice generator split: a mid-frame run_until followed by run_frame
  * still ends on the absolute frame boundary and returns the exact 804/805
  * slice, so no generator split can change the count on the OKI path. */
@@ -1660,6 +1695,7 @@ int main(void)
     authored_four_voice_case();
     four_voice_cumulative_case();
     pcm_slice_case();
+    pcm_window_case();
     four_voice_split_case();
     open_bus_port_case();
     map_case();
