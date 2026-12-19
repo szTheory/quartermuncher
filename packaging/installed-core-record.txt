@@ -1,0 +1,12 @@
+# Installed-core PCM record
+# Path-free: no host path, private bundle or reference filename, or raw log.
+# Phase 33 appends a gate-revision line at the final gate SHA; this record
+# names the core source revision only.
+archive-sha256: fb19cc9e452c1fa204cd929544da7e4174c8a6b2f78ba0f10902bc4322b45170
+core-sha256: b86aed1bdd1d34bdeb82605d4494870752e6878b3fce11f01efa75638b76a3ad
+revision: 2cc592719b06abd9bee1da4e3521ccb2f071a1cd
+environment: Ubuntu 24.04 x86-64 container under x86-64 emulation on an arm64 host; Environment Linux x86_64; Compiler cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; RetroArch 1.18.0; kernel and machine Linux 6.12.76-linuxkit x86_64; local gate timing bounds were load-sensitive (the 60 s long-digest bound was met at 60 s); authoritative platform gates run in CI at Phase 33
+route: tools/ffight-play.route
+frames: 3600
+scope: Final Fight (World, set 1) with locally prepared owner media; installed Linux x86-64 preview core through the libretro witness on the declared 3,600-frame route; two fresh byte-identical witness processes; PCM complete, non-silent and clip-bounded.
+pcm core=installed archive-sha256=fb19cc9e452c1fa204cd929544da7e4174c8a6b2f78ba0f10902bc4322b45170 core-sha256=b86aed1bdd1d34bdeb82605d4494870752e6878b3fce11f01efa75638b76a3ad revision=2cc592719b06abd9bee1da4e3521ccb2f071a1cd frames=3600 samples=2897510 nonzero=4456748 peak=23054 clip_run_max=0
