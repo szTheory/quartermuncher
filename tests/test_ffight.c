@@ -609,7 +609,9 @@ static void test_retail_sound_frame(void)
         expect_sound(&frame, i, &samples, &nonzero, &peak);
     }
     assert(nonzero > 0);
-    assert(peak <= INT16_MAX);
+    /* expect_sound negates a negative sample, so a full-scale INT16_MIN
+     * reaches INT16_MAX + 1 rather than INT16_MAX. */
+    assert(peak <= INT16_MAX + 1);
     qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
     assert(state.clip_run_max <= 4u);
     printf("retail sound frame: nonzero=%llu peak=%d clip_run_max=%u\n",
@@ -755,7 +757,7 @@ static void test_full_bundle_sound(void)
         expect_sound(&frame, i, &samples, &nonzero, &peak);
     }
     assert(nonzero > 0);
-    assert(peak > 0 && peak <= INT16_MAX);
+    assert(peak > 0 && peak <= INT16_MAX + 1);
     qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
     assert(state.clip_run_max <= QM_SOUND_CLIP_RUN_LIMIT);
     assert(state.oki_writes == 2);
