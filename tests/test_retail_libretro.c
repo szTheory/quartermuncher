@@ -392,11 +392,23 @@ static void check_version_refusal(void)
     free(fixture);
 }
 
+/* Set QM_PROBE to a value, or clear it with "". POSIX has setenv/unsetenv;
+ * the Windows CRT has neither, so it uses _putenv_s, which removes a variable
+ * when its value is empty. Both return 0 on success. */
+static int set_probe_env(const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s("QM_PROBE", value);
+#else
+    return value[0] ? setenv("QM_PROBE", value, 1) : unsetenv("QM_PROBE");
+#endif
+}
+
 /* With QM_PROBE the adapter emits one path-free fault-classified record at
  * unload; without it, none appears. */
 static void check_probe(void)
 {
-    assert(setenv("QM_PROBE", "1", 1) == 0);
+    assert(set_probe_env("1") == 0);
     load(PLAYERS_WORD, NO_LOCKOUT_WRITE, true);
     probe_lines = 0;
     have_probe = false;
@@ -477,7 +489,7 @@ static void check_probe(void)
     assert(strstr(probe_log, " pcs=1 new_pcs=0") != NULL);
     assert(strstr(probe_log, " progress=0") == NULL);
 
-    assert(unsetenv("QM_PROBE") == 0);
+    assert(set_probe_env("") == 0);
     load(PLAYERS_WORD, NO_LOCKOUT_WRITE, false);
     probe_lines = 0;
     have_probe = false;
