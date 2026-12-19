@@ -366,6 +366,12 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
     core_peak, core_energy, lr_differing = core_level(core_a_samples, compared)
     core_rms = math.sqrt(core_energy / (2 * compared))
 
+    # The whole-file silence check above does not cover the common prefix: the
+    # longer capture can be silent over [0, compared) while carrying audio
+    # later. dbfs(0) is undefined, so refuse before the level lines.
+    if reference_peak == 0 or core_peak == 0:
+        raise Refused("a capture is silent")
+
     reference_peak_db = dbfs(reference_peak)
     reference_rms_db = dbfs(reference_rms)
     core_peak_db = dbfs(core_peak)
@@ -466,6 +472,10 @@ def build_fixtures(directory):
         differs.append(value)
         differs.append(value + 1)
     long_core = stereo + [0, 0] * 806
+    # The reference is silent over the whole common prefix but carries audio
+    # past the shorter core's end, so the prefix peak is zero while neither
+    # capture is silent on its own.
+    prefix_silent = [0] * len(tone) + tone[:800]
 
     paths = {
         "reference_a": os.path.join(directory, "reference-a.wav"),
@@ -494,6 +504,10 @@ def build_fixtures(directory):
                                            "reference-stereo-a.wav"),
         "reference_stereo_b": os.path.join(directory,
                                            "reference-stereo-b.wav"),
+        "reference_prefix_a": os.path.join(directory,
+                                           "reference-prefix-a.wav"),
+        "reference_prefix_b": os.path.join(directory,
+                                           "reference-prefix-b.wav"),
         "sound": os.path.join(directory, "sound.txt"),
         "sound_pan": os.path.join(directory, "sound-pan.txt"),
         "oversized": os.path.join(directory, "oversized.bin"),
@@ -522,6 +536,8 @@ def build_fixtures(directory):
     write_wav(paths["reference_rate_b"], tone, rate=44100)
     write_wav(paths["reference_stereo_a"], stereo, channels=2)
     write_wav(paths["reference_stereo_b"], stereo, channels=2)
+    write_wav(paths["reference_prefix_a"], prefix_silent)
+    write_wav(paths["reference_prefix_b"], prefix_silent)
     with open(paths["sound"], "w", encoding="ascii") as stream:
         stream.write("S 1 pc=000000 irq=0 ymreg=20 ymdata=e0\n")
     with open(paths["sound_pan"], "w", encoding="ascii") as stream:
@@ -572,6 +588,18 @@ def control_silent_refused(paths):
             raise AssertionError("a silent capture took the wrong refusal") from None
     else:
         raise AssertionError("a silent capture was not refused")
+
+
+def control_silent_prefix_refused(paths):
+    try:
+        compare(paths["reference_prefix_a"], paths["reference_prefix_b"],
+                paths["core_a"], paths["core_b"], paths["sound"])
+    except Refused as error:
+        if str(error) != "a capture is silent":
+            raise AssertionError("a silent common prefix took the wrong"
+                                 " refusal") from None
+    else:
+        raise AssertionError("a silent common prefix was not refused")
 
 
 def control_level_gain(paths):
@@ -736,6 +764,7 @@ def self_test():
             ("determinism", control_determinism),
             ("determinism-refused", control_determinism_refused),
             ("silent-refused", control_silent_refused),
+            ("silent-prefix-refused", control_silent_prefix_refused),
             ("level-gain", control_level_gain),
             ("identical-input-refused", control_identical_input_refused),
             ("band-tone-placement", control_band_tone_placement),
