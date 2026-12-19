@@ -21,6 +21,7 @@ failure such as an unreadable file.
 """
 import array
 import hashlib
+import io
 import math
 import os
 import struct
@@ -81,13 +82,19 @@ def read_reference(path):
     data = bounded_read(path)
     digest = hashlib.sha256(data).hexdigest()
     try:
-        with wave.open(path, "rb") as recording:
+        # Parse the bytes already bounded and digested, so the determinism gate
+        # covers the samples actually measured and the size bound still holds.
+        with wave.open(io.BytesIO(data), "rb") as recording:
             if (recording.getnchannels(), recording.getsampwidth(),
                     recording.getframerate()) != (1, 2, SAMPLE_RATE):
                 raise Refused("the reference is not mono 16-bit 48 kHz")
             count = recording.getnframes()
             payload = recording.readframes(count)
-    except (wave.Error, EOFError):
+    except Refused:
+        raise
+    except Exception:
+        # The wave module raises RuntimeError, struct.error and ValueError on
+        # truncated or inconsistent chunks beyond its own wave.Error.
         raise Refused("the reference is not a readable WAV") from None
     if len(payload) != count * 2:
         raise Refused("the reference is truncated")
@@ -769,7 +776,14 @@ def self_test():
 
 def main(arguments):
     if arguments == ["--self-test"]:
-        return self_test()
+        try:
+            return self_test()
+        except Exception:
+            # Keep a fixture or cleanup failure off the traceback path so the
+            # message stays path-free.
+            print("Failed: the self-test could not be completed.",
+                  file=sys.stderr)
+            return 1
     if (len(arguments) == 8 and arguments[0] == "--reference"
             and arguments[3] == "--core" and arguments[6] == "--sound"):
         try:
@@ -781,6 +795,12 @@ def main(arguments):
             return 2
         except OSError:
             print("Failed: an input could not be read.", file=sys.stderr)
+            return 1
+        except Exception:
+            # Any unanticipated parse or arithmetic failure is a path-free
+            # operational failure, never a traceback.
+            print("Failed: the comparison could not be completed.",
+                  file=sys.stderr)
             return 1
         return 0
     print(USAGE, file=sys.stderr)
