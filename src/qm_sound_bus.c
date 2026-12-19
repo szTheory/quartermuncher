@@ -145,8 +145,12 @@ static uint64_t bus_cpu_cycles(const qm_sound_bus *bus)
 /* Q15 scaling with half-away-from-zero rounding. Unity returns the value
  * bit-for-bit: that short-circuit is the authored-path byte-identity guarantee,
  * because the rounded form is not identity for negative values under C's
- * truncating division. The int64 intermediate cannot overflow for any int64 mix
- * sum times the bounded compile-time gain. */
+ * truncating division. The int64 intermediate is safe because the reachable
+ * four-voice sum is bounded by the device output ranges (the YM mix is below
+ * about 2^17 and the OKI mix below about 2^13) and the setter caps the gain at
+ * INT32_MAX, so the product stays below about 2^49. The setter's bound, not a
+ * compile-time constant, is what makes this safe: widening either the mix or
+ * the accepted gain domain requires revisiting this multiply. */
 static int64_t scale_q15(int64_t value, int32_t gain_q15)
 {
     if (gain_q15 == QM_SOUND_GAIN_UNITY_Q15)
