@@ -485,7 +485,11 @@ static void bus_write_byte(void *context, uint16_t address, uint8_t value)
             bus->oki_first_cmd_frame = (uint32_t)(bus->sync_cycle / 167680u) + 1u;
             bus->oki_first_cmd_seen = true;
         }
-        qm_oki_write(&bus->oki, value);
+        /* The one four-voice command delivery. Deleting this marked line leaves
+         * the Z80 copy and the OKI event counters intact, so only the decoded
+         * sound changes: the bundle-sound-bus mutant aborts
+         * test_full_bundle_sound at its non-zero PCM assertion. */
+        qm_oki_write(&bus->oki, value); /* mutate: bundle-sound-bus */
         return;
     }
     if (address == BANK_SELECT_PORT) {
