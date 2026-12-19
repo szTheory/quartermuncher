@@ -7,12 +7,12 @@ if [ "$#" -ne 4 ] && [ "$#" -ne 5 ]; then
 fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 
-if [ ! -f "$1" ]; then
-    printf '%s\n' 'Refused: the MAME executable is missing.' >&2
+if [ ! -f "$1" ] || [ ! -r "$1" ] || [ ! -x "$1" ]; then
+    printf '%s\n' 'Refused: the MAME executable is missing, unreadable or not executable.' >&2
     exit 2
 fi
-if [ ! -d "$2" ]; then
-    printf '%s\n' 'Refused: the ROM directory is missing.' >&2
+if [ ! -d "$2" ] || [ ! -r "$2" ] || [ ! -x "$2" ]; then
+    printf '%s\n' 'Refused: the ROM directory is missing or unreadable.' >&2
     exit 2
 fi
 # Compare the token as the canonical string so no arithmetic is ever done on
@@ -72,12 +72,29 @@ if [ -d "$3" ]; then
     fi
 fi
 expected=3d0509c9a5d6c6a46b7bd03eac204f1887698c208a1ac87065c1490e40c0abfb
-mame=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
-roms=$(CDPATH='' cd -- "$2" && pwd)
+# Resolve both paths through guarded subshells: a failure here (for example a
+# race that removes read or search permission after the guards above) must not
+# let `cd` print a host path, so its stderr is suppressed and the refusal is
+# the same path-free sentence.
+if ! mame_dir=$(CDPATH='' cd -- "$(dirname -- "$1")" 2>/dev/null && pwd); then
+    printf '%s\n' 'Refused: the MAME executable is missing, unreadable or not executable.' >&2
+    exit 2
+fi
+mame=$mame_dir/$(basename -- "$1")
+if ! roms=$(CDPATH='' cd -- "$2" 2>/dev/null && pwd); then
+    printf '%s\n' 'Refused: the ROM directory is missing or unreadable.' >&2
+    exit 2
+fi
 if command -v sha256sum >/dev/null 2>&1; then
-    actual=$(sha256sum < "$mame" | cut -d' ' -f1)
+    if ! actual=$( { sha256sum < "$mame"; } 2>/dev/null | cut -d' ' -f1) || [ -z "$actual" ]; then
+        printf '%s\n' 'Refused: not the pinned MAME executable.' >&2
+        exit 2
+    fi
 else
-    actual=$(shasum -a 256 < "$mame" | cut -d' ' -f1)
+    if ! actual=$( { shasum -a 256 < "$mame"; } 2>/dev/null | cut -d' ' -f1) || [ -z "$actual" ]; then
+        printf '%s\n' 'Refused: not the pinned MAME executable.' >&2
+        exit 2
+    fi
 fi
 if [ "$actual" != "$expected" ]; then
     printf '%s\n' 'Refused: not the pinned MAME executable.' >&2
