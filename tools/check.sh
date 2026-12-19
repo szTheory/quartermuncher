@@ -30,6 +30,24 @@ trap 'exit 1' HUP INT TERM
 cd "$work"
 "$source_root/tools/check-public-tree-control.sh" "$work/public-tree"
 
+# The analyzer flag selector must name its compiler: clang gets the conversion
+# pair and a non-clang compiler is refused with the exact line, so the vendored
+# Z80 never receives a clang-only pair under GCC.
+mkdir "$work/analyzer-stubs"
+printf '#!/bin/sh\nprintf "%%s\\n" "clang version 18.1.0"\n' > "$work/analyzer-stubs/clang"
+printf '#!/bin/sh\nprintf "%%s\\n" "cc (Ubuntu 13.3.0) 13.3.0"\n' > "$work/analyzer-stubs/gcc"
+chmod +x "$work/analyzer-stubs/clang" "$work/analyzer-stubs/gcc"
+test "$("$source_root/tools/analyzer-compiler.sh" "$work/analyzer-stubs/clang")" = \
+    '-Wno-implicit-int-conversion -Wno-sign-conversion' ||
+    { printf 'analyzer compiler control: clang pair not selected\n' >&2; exit 1; }
+analyzer_status=0
+"$source_root/tools/analyzer-compiler.sh" "$work/analyzer-stubs/gcc" \
+    > "$work/analyzer-refusal" 2>&1 || analyzer_status=$?
+test "$analyzer_status" -eq 1 &&
+    test "$(cat "$work/analyzer-refusal")" = 'analyzer refused: --analyze requires clang' ||
+    { cat "$work/analyzer-refusal" >&2; printf 'analyzer compiler control: non-clang not refused\n' >&2; exit 1; }
+printf 'analyzer compiler control passed\n'
+
 compiler=${CC:-cc}
 set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
 if [ "${QM_CHECK_SANITIZE:-0}" = 1 ]; then
@@ -418,13 +436,16 @@ if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
         "$source_root/tests/test_installed_core.c" "$source_root/tests/test_retail_libretro.c" \
         "$source_root/tests/test_witness_core.c" "$source_root/tests/test_speed.c" \
         "$source_root/tests/test_sound_bus.c" "$source_root/tests/test_ffight.c" \
+        "$source_root/tests/test_sound_bypass_four_voice.c" \
         "$source_root/tests/test_phase2.c"
     # The vendored Z80 is analyzed with only the two conversion exceptions its
-    # upstream code needs, the same pair its compile carries. Project sources
-    # above keep the strict flags.
+    # upstream code needs, selected from the running compiler by the helper. A
+    # non-clang compiler is refused by name rather than given a clang-only pair.
+    analyzer_exceptions=$("$source_root/tools/analyzer-compiler.sh" "$compiler") || exit 1
+    # shellcheck disable=SC2086 # analyzer_exceptions is two fixed flags.
     "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" -I"$source_root/vendor/libretro" \
         --analyze -Xanalyzer -analyzer-werror \
-        -Wno-implicit-int-conversion -Wno-sign-conversion \
+        $analyzer_exceptions \
         "$source_root/vendor/z80/z80.c"
     printf '%s\n' 'analyzer sound coverage passed'
 fi

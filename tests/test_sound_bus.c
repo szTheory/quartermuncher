@@ -1005,6 +1005,10 @@ static void timer_irq_case(void)
         qm_sound_bus_advance(sound, cycle);
 
     qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    /* The first status read is on frame 1, so the 1-based fields must be 1;
+     * the old 0-based assignment yields 0 and fails here. */
+    assert(state.ym_a_frame == 1u);
+    assert(state.ym_b_frame == 1u);
     uint8_t count_a = qm_sound_bus_read_ram(sound, 0xD000);
     uint8_t count_b = qm_sound_bus_read_ram(sound, 0xD002);
     uint8_t last_status = qm_sound_bus_read_ram(sound, 0xD001);

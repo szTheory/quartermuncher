@@ -361,13 +361,14 @@ static uint8_t bus_read_byte(void *context, uint16_t address)
         ++bus->ym_status_reads;
         uint8_t status = qm_ym2151_status(&bus->ym, bus->sync_cycle);
         /* Attribute the first status observation of each timer to the exact
-         * per-cycle frame, never to a frame-boundary snapshot. */
+         * 1-based per-cycle frame, matching the OKI event convention, so 0
+         * unambiguously means the timer was never observed. */
         if ((status & 0x01u) != 0u && !bus->ym_a_frame_seen) {
-            bus->ym_a_frame = (uint32_t)(bus->sync_cycle / 167680u);
+            bus->ym_a_frame = (uint32_t)(bus->sync_cycle / 167680u) + 1u;
             bus->ym_a_frame_seen = true;
         }
         if ((status & 0x02u) != 0u && !bus->ym_b_frame_seen) {
-            bus->ym_b_frame = (uint32_t)(bus->sync_cycle / 167680u);
+            bus->ym_b_frame = (uint32_t)(bus->sync_cycle / 167680u) + 1u;
             bus->ym_b_frame_seen = true;
         }
         return status;
