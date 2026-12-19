@@ -180,6 +180,39 @@ if (./test-bypass) > bypass.log 2>&1; then
     exit 1
 fi
 printf 'sound bypass refused\n'
+# Four-voice bypass control: the authored control above aborts on its own path
+# first, so a deleted four-voice guard would still print 'sound bypass refused'.
+# This pair builds only the four-voice test, which never selects the authored
+# backend: =0 must stay live and print a nonzero count, and =1 must be refused.
+for bypass in 0 1; do
+    { "$compiler" "$@" -DQM_SOUND_BYPASS=$bypass -I"$source_root/src" -I"$source_root/tests" \
+            -c "$source_root/src/qm_sound_bus.c" -o "four-bypass-$bypass.o"; } \
+        > "four-bypass-$bypass.log" 2>&1 ||
+        { cat "four-bypass-$bypass.log"; printf 'four-voice bypass did not compile\n' >&2; exit 1; }
+done
+{ "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" \
+        qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o four-bypass-0.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o \
+        "$source_root/tests/test_sound_bypass_four_voice.c" -o test-four-bypass-0; } \
+    > four-bypass.log 2>&1 ||
+    { cat four-bypass.log; printf 'four-voice bypass did not compile\n' >&2; exit 1; }
+if ! ./test-four-bypass-0 > four-bypass.log 2>&1; then
+    cat four-bypass.log >&2
+    printf 'four-voice bypass disabled build failed\n' >&2
+    exit 1
+fi
+grep -q '^four-voice bypass control: nonzero=[1-9]' four-bypass.log ||
+    { cat four-bypass.log >&2; printf 'four-voice bypass control is silent\n' >&2; exit 1; }
+printf 'four-voice bypass disabled build passes\n'
+{ "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" \
+        qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o four-bypass-1.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o \
+        "$source_root/tests/test_sound_bypass_four_voice.c" -o test-four-bypass-1; } \
+    > four-bypass.log 2>&1 ||
+    { cat four-bypass.log; printf 'four-voice bypass did not compile\n' >&2; exit 1; }
+if ./test-four-bypass-1 > four-bypass.log 2>&1; then
+    printf 'four-voice bypass survived\n' >&2
+    exit 1
+fi
+printf 'four-voice bypass refused\n'
 expect_refusal()
 {
     expected=$1
