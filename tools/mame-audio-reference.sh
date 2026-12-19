@@ -15,16 +15,21 @@ if [ ! -d "$2" ]; then
     printf '%s\n' 'Refused: the ROM directory is missing.' >&2
     exit 2
 fi
+# Compare the token as the canonical string so no arithmetic is ever done on
+# caller input: an out-of-range digit string would otherwise make `test` print
+# a diagnostic naming this script and skip the guard.
 case "$4" in
+    3600) ;;
     ''|*[!0-9]*)
         printf '%s\n' 'Refused: frame count is not a number.' >&2
         exit 2
         ;;
+    *)
+        printf '%s\n' 'Refused: the capture runs the fixed 3,600-frame route.' >&2
+        exit 2
+        ;;
 esac
-if [ "$4" -ne 3600 ]; then
-    printf '%s\n' 'Refused: the capture runs the fixed 3,600-frame route.' >&2
-    exit 2
-fi
+count=3600
 
 # A route holds "press CONTROL FIRST LAST" and "mark NAME FRAME FIRST LAST"
 # lines, blank lines and # comments. It is read before any directory change.
@@ -87,8 +92,7 @@ if ! cd -- "$3" 2>/dev/null; then
     exit 2
 fi
 
-count=$4
-frames=$4
+frames=3600
 presses=
 if [ -n "$route" ]; then
     presses=$(printf '%s\n' "$route" | awk '$1 == "press" { printf "%s:%s-%s,", $2, $3, $4 }')
