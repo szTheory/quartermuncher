@@ -211,6 +211,13 @@ sweep_controls()
     witness "$content" --route "$work/two.route" --capture 8 "$refs/b.bgra" > /dev/null
     swept 0 "$both" 'sweep all marks matched' "$content" "$work/two.route" "$refs"
 
+    # A press past the sweep's run bound is inert, so a shared long-play route
+    # still judges its marks instead of being refused as a whole.
+    printf '%s\n' 'press coin 1 1' 'press coin 2000 2000' \
+        'mark a 5 5 5' 'mark b 8 8 8' > "$work/late-sweep.route"
+    swept 0 "$both" 'sweep late press is inert' \
+        "$content" "$work/late-sweep.route" "$refs"
+
     cp "$refs/a.bgra" "$refs/b.bgra" "$work/sweep-perturbed/"
     perturb "$work/sweep-perturbed/b.bgra"
     swept 1 'checkpoints matched=1 declared=2' 'sweep perturbed reference counted' \
@@ -471,17 +478,21 @@ case $1 in
     printf '%s\n' 'press jump 10 20' > "$work/unknown.route"
     expect 2 'unknown route control refused' "$content" --route "$work/unknown.route" \
         --capture 5 "$work/refused.bgra"
-    printf '%s\n' 'press coin 10 1790' > "$work/late.route"
-    expect 2 'route frame cap refused' "$content" --route "$work/late.route" \
-        --capture 5 "$work/refused.bgra"
-    # A press past the capture bound parses now that the probe window reaches
-    # it, so each bounded mode must refuse it on its own run bound.
+    # A press that starts past a bounded mode's run bound parses now that the
+    # probe window reaches it, but the mode can never reach it, so it is inert:
+    # the bounded modes drop it as the reference recipes filter theirs.
     printf '%s\n' 'press coin 2000 2000' > "$work/probe-late.route"
-    expect 2 'route frame cap refused in a match' "$content" \
+    expect 0 'late route press is inert in a capture' "$content" \
+        --route "$work/probe-late.route" --capture 5 "$work/late-capture.bgra"
+    cmp "$work/late-capture.bgra" "$ref"
+    expect 0 'late route press is inert in a match' "$content" \
         --route "$work/probe-late.route" --match "$ref" 5 5 8 0
-    printf '%s\n' 'press coin 2000 2000' 'mark a 5 5 5' > "$work/late-mark.route"
-    expect 2 'route frame cap refused in a sweep' "$content" \
-        --route "$work/late-mark.route" --sweep "$work/unused-refs"
+    # A press whose window ends past the capture bound is still applied when it
+    # starts in bound; a short capture that never reaches it sees the reference.
+    printf '%s\n' 'press coin 10 1790' > "$work/late.route"
+    expect 0 'route press past the capture bound stays inert' "$content" \
+        --route "$work/late.route" --capture 5 "$work/late-window.bgra"
+    cmp "$work/late-window.bgra" "$ref"
     sweep_controls "$content"
 
     # The retail audio rule needs retail content, so a stand-in core serves it.

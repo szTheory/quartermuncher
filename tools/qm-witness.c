@@ -388,17 +388,19 @@ static bool read_route(const char *path)
     return ok;
 }
 
-/* A press may schedule the full long-play window, but a mode that runs a fixed
- * bound must still refuse a press it can never reach. The parser admits up to
- * LONG_PLAY_LIMIT; each bounded mode applies its own run bound, and the long
- * mode applies LONG_PLAY_LIMIT. */
-static bool route_fits(unsigned long limit)
+/* A press is first seen by the guest one call after its first frame, so a
+ * press whose first frame is past a mode's run bound can never be reached and
+ * is inert. The reference recipes filter their presses the same way. The parser
+ * has already validated every press and mark; this only drops the unreachable
+ * presses so one shared long-play route still fits a bounded mode. */
+static void clip_route(unsigned long limit)
 {
+    size_t kept = 0;
     for (size_t i = 0; i < press_count; ++i) {
-        if (presses[i].last > limit)
-            return false;
+        if (presses[i].first <= limit)
+            presses[kept++] = presses[i];
     }
-    return true;
+    press_count = kept;
 }
 
 static int load(struct abi *api, const char *core, const char *content)
@@ -481,8 +483,7 @@ static int capture(const char *core, const char *content, const char *frame_text
     unsigned long target;
     if (!parse_count(frame_text, &target) || target < 1 || target > FRAME_LIMIT)
         return refuse("capture frame is outside 1..1789");
-    if (!route_fits(FRAME_LIMIT))
-        return refuse("route press is outside 1..1789");
+    clip_route(FRAME_LIMIT);
     struct abi api;
     int status = load(&api, core, content);
     if (status != 0)
@@ -540,8 +541,7 @@ static int match(const char *core, const char *content, char **argv)
         return refuse("expected FIRST LAST TOTAL MIN_DISTINCT as counts");
     if (total > FRAME_LIMIT)
         return refuse("more than 1789 frames");
-    if (!route_fits(FRAME_LIMIT))
-        return refuse("route press is outside 1..1789");
+    clip_route(FRAME_LIMIT);
     if (first < 1 || first > last || last > total)
         return refuse("window is outside 1..TOTAL");
     static uint32_t reference[PIXELS];
@@ -585,8 +585,7 @@ static int match(const char *core, const char *content, char **argv)
  * stop ends the matching and fails the sweep, but what matched before counts. */
 static int sweep(const char *core, const char *content, const char *directory)
 {
-    if (!route_fits(FRAME_LIMIT))
-        return refuse("route press is outside 1..1789");
+    clip_route(FRAME_LIMIT);
     if (mark_count == 0)
         return refuse("the route has no mark");
     for (size_t i = 0; i < mark_count; ++i) {
