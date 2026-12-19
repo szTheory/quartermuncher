@@ -52,9 +52,19 @@ if [ "$#" -eq 5 ]; then
         exit 2
     fi
 fi
-if [ -d "$3" ] && [ -n "$(ls -A -- "$3")" ]; then
-    printf '%s\n' 'Refused: the output directory is not empty.' >&2
+if [ -e "$3" ] && [ ! -d "$3" ]; then
+    printf '%s\n' 'Refused: the output path is not a directory.' >&2
     exit 2
+fi
+if [ -d "$3" ]; then
+    if ! listing=$(ls -A -- "$3" 2>/dev/null); then
+        printf '%s\n' 'Refused: the output directory is not readable.' >&2
+        exit 2
+    fi
+    if [ -n "$listing" ]; then
+        printf '%s\n' 'Refused: the output directory is not empty.' >&2
+        exit 2
+    fi
 fi
 expected=3d0509c9a5d6c6a46b7bd03eac204f1887698c208a1ac87065c1490e40c0abfb
 mame=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd)/$(basename -- "$1")
@@ -68,8 +78,14 @@ if [ "$actual" != "$expected" ]; then
     printf '%s\n' 'Refused: not the pinned MAME executable.' >&2
     exit 2
 fi
-mkdir -p -- "$3"
-cd -- "$3"
+if ! mkdir -p -- "$3" 2>/dev/null; then
+    printf '%s\n' 'Refused: the output directory could not be created.' >&2
+    exit 2
+fi
+if ! cd -- "$3" 2>/dev/null; then
+    printf '%s\n' 'Refused: the output directory could not be entered.' >&2
+    exit 2
+fi
 
 count=$4
 frames=$4
