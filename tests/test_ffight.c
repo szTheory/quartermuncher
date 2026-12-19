@@ -699,8 +699,10 @@ static void test_silence_after_diagnostic(void)
 }
 
 /* The authored twelve-member bundle runs through the same validate, assemble,
- * install, reset and sound-bus path the retail loader uses, so a member-split
- * regression fails here without private media. The production digest table is
+ * install, reset and sound-bus path the retail loader uses. This test checks
+ * the Z80 image (its first bytes) and the sample phrase entry, so a split in
+ * either fails here without private media; program, graphics and the rest of
+ * the Z80 image are covered by test_mapping. The production digest table is
  * not consulted: authored specs are passed to the loader's own validation seam. */
 static void test_full_bundle_sound(void)
 {
