@@ -12,6 +12,8 @@ measurement is printed. Standard output holds only path-free key=value lines.
 
 Band shares are scale-invariant: each share is a band's power divided by the
 sum of the four bands' power, so the peak normalization cancels in the ratio.
+A pan window whose core peak is zero carries a vacuous L/R equality and is
+still reported with its peak.
 
 Exit status is 0 for a completed comparison even when a tolerance fails, 2
 for a refusal, usage error or malformed input, and 1 for an operational
@@ -37,6 +39,7 @@ BANDS = ((20, 200), (200, 2000), (2000, 8000), (8000, 20000))
 WELCH_SEGMENT = 4096
 WELCH_HOP = 2048
 FILE_LIMIT = 1 << 26
+SOUND_LINE_LIMIT = 3600
 
 WELCH_WINDOW = tuple(0.5 - 0.5 * math.cos(2.0 * math.pi * index / WELCH_SEGMENT)
                      for index in range(WELCH_SEGMENT))
@@ -235,6 +238,91 @@ def band_lines(reference_shares, core_shares):
     return lines, deltas
 
 
+def sides_of(mask):
+    if mask == 0xC0:
+        return "both"
+    if mask == 0x40:
+        return "left"
+    if mask == 0x80:
+        return "right"
+    return "neither"
+
+
+def parse_pan(path):
+    data = bounded_read(path)
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise Refused("sound.txt holds a malformed pan write") from None
+    lines = text.splitlines()
+    if len(lines) > SOUND_LINE_LIMIT:
+        raise Refused("sound.txt holds too many lines")
+    writes = []
+    for line in lines:
+        tokens = line.split()
+        if not tokens or tokens[0] != "S":
+            continue
+        if len(tokens) < 2:
+            raise Refused("sound.txt holds a malformed pan write")
+        try:
+            frame = int(tokens[1], 10)
+        except ValueError:
+            raise Refused("sound.txt holds a malformed pan write") from None
+        if frame < 1:
+            raise Refused("sound.txt holds a malformed pan write")
+        register = None
+        for token in tokens[2:]:
+            if token.startswith("ymreg="):
+                try:
+                    register = int(token[len("ymreg="):], 16)
+                except ValueError:
+                    raise Refused("sound.txt holds a malformed pan write") from None
+            elif token.startswith("ymdata="):
+                try:
+                    value = int(token[len("ymdata="):], 16)
+                except ValueError:
+                    raise Refused("sound.txt holds a malformed pan write") from None
+                if register is not None:
+                    if register == 0x20:
+                        writes.append((frame, value))
+                    register = None
+    return writes
+
+
+def pan_lines(writes, reference_samples, core_samples, compared):
+    one_sided = 0
+    windows = []
+    for frame, value in writes:
+        mask = value & 0xC0
+        if mask != 0xC0:
+            one_sided += 1
+        start = max(0, (frame - 1) * FRAME_CYCLES * SAMPLE_RATE // CLOCK_HZ)
+        end = min(compared, frame * FRAME_CYCLES * SAMPLE_RATE // CLOCK_HZ)
+        core_peak = 0
+        differing = 0
+        reference_peak = 0
+        for index in range(start, end):
+            left = core_samples[2 * index]
+            right = core_samples[2 * index + 1]
+            if left != right:
+                differing += 1
+            magnitude = -left if left < 0 else left
+            if magnitude > core_peak:
+                core_peak = magnitude
+            magnitude = -right if right < 0 else right
+            if magnitude > core_peak:
+                core_peak = magnitude
+            magnitude = -reference_samples[index] if reference_samples[index] < 0 \
+                else reference_samples[index]
+            if magnitude > reference_peak:
+                reference_peak = magnitude
+        windows.append(
+            f"pan frame={frame} mask=0x{mask:02x} sides={sides_of(mask)}"
+            f" core_peak={core_peak} reference_peak={reference_peak}"
+            f" core_lr_differing={differing}")
+    return [f"pan windows={len(writes)} one_sided={one_sided}"] + windows
+
+
 def compare(reference_a, reference_b, core_a, core_b, sound):
     if same_file(reference_a, reference_b) or same_file(core_a, core_b):
         raise Refused("a determinism pair names the same file")
@@ -262,7 +350,7 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
     if abs(difference) > LENGTH_TOLERANCE:
         raise Refused("the captures differ in length beyond one frame")
 
-    bounded_read(sound)
+    pan_writes = parse_pan(sound)
 
     compared = min(reference_total, core_total)
     reference_peak, reference_energy = reference_level(reference_a_samples,
@@ -284,6 +372,9 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
     core_shares = band_shares(core_a_samples, compared, 2)
     bands, band_deltas = band_lines(reference_shares, core_shares)
     band_pass = all(abs(delta) <= BAND_TOLERANCE_DB for delta in band_deltas)
+    pans = pan_lines(pan_writes, reference_a_samples, core_a_samples, compared)
+    mono = ("mono core=by-construction reference=mono" if lr_differing == 0
+            else "mono core=not-mono reference=mono")
 
     record = [
         "determinism reference=identical core=identical",
@@ -305,19 +396,21 @@ def compare(reference_a, reference_b, core_a, core_b, sound):
         f" rms={'pass' if abs(rms_delta) <= RMS_TOLERANCE_DB else 'fail'}",
     ]
     record.extend(bands)
+    record.extend(pans)
+    record.append(mono)
     record.append(f"verdict level={'pass' if level_pass else 'fail'}"
                   f" band={'pass' if band_pass else 'fail'}")
     return record
 
 
-def write_wav(path, samples):
+def write_wav(path, samples, channels=1, rate=SAMPLE_RATE):
     payload = array.array("h", samples)
     if sys.byteorder == "big":
         payload.byteswap()
     with wave.open(path, "wb") as recording:
-        recording.setnchannels(1)
+        recording.setnchannels(channels)
         recording.setsampwidth(2)
-        recording.setframerate(SAMPLE_RATE)
+        recording.setframerate(rate)
         recording.writeframes(payload.tobytes())
 
 
@@ -361,6 +454,11 @@ def build_fixtures(directory):
     gain = 10.0 ** (3.0 / 20.0)
     louder = [int(round(value * gain)) for value in stereo]
     tone_louder = [int(round(value * gain)) for value in tone_stereo]
+    differs = []
+    for value in tone:
+        differs.append(value)
+        differs.append(value + 1)
+    long_core = stereo + [0, 0] * 806
 
     paths = {
         "reference_a": os.path.join(directory, "reference-a.wav"),
@@ -379,7 +477,19 @@ def build_fixtures(directory):
         "core_tone_gain_b": os.path.join(directory, "core-tone-gain-b.pcm"),
         "core_tone_shift_a": os.path.join(directory, "core-tone-shift-a.pcm"),
         "core_tone_shift_b": os.path.join(directory, "core-tone-shift-b.pcm"),
+        "core_differs_a": os.path.join(directory, "core-differs-a.pcm"),
+        "core_differs_b": os.path.join(directory, "core-differs-b.pcm"),
+        "core_long_a": os.path.join(directory, "core-long-a.pcm"),
+        "core_long_b": os.path.join(directory, "core-long-b.pcm"),
+        "reference_rate_a": os.path.join(directory, "reference-rate-a.wav"),
+        "reference_rate_b": os.path.join(directory, "reference-rate-b.wav"),
+        "reference_stereo_a": os.path.join(directory,
+                                           "reference-stereo-a.wav"),
+        "reference_stereo_b": os.path.join(directory,
+                                           "reference-stereo-b.wav"),
         "sound": os.path.join(directory, "sound.txt"),
+        "sound_pan": os.path.join(directory, "sound-pan.txt"),
+        "oversized": os.path.join(directory, "oversized.bin"),
     }
     write_wav(paths["reference_a"], tone)
     write_wav(paths["reference_b"], tone)
@@ -397,8 +507,21 @@ def build_fixtures(directory):
     write_core(paths["core_tone_gain_b"], tone_louder)
     write_core(paths["core_tone_shift_a"], shift_stereo)
     write_core(paths["core_tone_shift_b"], shift_stereo)
+    write_core(paths["core_differs_a"], differs)
+    write_core(paths["core_differs_b"], differs)
+    write_core(paths["core_long_a"], long_core)
+    write_core(paths["core_long_b"], long_core)
+    write_wav(paths["reference_rate_a"], tone, rate=44100)
+    write_wav(paths["reference_rate_b"], tone, rate=44100)
+    write_wav(paths["reference_stereo_a"], stereo, channels=2)
+    write_wav(paths["reference_stereo_b"], stereo, channels=2)
     with open(paths["sound"], "w", encoding="ascii") as stream:
         stream.write("S 1 pc=000000 irq=0 ymreg=20 ymdata=e0\n")
+    with open(paths["sound_pan"], "w", encoding="ascii") as stream:
+        stream.write("S 1 ymreg=20 ymdata=e0\n")
+        stream.write("S 2 ymreg=20 ymdata=40\n")
+    with open(paths["oversized"], "wb") as stream:
+        stream.truncate(FILE_LIMIT + 1)
     return paths
 
 
@@ -526,6 +649,78 @@ def control_band_gain_invariance(paths):
         raise AssertionError("a +3 dB core failed the band verdict")
 
 
+def control_lr_difference(paths):
+    lines = compare(paths["reference_a"], paths["reference_b"],
+                    paths["core_differs_a"], paths["core_differs_b"],
+                    paths["sound"])
+    core = next(line for line in lines if line.startswith("core channels=2 "))
+    differing = int(core.split("lr_differing=")[1].split()[0])
+    if differing == 0:
+        raise AssertionError("a stereo difference was not counted")
+    if "mono core=not-mono reference=mono" not in lines:
+        raise AssertionError("a stereo difference did not report not-mono")
+
+
+def control_pan_mask(paths):
+    lines = compare(paths["reference_a"], paths["reference_b"],
+                    paths["core_a"], paths["core_b"], paths["sound_pan"])
+    if "pan windows=2 one_sided=1" not in lines:
+        raise AssertionError("the pan windows were not counted")
+    if not any(line.startswith("pan frame=1 mask=0xc0 sides=both ")
+               for line in lines):
+        raise AssertionError("the both-sides mask was not lower-case 0xc0")
+    if not any(line.startswith("pan frame=2 mask=0x40 sides=left ")
+               for line in lines):
+        raise AssertionError("a left-only mask was not reported")
+
+
+def control_length_refused(paths):
+    try:
+        compare(paths["reference_a"], paths["reference_b"],
+                paths["core_long_a"], paths["core_long_b"], paths["sound"])
+    except Refused as error:
+        if str(error) != "the captures differ in length beyond one frame":
+            raise AssertionError("a long core took the wrong refusal") from None
+    else:
+        raise AssertionError("a long core was not refused")
+
+
+def control_rate_refused(paths):
+    try:
+        compare(paths["reference_rate_a"], paths["reference_rate_b"],
+                paths["core_a"], paths["core_b"], paths["sound"])
+    except Refused as error:
+        if str(error) != "the reference is not mono 16-bit 48 kHz":
+            raise AssertionError("a 44.1 kHz reference took the wrong"
+                                 " refusal") from None
+    else:
+        raise AssertionError("a 44.1 kHz reference was not refused")
+
+
+def control_mono_reference_refused(paths):
+    try:
+        compare(paths["reference_stereo_a"], paths["reference_stereo_b"],
+                paths["core_a"], paths["core_b"], paths["sound"])
+    except Refused as error:
+        if str(error) != "the reference is not mono 16-bit 48 kHz":
+            raise AssertionError("a two-channel reference took the wrong"
+                                 " refusal") from None
+    else:
+        raise AssertionError("a two-channel reference was not refused")
+
+
+def control_oversized_refused(paths):
+    try:
+        compare(paths["oversized"], paths["reference_a"],
+                paths["core_a"], paths["core_b"], paths["sound"])
+    except Refused as error:
+        if str(error) != "an input is too large":
+            raise AssertionError("an oversized input took the wrong"
+                                 " refusal") from None
+    else:
+        raise AssertionError("an oversized input was not refused")
+
+
 def self_test():
     directory = tempfile.mkdtemp(prefix="audio-compare-")
     try:
@@ -540,6 +735,12 @@ def self_test():
             ("band-flat", control_band_flat),
             ("band-tone-shift", control_band_tone_shift),
             ("band-gain-invariance", control_band_gain_invariance),
+            ("lr-difference", control_lr_difference),
+            ("pan-mask", control_pan_mask),
+            ("length-refused", control_length_refused),
+            ("rate-refused", control_rate_refused),
+            ("mono-reference-refused", control_mono_reference_refused),
+            ("oversized-refused", control_oversized_refused),
         )
         for name, control in controls:
             try:
