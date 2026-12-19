@@ -234,6 +234,32 @@ static int16_t clamp_sample64(int64_t value)
     return (int16_t)value;
 }
 
+/* Channel 0's YM register writes: both sides enabled, a mid key code, a
+ * moderate total level, fast attack and a key-on for all four operators. The
+ * same sequence arms the YM term in both gain scenes, so the mix has two
+ * independently scaled sources. */
+static const uint8_t ym_voice_writes[] = {
+    0x20, 0xc7, 0x28, 0x4a,
+    0x60, 32, 0x68, 32, 0x70, 32, 0x78, 32,
+    0x80, 0x1f, 0x88, 0x1f, 0x90, 0x1f, 0x98, 0x1f,
+    0xa0, 0x00, 0xa8, 0x00, 0xb0, 0x00, 0xb8, 0x00,
+    0xc0, 0x00, 0xc8, 0x00, 0xd0, 0x00, 0xd8, 0x00,
+    0xe0, 0x0f, 0xe8, 0x0f, 0xf0, 0x0f, 0xf8, 0x0f,
+    0x08, 0x78
+};
+
+/* Append the YM register address/data pairs above to a Z80 program. */
+static size_t z80_ym_voice_writes(uint8_t *code, size_t pc)
+{
+    for (size_t i = 0; i + 1 < sizeof(ym_voice_writes); i += 2) {
+        pc = z80_ld_a_imm(code, pc, ym_voice_writes[i]);
+        pc = z80_ld_mem_a(code, pc, 0xF000);
+        pc = z80_ld_a_imm(code, pc, ym_voice_writes[i + 1]);
+        pc = z80_ld_mem_a(code, pc, 0xF001);
+    }
+    return pc;
+}
+
 /* The declared gains are applied exactly once. The same YM-only program drives
  * the authored backend (no gain, no OKI device) and the four-voice backend with
  * an idle OKI source. At every unsaturated sample the authored PCM is the raw
@@ -243,22 +269,7 @@ static void four_voice_gain_case(void)
 {
     uint8_t *rom = calloc(QM_FFIGHT_Z80_BYTES, 1);
     assert(rom);
-    size_t pc = 0;
-    static const uint8_t ym_writes[] = {
-        0x20, 0xc7, 0x28, 0x4a,
-        0x60, 32, 0x68, 32, 0x70, 32, 0x78, 32,
-        0x80, 0x1f, 0x88, 0x1f, 0x90, 0x1f, 0x98, 0x1f,
-        0xa0, 0x00, 0xa8, 0x00, 0xb0, 0x00, 0xb8, 0x00,
-        0xc0, 0x00, 0xc8, 0x00, 0xd0, 0x00, 0xd8, 0x00,
-        0xe0, 0x0f, 0xe8, 0x0f, 0xf0, 0x0f, 0xf8, 0x0f,
-        0x08, 0x78
-    };
-    for (size_t i = 0; i + 1 < sizeof(ym_writes); i += 2) {
-        pc = z80_ld_a_imm(rom, pc, ym_writes[i]);
-        pc = z80_ld_mem_a(rom, pc, 0xF000);
-        pc = z80_ld_a_imm(rom, pc, ym_writes[i + 1]);
-        pc = z80_ld_mem_a(rom, pc, 0xF001);
-    }
+    size_t pc = z80_ym_voice_writes(rom, 0);
     size_t loop = pc;
     pc = z80_nop(rom, pc);
     size_t branch = z80_jr(rom, pc, 0x18);
@@ -1161,12 +1172,14 @@ static qm_machine *authored_four_voice_machine(const uint8_t *program,
 /* The retail gain seam end to end: a retail-shaped cart carries
  * QM_SOUND_RETAIL_GAIN_Q15, an identical retail twin reset to unity and an
  * authored four-voice twin of the same shape prove where the scale applies.
- * Every unsaturated retail sample must be the half-away-from-zero Q15 scale of
- * its unity twin, and the authored twin must equal the unity twin exactly. */
+ * Both the YM and the OKI source are live, so the scene distinguishes scaling
+ * the int64 sum once from scaling either term. Every unsaturated retail sample
+ * must be the half-away-from-zero Q15 scale of its unity twin, and the authored
+ * twin must equal the unity twin exactly. */
 static void retail_gain_case(void)
 {
-    uint8_t program[32];
-    size_t pc = 0;
+    uint8_t program[PROGRAM_BYTES];
+    size_t pc = z80_ym_voice_writes(program, 0);
     pc = z80_ld_a_imm(program, pc, 0x80); /* Select sample 0. */
     pc = z80_ld_mem_a(program, pc, 0xf002);
     pc = z80_ld_a_imm(program, pc, 0x10); /* Start voice 0 at volume 0. */
