@@ -36,6 +36,12 @@ enum {
      * side plus 0.30 mono route relationship). */
     QM_SOUND_YM_GAIN_Q15 = 22938,
     QM_SOUND_OKI_GAIN_Q15 = 9830,
+    /* Retail-only output gain, applied once to the four-voice mix sum before
+     * the one int16 clamp. Unity is the default and the authored paths' exact
+     * identity. The retail value is round(10^(11.375/20) * 32768), the midpoint
+     * of the measured Phase 29 peak and RMS deltas. */
+    QM_SOUND_GAIN_UNITY_Q15 = 32768,
+    QM_SOUND_RETAIL_GAIN_Q15 = 121395,
     /* The OKI command order fold covers the first 256 command bytes. */
     QM_SOUND_OKI_ORDER_WRITES = 256,
     /* Sustained clipping is no more than this many consecutive clamped samples. */
@@ -104,6 +110,10 @@ void qm_sound_bus_dispose(qm_sound_bus *bus);
 void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *samples,
                         size_t samples_length, qm_sound *devices,
                         qm_sound_oki_backend backend);
+/* Set the instance-owned output gain in Q15. Unity is the default after init and
+ * after every reset; a non-positive gain is refused by leaving unity. The gain
+ * applies only to the four-voice mix, never to the authored backend. */
+void qm_sound_bus_set_output_gain_q15(qm_sound_bus *bus, int32_t gain_q15);
 /* Drive the external held level INT line. The Z80 sees this OR the internal
  * YM timer level, re-asserted before every step while either is high. */
 void qm_sound_bus_set_irq(qm_sound_bus *bus, bool level);

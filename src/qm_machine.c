@@ -202,6 +202,12 @@ bool qm_machine_reset(qm_machine *machine)
                            : NULL,
                        machine->cart->interactive ? machine->oki_backend
                                                   : QM_SOUND_OKI_BACKEND_FOUR_VOICE);
+    /* The retail board is the only content kind that gets the output gain. The
+     * authored four-voice control shares FOUR_VOICE, so the backend enum cannot
+     * be the discriminator; retail_board() is. */
+    qm_sound_bus_set_output_gain_q15(
+        machine->sound_bus,
+        retail_board(machine) ? QM_SOUND_RETAIL_GAIN_Q15 : QM_SOUND_GAIN_UNITY_Q15);
 
     machine->cpu.bus.code_limit = machine->cart->program_size;
     bool loaded = qm_cpu_reset(&machine->cpu);
