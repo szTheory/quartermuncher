@@ -754,6 +754,18 @@ static const char *probe_record_fault(unsigned long count, bool require_running)
     return NULL;
 }
 
+/* Set QM_PROBE to a value, or clear it with "". POSIX has setenv/unsetenv;
+ * the Windows CRT has neither, so it uses _putenv_s, which removes a variable
+ * when its value is empty. Both return 0 on success. */
+static int set_probe_env(const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s("QM_PROBE", value);
+#else
+    return value[0] ? setenv("QM_PROBE", value, 1) : unsetenv("QM_PROBE");
+#endif
+}
+
 /* Run the declared probe bound and judge its one record: every declared field
  * is present, the frames agree with the run, and the class fits its counts. */
 static int probe(const char *core, const char *content, const char *frame_text)
@@ -761,7 +773,7 @@ static int probe(const char *core, const char *content, const char *frame_text)
     unsigned long count;
     if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
         return refuse("probe frame is outside 1..3600");
-    if (setenv("QM_PROBE", "1", 1) != 0)
+    if (set_probe_env("1") != 0)
         return refuse("probe environment could not be set");
     struct abi api;
     int status = load(&api, core, content);
@@ -786,7 +798,7 @@ static int long_probe(const char *core, const char *content, const char *frame_t
     unsigned long count;
     if (!parse_count(frame_text, &count) || count < 1 || count > LONG_PLAY_LIMIT)
         return refuse("long probe frame is outside 1..10800");
-    if (setenv("QM_PROBE", "1", 1) != 0)
+    if (set_probe_env("1") != 0)
         return refuse("long probe environment could not be set");
     struct abi api;
     int status = load(&api, core, content);
@@ -815,7 +827,7 @@ static int probe_retail(const char *core, const char *content, const char *frame
     unsigned long count;
     if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
         return refuse("retail probe frame is outside 1..3600");
-    if (setenv("QM_PROBE", "1", 1) != 0)
+    if (set_probe_env("1") != 0)
         return refuse("probe environment could not be set");
     require_pcm = true;
     struct abi api;
@@ -855,7 +867,7 @@ static int pcm_dump_mode(const char *core, const char *content, const char *fram
     unsigned long count;
     if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
         return refuse("pcm dump frame is outside 1..3600");
-    if (setenv("QM_PROBE", "1", 1) != 0)
+    if (set_probe_env("1") != 0)
         return refuse("pcm dump environment could not be set");
     require_pcm = true;
     pcm_dump = fopen(path, "wb");
