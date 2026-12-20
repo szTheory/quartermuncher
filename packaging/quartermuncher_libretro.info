@@ -1,6 +1,8 @@
 display_name = "QuarterMuncher"
 corename = "QuarterMuncher"
+# x-release-please-start-version
 display_version = "0.1.0-preview.3"
+# x-release-please-end
 authors = "QuarterMuncher contributors"
 license = "Apache-2.0"
 supported_extensions = "qmd|qmff"

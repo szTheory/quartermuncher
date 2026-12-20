@@ -1,5 +1,7 @@
-# The only publishing path. It is started by hand, from main, and leaves a
-# draft unless the publish input is set.
+# The only publishing path. It is dispatched from main by the Release Please
+# workflow with the draft release's tag and commit, and can be dispatched by
+# hand for recovery or to publish the draft. It leaves a draft unless the
+# publish input is set.
 name: Release
 
 on:
@@ -8,6 +10,10 @@ on:
       tag:
         description: Release tag, v followed by display_version
         required: true
+        type: string
+      sha:
+        description: Release commit; defaults to the dispatched revision
+        required: false
         type: string
       publish:
         description: Publish immediately instead of leaving a draft
@@ -25,8 +31,13 @@ concurrency:
 jobs:
   linux:
     uses: ./.github/workflows/public-history.yml
+    with:
+      ref: ${{ inputs.sha }}
+      retain_bundle: true
   platforms:
     uses: ./.github/workflows/platform.yml
+    with:
+      ref: ${{ inputs.sha }}
     permissions:
       contents: read
       actions: read
@@ -41,9 +52,18 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: ${{ inputs.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Require the release commit on main
+        env:
+          RELEASE_SHA: ${{ inputs.sha || github.sha }}
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$RELEASE_SHA" origin/main
       - name: Require main and every gate at this revision
         env:
+          GITHUB_SHA: ${{ inputs.sha || github.sha }}
           RELEASE_REF: ${{ github.ref }}
           LINUX_RESULT: ${{ needs.linux.result }}
           PLATFORMS_RESULT: ${{ needs.platforms.result }}
@@ -55,29 +75,56 @@ jobs:
         with:
           name: quartermuncher-linux-x86_64-preview
           path: dist
-      - name: Create the release
+      - name: Attach the bundle to the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ inputs.sha || github.sha }}
           PUBLISH: ${{ inputs.publish }}
         run: |
+          set -eu
           version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' packaging/quartermuncher_libretro.info)
           if [ -z "$version" ] || [ "$TAG" != "v$version" ]; then
             echo "The tag must be v$version."
             exit 1
           fi
-          # An existing tag would be released instead of this revision.
-          if [ -n "$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG")" ]; then
-            echo "Tag $TAG already exists."
+          archive=dist/quartermuncher-linux-x86_64-preview.tar.gz
+          checksum=$archive.sha256
+          test -f "$archive"
+          test -f "$checksum"
+          (cd dist && sha256sum -c quartermuncher-linux-x86_64-preview.tar.gz.sha256)
+
+          # An existing tag must point at this release commit, or the archive
+          # would be attached to a different revision.
+          tag_sha=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG^{}" | cut -f1)
+          if [ -z "$tag_sha" ]; then
+            tag_sha=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG" | cut -f1)
+          fi
+          if [ -n "$tag_sha" ] && [ "$tag_sha" != "$RELEASE_SHA" ]; then
+            echo "Tag $TAG points at $tag_sha, not $RELEASE_SHA."
             exit 1
           fi
-          archive=dist/quartermuncher-linux-x86_64-preview.tar.gz
-          test -f "$archive"
-          (cd dist && sha256sum -c quartermuncher-linux-x86_64-preview.tar.gz.sha256)
-          set -- --target "$GITHUB_SHA" --title "QuarterMuncher $TAG" \
-            --notes "Built from $GITHUB_SHA. Linux x86-64 preview. $(cat "$archive.sha256")"
-          case $version in *-*) set -- "$@" --prerelease ;; esac
-          if [ "$PUBLISH" != true ]; then
-            set -- "$@" --draft
+
+          provenance="Built from $RELEASE_SHA. Linux x86-64 preview. $(cat "$checksum")"
+          release_api="repos/$GITHUB_REPOSITORY/releases/tags/$TAG"
+          if gh api "$release_api" >/dev/null 2>&1; then
+            body=$(gh api "$release_api" --jq '.body // ""')
+            printf '%s\n\n%s\n' "$body" "$provenance" > release-notes.md
+            gh release edit "$TAG" --notes-file release-notes.md
+            gh release upload "$TAG" "$archive" "$checksum" --clobber
+          else
+            set -- --target "$RELEASE_SHA" --title "QuarterMuncher $TAG" \
+              --notes "$provenance"
+            case $version in *-*) set -- "$@" --prerelease ;; esac
+            if [ "$PUBLISH" != true ]; then
+              set -- "$@" --draft
+            fi
+            gh release create "$TAG" "$archive" "$checksum" "$@"
           fi
-          gh release create "$TAG" "$archive" "$archive.sha256" "$@"
+
+          case $version in *-*) gh release edit "$TAG" --prerelease ;; esac
+          if [ "$PUBLISH" = true ]; then
+            if [ "$(gh api "$release_api" --jq .draft)" = true ]; then
+              gh release edit "$TAG" --draft=false
+            fi
+          fi

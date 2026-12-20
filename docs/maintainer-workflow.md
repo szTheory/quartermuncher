@@ -58,22 +58,97 @@ On the maintainer's macOS arm64 host (Apple clang 21.0.0):
 
 decision: long digest run once in the correctness forms
 
+The `Release Please` job runs only on `main` and does not sit in front of the
+Linux gate. `actionlint` and `Conventional PR Title` are separate pull-request
+jobs; neither extends the Linux job's critical path. The release publish job
+adds no platform work: it consumes the Linux bundle retained by the
+qualification and waits for the two platform gates.
+
+## Pull requests and branch protection
+
+Changes land through a pull request against `main` with a Conventional Commit
+title (`feat:`, `fix:`, `docs:`, `chore:`, ...). Squash merge, so the pull
+request title becomes the commit on `main`; Release Please reads those commits
+to choose the next version and build the changelog.
+
+Configure `main` protection in the GitHub repository settings. A file cannot
+enforce this, so check it after any repository migration:
+
+- Require a pull request before merging, with at least one approval.
+- Require the checks `required` (the aggregate Linux gate from `Public
+  history`), `Conventional PR Title` and `actionlint`.
+- Require branches to be up to date before merging, and require linear history.
+- Do not allow force pushes or deletions.
+- Do not enable auto-merge for the Release Please pull request. Merging it is
+  the milestone-boundary decision; see [Release](#release).
+
+A repository administrator may keep a bypass for an emergency. Record the
+reason on the release when it is used. The `Release` workflow remains the only
+publishing path.
+
 ## Release
 
-The `Public history` run qualifies the Linux x86-64 preview on Ubuntu. Only a
-manual or release run retains the bundle. It runs the canonical gate, then builds and extracts the explicit release
-bundle, checks the installed module and runs RetroArch against that exact
-module. On an x86-64 Linux system with RetroArch, Xvfb and xauth installed,
-use `QM_CHECK_PREVIEW_DIR=dist tools/check.sh` for the same gate. A checkout
-with uncommitted changes can run the local package checks. Its build receipt
-records that the revision identifies the base checkout.
+Releases are cut at milestone boundaries through a Release Please pull request.
+Release Please updates the version in three tracked places: `version.txt`,
+`CHANGELOG.md`, and the `display_version` line in
+`packaging/quartermuncher_libretro.info`. The core info line sits between the
+`x-release-please-start-version` and `x-release-please-end` comments, which the
+generic updater reads; the comments are ignored by RetroArch and by the version
+extraction in `tools/check.sh` and `tools/preview-linux.sh`.
 
-To release, set `display_version`, then dispatch the `Release` workflow from
-`main` with the tag `v<display_version>`. The publish job refuses any other
-ref. The workflow runs that Linux qualification and
-both platform gates at the dispatched revision, and its publish job fails if
-any of them failed, was skipped or ran another revision. It attaches the
-retained archive and detached checksum to a draft release. Set `publish` to
-publish at once. The canonical gate fails if the publish job stops depending on
-these gates or if a gate workflow uses `continue-on-error`. Do not create
-releases by hand.
+1. Merge the milestone's pull requests to `main`. Each one has a Conventional
+   Commit title and the `required` Linux gate.
+2. The `Release Please` workflow runs on `main` and opens or updates a pull
+   request titled `chore(main): release <version>`. With the prerelease
+   versioning in `release-please-config.json`, a feature or fix moves
+   `0.1.0-preview.3` to `0.1.0-preview.4`; the pull request updates
+   `version.txt`, the core info, `.release-please-manifest.json` and
+   `CHANGELOG.md`, and carries the release notes.
+3. At the milestone boundary, review that pull request and run the owner-media
+   qualification: the QA-07 Deck hand-play and the matched-gain re-listen in
+   the [install guide](preview-install.md). Owner media and private paths stay
+   out of CI.
+4. Merge the Release Please pull request. Release Please creates a **draft**
+   GitHub release at the release commit. The `Release Please` workflow then
+   dispatches `Release` with that tag and commit.
+5. The `Release` workflow runs the Linux qualification and the macOS and
+   Windows gates at the release commit, refuses unless all three passed at that
+   exact revision, and attaches the Linux x86-64 archive and detached checksum
+   to the draft release. It never builds or tests owner media.
+6. Publication is a separate explicit owner yes. Publish the draft in the
+   GitHub UI, or dispatch `Release` from `main` with the same tag and commit
+   and `publish=true`; the latter re-runs the three gates before publishing.
+   The tag is created at the release commit when the draft is published.
+
+The `Release` workflow is manual (`workflow_dispatch`) and must run from
+`main`. It requires the tag to be `v<display_version>` at the release commit,
+refuses a tag that points at another revision, and keeps
+`tools/release-verify.sh`: the Linux, macOS and Windows jobs must all have
+succeeded at the release commit. A missing or skipped gate fails the publish
+job, and no gate workflow may use `continue-on-error`. To recover, dispatch
+`Release` from `main` with the tag and the full release commit.
+
+`RELEASE_PLEASE_TOKEN` is optional. Set it to a fine-grained PAT with
+`contents: write`, `pull-requests: write` and `issues: write` so pushes to the
+Release Please branch trigger pull-request CI natively. Without it the
+workflow dispatches the Linux gate on the release branch, and the default
+`GITHUB_TOKEN` creates the draft release. No other repository secret is
+required, and no private media is used.
+
+The first Release Please run uses the `bootstrap-sha` in
+`release-please-config.json` (the v0.1.0-preview.1 tag commit) and the manifest
+version `0.1.0-preview.3`, so the first changelog covers the work since the last
+published preview. To cut a stable release, set `prerelease` to `false` and
+`versioning` to `default` in the config in a normal pull request and review the
+resulting Release Please pull request. A release that changes the publication
+status must update all five claim surfaces and `tools/check-claims.sh` in the
+same pull request; the claim gate is the source of truth.
+
+The `Public history` run qualifies the Linux x86-64 preview on Ubuntu. A manual
+or release run retains the bundle. It runs the canonical gate, then builds and
+extracts the explicit release bundle, checks the installed module and runs
+RetroArch against that exact module. On an x86-64 Linux system with RetroArch,
+Xvfb and xauth installed, use `QM_CHECK_PREVIEW_DIR=dist tools/check.sh` for the
+same gate. A checkout with uncommitted changes can run the local package
+checks. Its build receipt records that the revision identifies the base
+checkout.
