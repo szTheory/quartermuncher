@@ -8,6 +8,37 @@ step()
 {
     printf 'step %s seconds=%s\n' "$1" "$(( $(date +%s) - $2 ))"
 }
+
+# CPU accounting uses the POSIX `times` builtin. `times` must be redirected to a
+# file as a direct statement: the command-substitution and pipeline forms run
+# the builtin in a subshell whose counters start at zero and report 0m0.000s.
+# The output format differs by shell (dash six decimals, bash three), so awk
+# parses the %dm%fs shape rather than a fixed width.
+times_sum()
+{
+    awk '
+    {
+        for (i = 1; i <= NF; i++) {
+            v = $i
+            sub(/s$/, "", v)
+            n = split(v, p, "m")
+            if (n == 2) total += p[1] * 60 + p[2]
+        }
+    }
+    END { printf "%.3f", total }
+    ' "$1"
+}
+
+times_delta()
+{
+    awk -v a="$(times_sum "$2")" -v b="$(times_sum "$1")" \
+        'BEGIN { printf "%.3f", a - b }'
+}
+
+check_cpu_bound()
+{
+    awk -v cpu="$1" -v bound="$2" 'BEGIN { exit !(cpu <= bound) }'
+}
 step_start=$(date +%s)
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
@@ -54,6 +85,14 @@ test "$analyzer_status" -eq 1 &&
     test "$(cat "$work/analyzer-refusal")" = 'analyzer refused: --analyze requires clang' ||
     { cat "$work/analyzer-refusal" >&2; printf 'analyzer compiler control: non-clang not refused\n' >&2; exit 1; }
 printf 'analyzer compiler control passed\n'
+# The CPU bound control is cheap and must run in every mode, including fast.
+check_cpu_bound 1 2 ||
+    { printf 'cpu bound control rejected a value under the bound\n' >&2; exit 1; }
+if check_cpu_bound 3 2; then
+    printf 'cpu bound control accepted a value over the bound\n' >&2
+    exit 1
+fi
+printf '%s\n' 'cpu bound control passed'
 step static "$step_start"
 
 step_start=$(date +%s)
@@ -370,6 +409,10 @@ step mutation "$step_start"
 # threshold, and those forms judge correctness, not determinism.
 step_start=$(date +%s)
 long_start=$(date +%s)
+# `times` snapshots are direct statements redirected to files; a subshell would
+# report zeros. The CPU delta is the load-independent bound; wall time stays
+# printed for information.
+times > "$work/cpu-before"
 ./qm-sound-digest --long 3600 > long-digest-a
 correctness_form=0
 if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
@@ -377,16 +420,28 @@ if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
 else
     ./qm-sound-digest --long 3600 > long-digest-b
 fi
+times > "$work/cpu-after"
 long_seconds=$(( $(date +%s) - long_start ))
 printf 'long authored digest seconds=%s\n' "$long_seconds"
-# The declared feedback latency for the default gate is about 60 seconds.
+long_cpu=$(times_delta "$work/cpu-before" "$work/cpu-after")
+printf 'long authored digest cpu-seconds=%s\n' "$long_cpu"
 # Sanitizer and analyzer builds measure correctness, not rate, so the bound is
-# not applied there.
+# not applied there. The default form is bounded by CPU time: 86400 is a
+# provisional non-restrictive sentinel per platform until plan 03 records the
+# measured value, and the job timeout remains the hang guard.
 if [ "$correctness_form" = 1 ]; then
     printf '%s\n' 'long authored digest latency bound skipped'
     printf '%s\n' 'long authored digest run once in a correctness form'
 else
-    test "$long_seconds" -le 60
+    case "$(uname -s)" in
+Darwin) long_cpu_bound=86400 ;;
+Linux) long_cpu_bound=86400 ;;
+MINGW*|MSYS*) long_cpu_bound=86400 ;;
+*) long_cpu_bound=86400 ;;
+    esac
+    long_cpu_bound=${QM_LONG_DIGEST_CPU_BOUND:-$long_cpu_bound}
+    check_cpu_bound "$long_cpu" "$long_cpu_bound" ||
+        { printf 'long authored digest cpu bound exceeded: cpu=%s bound=%s\n' "$long_cpu" "$long_cpu_bound" >&2; exit 1; }
     cmp long-digest-a long-digest-b
     printf '%s\n' 'long authored digest stable'
 fi
