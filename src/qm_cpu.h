@@ -46,6 +46,9 @@ typedef struct {
     uint32_t other_sp;             /* USP in supervisor mode, SSP in user mode. */
     uint16_t sr;
     uint16_t opcode;
+    /* Completed instructions since reset. A progress witness that cannot be
+     * periodic, unlike a frame-boundary PC. */
+    uint64_t instructions;
     bool stopped;
     qm_bus_fault fault;            /* Set by the first failed operation. */
     qm_cpu_instruction step;

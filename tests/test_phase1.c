@@ -88,7 +88,8 @@ static void rejected_cartridge(void)
         qm_load_result refusal;
     } cases[] = {
         {0, '?', QM_LOAD_FORMAT},
-        {4, 3, QM_LOAD_VERSION},
+        {4, 2, QM_LOAD_VERSION},
+        {4, 3, QM_LOAD_SIZE}, /* v3 needs the nine-member interactive layout. */
         {5, 2, QM_LOAD_PROFILE},
         {6, 6, QM_LOAD_SIZE},
         {7, 1, QM_LOAD_FORMAT},

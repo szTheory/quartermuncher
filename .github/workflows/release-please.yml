@@ -1,0 +1,116 @@
+# Release Please opens and updates one release pull request from the Conventional
+# Commit titles on main. Merging that pull request is the milestone-boundary
+# decision: it creates a draft GitHub release at the release commit and
+# dispatches the Release workflow to run the three platform gates and attach the
+# archive. Publication stays a separate owner action.
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Release Please writes the release commit and draft release (contents),
+    # opens and updates the release pull request (pull-requests), labels it
+    # (issues), and this job dispatches the Release workflow (actions).
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created || 'false' }}
+      tag_name: ${{ steps.release.outputs.tag_name || '' }}
+      sha: ${{ steps.release.outputs.sha || '' }}
+      prs_created: ${{ steps.release.outputs.prs_created || 'false' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A merged release pull request leaves a commit titled
+      # "chore(main): release X.Y.Z". A rerun of that push must not create a
+      # second release or a second gate dispatch.
+      - name: Skip a release pull request that is already released
+        id: preflight
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -eu
+          run=true
+          case "${COMMIT_MESSAGE:-}" in
+            'chore(main): release '*)
+              version=$(jq -r '.["."]' .release-please-manifest.json)
+              if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" >/dev/null 2>&1; then
+                echo "Release v$version already exists; nothing to do."
+                run=false
+              fi
+              ;;
+          esac
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+      - name: Run Release Please
+        id: release
+        if: steps.preflight.outputs.run != 'false'
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Dispatch the release gate for the new draft release
+        if: steps.release.outputs.release_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag_name }}
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          set -eu
+          test -n "$TAG"
+          if [ -z "$SHA" ]; then
+            echo "::error::Release Please did not report the release commit; dispatch Release manually with the tag and commit."
+            exit 1
+          fi
+          gh workflow run release.yml --ref main \
+            -f tag="$TAG" -f sha="$SHA" -f publish=false
+          echo "Dispatched Release for $TAG at $SHA."
+
+  # A GITHUB_TOKEN push to the release branch does not trigger pull-request
+  # workflows. With RELEASE_PLEASE_TOKEN configured, the push fans out CI
+  # natively. Without it, dispatch the Linux gate on the release branch so the
+  # Release Please pull request can be green before it is merged.
+  bootstrap-release-pr-ci:
+    name: Bootstrap CI on the Release Please pull request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [release-please]
+    if: always() && github.event_name == 'push' && needs.release-please.outputs.prs_created == 'true'
+    permissions:
+      actions: write
+      contents: read
+    env:
+      PAT_CONFIGURED: ${{ secrets.RELEASE_PLEASE_TOKEN != '' }}
+    steps:
+      - name: Record whether the PAT already fans out CI
+        run: |
+          echo "::notice::RELEASE_PLEASE_TOKEN configured=${PAT_CONFIGURED}; the gate dispatch runs only when it is false."
+
+      - name: Dispatch the Linux gate on the release branch
+        if: env.PAT_CONFIGURED != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run public-history.yml \
+            --ref release-please--branches--main \
+            -f retain_bundle=false

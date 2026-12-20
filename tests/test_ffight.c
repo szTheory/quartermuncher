@@ -4,6 +4,7 @@
 #include "qm_video.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -29,6 +30,26 @@ static const struct {
     {UINT32_C(0x9586cd46), "4cce8b2f2c80c165cd2516c3647da349cef3de30"},
     {UINT32_C(0xb84d51fc), "00770227e1d405e39f3e4699fccf9d4eeecbf269"},
     {UINT32_C(0x72e1e135), "81af4076f0a5b25421e28033efb4ab38452a9d3b"}
+};
+
+/* The full-bundle sound fixture changes four members. The other eight reuse
+ * fixture_digests; an all-zero entry means "use the shared digest". */
+static const struct {
+    uint32_t crc32;
+    const char *sha1;
+} sound_digests[QM_FFIGHT_COUNT] = {
+    {UINT32_C(0x3fa81651), "25d99100cc4f1567fd2e45d72bcbd14756b246a8"},
+    {UINT32_C(0xd98a9e83), "e905be928d8715691c6baea2585ff64f247ce491"},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {0, NULL},
+    {UINT32_C(0xdea100b8), "06d62b12921b988d0307fbde1aa66864ef1b7b70"},
+    {UINT32_C(0x80f8f611), "71289ae4f2aeec2456a3c49c37a30900f7f3488e"},
+    {0, NULL}
 };
 
 static void make_member(uint8_t *data, size_t index, size_t size)
@@ -446,6 +467,26 @@ static void expect_silence(const qm_frame *frame, uint64_t frames, uint64_t *sam
     assert(*samples == frames * 167680 * QM_AUDIO_RATE / 10000000);
 }
 
+/* Frame number `frames` since reset is complete and paced, and the running
+ * non-zero count and absolute peak include it. The caller owns the clip
+ * assertion. */
+static void expect_sound(const qm_frame *frame, uint64_t frames, uint64_t *samples,
+                         uint64_t *nonzero, int *peak)
+{
+    assert(frame->pcm_count == 804 || frame->pcm_count == 805);
+    for (size_t i = 0; i < frame->pcm_count; ++i) {
+        int value = frame->pcm[i];
+        if (value != 0)
+            ++*nonzero;
+        if (value < 0)
+            value = -value;
+        if (value > *peak)
+            *peak = value;
+    }
+    *samples += frame->pcm_count;
+    assert(*samples == frames * 167680 * QM_AUDIO_RATE / 10000000);
+}
+
 static void test_retail_frame(void)
 {
     enum { FRAME = 167680 };
@@ -502,6 +543,16 @@ static void test_retail_frame(void)
     assert(qm_machine_reset(machine));
     assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count == 804);
 
+    /* A mid-frame advance inside the next frame must not shift the slice: the
+     * frame still ends on its boundary and the cumulative total is the absolute
+     * clock difference (804 + 805), never a per-call count. */
+    samples = (uint64_t)frame.pcm_count;
+    qm_run_result mid = qm_machine_run_until(machine, FRAME + FRAME / 2);
+    assert(mid.state == QM_RUN_RUNNING || mid.state == QM_RUN_WAITING);
+    assert(mid.cycles == FRAME + FRAME / 2);
+    assert(qm_machine_run_frame(machine, 0, &frame));
+    expect_silence(&frame, 2, &samples);
+
     /* The word operand is sign-extended, out of this program. */
     put_word(cart->program, 0x3a, 0x8000);
     assert(qm_machine_reset(machine));
@@ -518,6 +569,54 @@ static void test_retail_frame(void)
     assert(qm_machine_reset(machine));
     assert(!qm_machine_run_frame(machine, 0, &frame));
     assert(qm_machine_run_until(machine, 0).cycles == 0);
+    qm_machine_destroy(machine);
+}
+
+/* A retail-shaped cartridge whose Z80 program starts one OKI voice is
+ * non-silent, complete and clip-bounded. The zero-content cartridges remain the
+ * silence negatives. */
+static void test_retail_sound_frame(void)
+{
+    static const uint16_t vectors[] = {0x00ff, 0x8000, 0x0000, 0x0008};
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    put_words(cart->program, 0, vectors, sizeof(vectors) / sizeof(vectors[0]));
+    put_word(cart->program, 8, 0x60fe); /* BRA.s *: a running retail guest. */
+    cart->program_size = 0x100;
+    cart->cps_startup = true;
+    cart->interactive = false;
+    /* Select sample 0, start voice 0 at volume 0, then halt. */
+    size_t pc = 0;
+    p2_z80_write(cart->z80, &pc, 0xf002, 0x80);
+    p2_z80_write(cart->z80, &pc, 0xf002, 0x10);
+    cart->z80[pc++] = 0x76;
+    /* Entry 0: a 24-bit big-endian start of 16 and stop of 79, then non-zero
+     * alternating nibbles across the phrase, mirroring the authored shape. */
+    cart->samples[2] = 16;
+    cart->samples[5] = 79;
+    for (size_t i = 16; i < 80; ++i)
+        cart->samples[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+
+    qm_frame frame;
+    uint64_t samples = 0;
+    uint64_t nonzero = 0;
+    int peak = 0;
+    for (unsigned i = 1; i <= 30; ++i) {
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        expect_sound(&frame, i, &samples, &nonzero, &peak);
+    }
+    assert(nonzero > 0);
+    /* The authored phrase's OKI decode at the declared 0.30 OKI gain and the
+     * M6295's 2048 native scale peaks at 230 counts, so a decode or scale
+     * regression moves this value and fails the test. */
+    assert(peak == 230);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.clip_run_max <= 4u);
+    printf("retail sound frame: nonzero=%llu peak=%d clip_run_max=%u\n",
+           (unsigned long long)nonzero, peak, state.clip_run_max);
     qm_machine_destroy(machine);
 }
 
@@ -600,9 +699,85 @@ static void test_silence_after_diagnostic(void)
     qm_machine_destroy(machine);
 }
 
+/* The authored twelve-member bundle runs through the same validate, assemble,
+ * install, reset and sound-bus path the retail loader uses. This test checks
+ * the Z80 image (its first bytes) and the sample phrase entry, so a split in
+ * either fails here without private media; program, graphics and the rest of
+ * the Z80 image are covered by test_mapping. The production digest table is
+ * not consulted: authored specs are passed to the loader's own validation seam. */
+static void test_full_bundle_sound(void)
+{
+    static const uint8_t z80_program[] = {
+        0x3e, 0x80,             /* LD A,0x80: select sample 0. */
+        0x32, 0x02, 0xf0,       /* LD (0xF002),A. */
+        0x3e, 0x10,             /* LD A,0x10: voice 0, volume 0. */
+        0x32, 0x02, 0xf0,       /* LD (0xF002),A. */
+        0x76                    /* HALT. */
+    };
+    qm_ffight_spec specs[QM_FFIGHT_COUNT];
+    qm_ffight_member members[QM_FFIGHT_COUNT];
+    uint8_t *buffers[QM_FFIGHT_COUNT];
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i) {
+        assert(qm_ffight_specs[i].size == sizes[i]);
+        buffers[i] = malloc(sizes[i]);
+        assert(buffers[i]);
+        make_member(buffers[i], i, sizes[i]);
+        uint32_t crc32 = sound_digests[i].sha1 ? sound_digests[i].crc32
+                                               : fixture_digests[i].crc32;
+        const char *sha1 = sound_digests[i].sha1 ? sound_digests[i].sha1
+                                                 : fixture_digests[i].sha1;
+        specs[i] = (qm_ffight_spec){qm_ffight_specs[i].name, sizes[i], crc32, sha1};
+        members[i] = (qm_ffight_member){qm_ffight_specs[i].name, buffers[i], sizes[i]};
+    }
+    /* BRA.s * at the reset PC 8: program[8..9] is member 0/1 offset 4. */
+    buffers[0][4] = 0x60;
+    buffers[1][4] = 0xfe;
+    memcpy(buffers[9], z80_program, sizeof(z80_program));
+    /* Sample 0 phrase: zero the entry, start 16, stop 79, then the data. */
+    memset(buffers[10], 0, 8);
+    buffers[10][2] = 16;
+    buffers[10][5] = 79;
+    for (size_t i = 16; i < 80; ++i)
+        buffers[10][i] = (i & 4u) != 0u ? 0x99 : 0x11;
+
+    const uint8_t *ordered[QM_FFIGHT_COUNT];
+    assert(qm_ffight_validate(specs, members, QM_FFIGHT_COUNT, ordered) == QM_FFIGHT_OK);
+    qm_cartridge *cart = calloc(1, sizeof(*cart));
+    qm_machine *machine = qm_machine_create();
+    assert(cart && machine);
+    qm_ffight_assemble(cart, ordered);
+    qm_machine_install_cart(machine, cart);
+    assert(qm_machine_reset(machine));
+    assert(memcmp(cart->z80, z80_program, sizeof(z80_program)) == 0);
+    assert(cart->samples[2] == 16 && cart->samples[5] == 79);
+
+    qm_frame frame;
+    uint64_t samples = 0;
+    uint64_t nonzero = 0;
+    int peak = 0;
+    for (unsigned i = 1; i <= 30; ++i) {
+        assert(qm_machine_run_frame(machine, 0, &frame));
+        expect_sound(&frame, i, &samples, &nonzero, &peak);
+    }
+    assert(nonzero > 0);
+    assert(peak > 0 && peak <= INT16_MAX + 1);
+    qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
+    assert(state.clip_run_max <= QM_SOUND_CLIP_RUN_LIMIT);
+    assert(state.oki_writes == 2);
+    assert(state.oki_first_cmd_frame == 1);
+    assert(state.oki_nonzero > 0);
+    printf("bundle sound: nonzero=%llu peak=%d clip_run_max=%u oki_writes=%u\n",
+           (unsigned long long)nonzero, peak, state.clip_run_max, state.oki_writes);
+    for (size_t i = 0; i < QM_FFIGHT_COUNT; ++i)
+        free(buffers[i]);
+    qm_machine_destroy(machine);
+}
+
 int main(void)
 {
+    test_full_bundle_sound();
     test_retail_frame();
+    test_retail_sound_frame();
     test_silence_after_diagnostic();
     test_sprite_latch();
     test_startup_devices();

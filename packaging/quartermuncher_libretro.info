@@ -1,6 +1,8 @@
 display_name = "QuarterMuncher"
 corename = "QuarterMuncher"
+# x-release-please-start-version
 display_version = "0.1.0-preview.3"
+# x-release-please-end
 authors = "QuarterMuncher contributors"
 license = "Apache-2.0"
 supported_extensions = "qmd|qmff"
@@ -8,4 +10,4 @@ systemname = "Capcom CPS-1"
 systemid = "quartermuncher"
 supports_no_game = "false"
 savestate = "false"
-description = "An authored CPS-1 diagnostic, and Final Fight (World, set 1) from locally prepared owner media: coin, Start, fighter selection, movement and attack in the first section. No game sound. Play past 30 emulated seconds is unmeasured. Save states, ES-DE and physical Deck are unqualified."
+description = "An authored CPS-1 diagnostic, and Final Fight (World, set 1) from locally prepared owner media: coin, Start, fighter selection, movement and attack in the first section, with the game's own sound: its music and effects. The level was measured against pinned MAME at matched frontend gain. Play is qualified to at least three emulated minutes with no fault. This candidate is not published. Save states and ES-DE integration are unqualified; physical Deck play is owner-observed."

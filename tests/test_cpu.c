@@ -119,7 +119,6 @@ static void test_bus_refusals(void)
         {0, 1, QM_FAULT_BUS, 0},
         {ROM_PATTERN, 2, QM_FAULT_BUS, ROM_PATTERN},
         {0x800040, 1, QM_FAULT_BUS, 0x800040},
-        {0x800180, 1, QM_FAULT_BUS, 0x800180}, /* The sound latch is a word. */
         {0x92fffe, 4, QM_FAULT_BUS, 0x930000},
         {0x930000, 1, QM_FAULT_BUS, 0x930000},
         {RAM_AT + 1, 2, QM_FAULT_ALIGNMENT, RAM_AT + 1},
@@ -878,8 +877,25 @@ static void test_devices(void)
     assert(qm_machine_run_frame(machine, QM_P1_COIN | QM_P2_COIN, &frame));
     expect_inputs(bus, 0xffff, 0xfcff);
 
-    /* The sound latch is accepted and discarded. */
-    put(bus, 0x800180, 2, 0x12);
+    /* The main-side latch range accepts both byte lanes and even words and
+     * discards them; every read and everything outside the range still
+     * faults. */
+    static const struct {
+        uint32_t address;
+        unsigned size;
+    } latch_ok[] = {
+        {0x800180, 1}, {0x800181, 1}, {0x80018e, 1}, {0x80018f, 1},
+        {0x800182, 2}, {0x80018e, 2}
+    };
+    for (size_t i = 0; i < sizeof(latch_ok) / sizeof(latch_ok[0]); ++i)
+        put(bus, latch_ok[i].address, latch_ok[i].size, 0x12);
+    /* The probe snapshot retains the last accepted latch write: the even word
+     * at 0x80018e, with the size and value it was written with. */
+    qm_probe_state latch_snapshot = qm_machine_probe_state(machine);
+    assert(latch_snapshot.have_latch);
+    assert(latch_snapshot.latch_address == 0x80018e);
+    assert(latch_snapshot.latch_value == 0x12 && latch_snapshot.latch_size == 2);
+    assert(latch_snapshot.latch_cycle > 0);
     assert(qm_machine_run_frame(machine, 0, &frame) && frame.pcm_count >= 804);
     uint32_t value = 0;
     static const uint32_t unreadable[] = {0x800030, 0x800180, 0x800002, 0x800020};
@@ -890,7 +906,26 @@ static void test_devices(void)
     for (size_t i = 0; i < sizeof(odd_switches) / sizeof(odd_switches[0]); ++i)
         assert(bus.read(bus.context, QM_BUS_DATA, odd_switches[i], 1, &value).kind ==
                QM_FAULT_BUS);
-    assert(bus.write(bus.context, QM_BUS_DATA, 0x800182, 2, 0).kind == QM_FAULT_BUS);
+    static const struct {
+        uint32_t address;
+        unsigned size;
+        qm_fault_kind kind;
+        uint32_t fault;
+    } latch_refused[] = {
+        {0x800080, 2, QM_FAULT_BUS, 0x800080},
+        {0x800190, 2, QM_FAULT_BUS, 0x800190},
+        {0x800181, 2, QM_FAULT_ALIGNMENT, 0x800181},
+        {0x80018f, 2, QM_FAULT_ALIGNMENT, 0x80018f}
+    };
+    /* 0x80017e is the last CPS-B register, not a latch address: the register
+     * file accepts its word while a byte there is not decoded. */
+    put(bus, 0x80017e, 2, 0);
+    assert(bus.write(bus.context, QM_BUS_DATA, 0x80017e, 1, 0).kind == QM_FAULT_BUS);
+    for (size_t i = 0; i < sizeof(latch_refused) / sizeof(latch_refused[0]); ++i) {
+        qm_bus_fault got = bus.write(bus.context, QM_BUS_DATA, latch_refused[i].address,
+                                     latch_refused[i].size, 0);
+        assert(got.kind == latch_refused[i].kind && got.address == latch_refused[i].fault);
+    }
     assert(bus.write(bus.context, QM_BUS_DATA, 0x80001c, 2, 0).kind == QM_FAULT_BUS);
     qm_machine_destroy(machine);
 }
@@ -1190,7 +1225,7 @@ static void test_unimplemented_faults(void)
         0xc0c1, 0xc1c1, 0x80c1, 0x81c1,         /* MULU, MULS, DIVU, DIVS */
         0x8140, 0x8180,                         /* PACK, UNPK */
         0x4800,                                 /* NBCD */
-        0xd141, 0x9141, 0xb348, 0xc180,         /* ADDX, SUBX, CMPM, AND to Dn */
+        0xb348, 0xc180,                         /* CMPM, AND to Dn */
         0xe0c0, 0xe1c0, 0xe1c8, 0xe0fa, 0xe1fc, /* ASL, ASR, illegal modes */
         0xe8d0, 0xe9d0, 0xeed0,                 /* Memory shifts, bit 11 set */
         0xe7c0, 0xe7c8, 0xe7fa, 0xe7fc,         /* ROL memory, illegal modes */
@@ -1267,6 +1302,106 @@ static void test_random_opcodes(void)
     printf("random opcode words run: %u\n", words);
 }
 
+/* ADDX and SUBX carry X between two registers or two predecremented bytes.
+ * The retail divide loop at fixed program 0x3218 shifts D0:D3 left through
+ * ADDX.L D0,D0; the hand-played route reached it and stopped on the missing
+ * encoding, so this is the authored regression for that stop. */
+static void test_addx_subx(void)
+{
+    qm_cpu cpu = fresh();
+    /* ADDX.L D0,D0 with and without X. */
+    cpu.data[0] = 1;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 2);
+    assert(cpu.sr == 0x2700);
+    cpu.data[0] = 1;
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 3);
+    assert(cpu.sr == 0x2700);
+
+    /* A carry out sets C and X; N follows the result. */
+    cpu.data[0] = 0xffffffffu;
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 0xffffffffu);
+    assert(cpu.sr == (0x2700 | FLAG_N | FLAG_X | FLAG_C));
+
+    /* A zero result leaves Z as it was. */
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700 | FLAG_Z;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 0);
+    assert(cpu.sr == (0x2700 | FLAG_Z));
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700;
+    assert(RUN(cpu, 0xd180) == 8 && cpu.data[0] == 0);
+    assert(cpu.sr == 0x2700);
+
+    /* ADDX.W keeps the upper half of the register. */
+    cpu.data[0] = 0x1234ffffu;
+    cpu.data[1] = 1;
+    cpu.sr = 0x2700;
+    assert(RUN(cpu, 0xd141) == 4 && cpu.data[0] == 0x12340000u);
+    assert(cpu.sr == (0x2700 | FLAG_X | FLAG_C));
+
+    /* SUBX.L borrows through X. */
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0x9180) == 8 && cpu.data[0] == 0xffffffffu);
+    assert(cpu.sr == (0x2700 | FLAG_N | FLAG_X | FLAG_C));
+    cpu.data[0] = 0;
+    cpu.sr = 0x2700;
+    assert(RUN(cpu, 0x9180) == 8 && cpu.data[0] == 0);
+    assert(cpu.sr == 0x2700);
+
+    /* ADDX.B -(A1),-(A0) predecrements both addresses. */
+    cpu = fresh();
+    cpu.address[0] = 0x2000;
+    cpu.address[1] = 0x3000;
+    poke(0x1fff, 1, 2);
+    poke(0x2fff, 1, 1);
+    assert(RUN(cpu, 0xd109) == 18 && peek(0x1fff, 1) == 3);
+    assert(cpu.address[0] == 0x1fff && cpu.address[1] == 0x2fff);
+
+    /* Mode 100 stays the ordinary ADD to a predecremented address. */
+    cpu = fresh();
+    cpu.data[0] = 5;
+    cpu.address[1] = 0x3000;
+    assert(RUN(cpu, 0xd121) == 14 && peek(0x2fff, 1) == 5);
+    assert(cpu.address[1] == 0x2fff && cpu.address[0] == 0);
+
+    /* The long memory form predecrements the same register twice. */
+    cpu = fresh();
+    cpu.address[0] = 0x3000;
+    poke(0x2ff8, 4, 2);
+    poke(0x2ffc, 4, 1);
+    cpu.sr = 0x2700 | FLAG_X;
+    assert(RUN(cpu, 0xd188) == 30 && peek(0x2ff8, 4) == 4);
+    assert(cpu.address[0] == 0x2ff8);
+
+    /* The retail loop as authored content: 100 / 7 = 14 remainder 2. */
+    cpu = fresh();
+    static const uint16_t loop[] = {
+        0x7000,          /* MOVEQ #0,D0 */
+        0x781f,          /* MOVEQ #31,D4 */
+        0xd683,          /* ADD.L D3,D3 */
+        0xd180,          /* ADDX.L D0,D0 */
+        0xb082,          /* CMP.L D2,D0 */
+        0x6504,          /* BCS +4 */
+        0x9082,          /* SUB.L D2,D0 */
+        0x5283,          /* ADDQ.L #1,D3 */
+        0x51cc, 0xfff2,  /* DBRA D4, -14 */
+        0x4e72, 0x2700   /* STOP */
+    };
+    for (size_t i = 0; i < sizeof(loop) / sizeof(loop[0]); ++i)
+        poke(CODE_AT + 2u * (uint32_t)i, 2, loop[i]);
+    cpu.data[2] = 7;
+    cpu.data[3] = 100;
+    for (unsigned steps = 0; steps < 400 && cpu.pc != CODE_AT + 20u; ++steps) {
+        assert(qm_cpu_decode(&cpu) != 0);
+        qm_cpu_finish(&cpu);
+        assert(cpu.fault.kind == QM_FAULT_NONE);
+    }
+    assert(cpu.pc == CODE_AT + 20u && cpu.data[3] == 14 && cpu.data[0] == 2);
+}
+
 int main(void)
 {
     test_privilege_and_trap();
@@ -1283,6 +1418,7 @@ int main(void)
     test_failed_store();
     test_sbcd();
     test_abcd();
+    test_addx_subx();
     test_devices();
     test_unimplemented_faults();
     test_random_opcodes();

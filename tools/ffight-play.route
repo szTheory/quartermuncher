@@ -19,3 +19,56 @@ mark k3d-intro 1449 1440 1458
 mark k4-section 1482 1440 1520
 mark k5-walked 1610 1590 1640
 mark k6-attack 1657 1650 1670
+
+# Long-play extension: the cadence is anchored to the first section's 100/50/6
+# shape, repeating a 100-frame right burst, a 50-frame gap and a 6-frame b1
+# attack on a declared 300-frame period. The first new press is frame 3,601
+# because the 3,600-frame records must stay unchanged. The bound is 10,800.
+press right 3601 3700
+press b1 3751 3756
+press right 3901 4000
+press b1 4051 4056
+press right 4201 4300
+press b1 4351 4356
+press right 4501 4600
+press b1 4651 4656
+press right 4801 4900
+press b1 4951 4956
+press right 5101 5200
+press b1 5251 5256
+press right 5401 5500
+press b1 5551 5556
+press right 5701 5800
+press b1 5851 5856
+press right 6001 6100
+press b1 6151 6156
+press right 6301 6400
+press b1 6451 6456
+press right 6601 6700
+press b1 6751 6756
+press right 6901 7000
+press b1 7051 7056
+press right 7201 7300
+press b1 7351 7356
+press right 7501 7600
+press b1 7651 7656
+press right 7801 7900
+press b1 7951 7956
+press right 8101 8200
+press b1 8251 8256
+press right 8401 8500
+press b1 8551 8556
+press right 8701 8800
+press b1 8851 8856
+press right 9001 9100
+press b1 9151 9156
+press right 9301 9400
+press b1 9451 9456
+press right 9601 9700
+press b1 9751 9756
+press right 9901 10000
+press b1 10051 10056
+press right 10201 10300
+press b1 10351 10356
+press right 10501 10600
+press b1 10651 10656

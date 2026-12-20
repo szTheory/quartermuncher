@@ -5,6 +5,7 @@
 #include "qm_cpu.h"
 #include "qm_machine.h"
 #include "qm_sound.h"
+#include "qm_sound_bus.h"
 
 enum {
     QM_PROGRAM_BYTES = 2048,
@@ -34,6 +35,9 @@ typedef struct {
     uint32_t address[8];
     uint32_t data[8];
     uint16_t sr;
+    /* Completed main-CPU instructions since reset, a non-periodic progress
+     * witness for the probe. */
+    uint64_t instructions;
 } qm_cpu_state;
 
 qm_cpu_state qm_machine_cpu_state(const qm_machine *machine);
@@ -49,6 +53,32 @@ typedef struct {
 } qm_cps_b_read;
 
 qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine);
+
+/* Probe-only by-value snapshot of the last accepted sound latch write and the
+ * last sound interrupt taken. Non-semantic: the machine never reads it back and
+ * no guest or run result depends on it. */
+typedef struct {
+    bool have_latch;
+    uint64_t latch_cycle;
+    uint32_t latch_address;
+    uint16_t latch_value;
+    uint8_t latch_size;
+    bool have_irq;
+    uint64_t irq_cycle;
+    uint8_t irq_level;
+} qm_probe_state;
+
+qm_probe_state qm_machine_probe_state(const qm_machine *machine);
+
+/* The instance-owned sound bus, borrowed for tests, the probe and tools. The
+ * by-value snapshot is diagnostics only. */
+qm_sound_bus *qm_machine_sound_bus(qm_machine *machine);
+qm_sound_bus_state qm_machine_sound_bus_state(const qm_machine *machine);
+/* Select the authored OKI backend for the next reset. The default is the
+ * legacy single-voice qm_sound witness; the four-voice control selects qm_oki
+ * without a QMD0 format change. Retail content ignores this and always uses
+ * the four-voice backend. */
+void qm_machine_set_oki_backend(qm_machine *machine, qm_sound_oki_backend backend);
 
 typedef struct {
     uint32_t pc;

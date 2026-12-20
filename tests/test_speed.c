@@ -138,6 +138,55 @@ static void check_scene(qm_machine *machine)
     assert((uint16_t)(after - before) > 1000);
 }
 
+/* Four long OKI phrases so the floor is measured on the real four-voice path.
+ * Entries 0-3 all point at 0x001000..0x03FFFE inside the 0x40000 retail sample
+ * image: 258,047 samples, about 68 seconds at the native 7,575.76 nibbles/s, so
+ * every voice stays active across the 200 measured frames. The data is a
+ * non-zero alternating nibble pattern, so the ADPCM arithmetic runs. */
+static void fill_oki_voices(uint8_t *samples)
+{
+    for (unsigned entry = 0; entry < 4; ++entry) {
+        size_t base = (size_t)entry * 8u;
+        samples[base + 0u] = 0x00; /* start 0x001000 */
+        samples[base + 1u] = 0x10;
+        samples[base + 2u] = 0x00;
+        samples[base + 3u] = 0x03; /* stop 0x03FFFE */
+        samples[base + 4u] = 0xFF;
+        samples[base + 5u] = 0xFE;
+    }
+    for (size_t i = 0x1000; i <= 0x3FFFE; ++i)
+        samples[i] = (i & 4u) != 0u ? 0x99 : 0x11;
+}
+
+/* A Z80 stub that raises pin 7 and starts voices 0-3 from sample 0 with
+ * select/second-half pairs 0x80/0x10, 0x80/0x20, 0x80/0x40 and 0x80/0x80, then
+ * halts without stopping them. The bus drives the devices from the absolute
+ * clock, so the voices keep playing while the core is halted. */
+static void write_oki_stub(uint8_t *z80)
+{
+    static const uint8_t halves[4] = {0x10, 0x20, 0x40, 0x80};
+    size_t pc = 0;
+    z80[pc++] = 0x3e; /* LD A,1 */
+    z80[pc++] = 0x01;
+    z80[pc++] = 0x32; /* LD (0xF006),A: pin 7 high */
+    z80[pc++] = 0x06;
+    z80[pc++] = 0xf0;
+    for (unsigned voice = 0; voice < 4; ++voice) {
+        z80[pc++] = 0x3e; /* LD A,0x80: select sample 0 */
+        z80[pc++] = 0x80;
+        z80[pc++] = 0x32; /* LD (0xF002),A */
+        z80[pc++] = 0x02;
+        z80[pc++] = 0xf0;
+        z80[pc++] = 0x3e; /* LD A,mask: second half */
+        z80[pc++] = halves[voice];
+        z80[pc++] = 0x32;
+        z80[pc++] = 0x02;
+        z80[pc++] = 0xf0;
+    }
+    z80[pc++] = 0x76; /* HALT: the four voices are never stopped. */
+    assert(pc <= QM_FFIGHT_Z80_BYTES);
+}
+
 int main(void)
 {
     static const uint16_t program[] = {
@@ -156,6 +205,8 @@ int main(void)
     cart->cps_startup = true;
     cart->cps_b_04 = true;
     draw_tiles(cart->graphics);
+    fill_oki_voices(cart->samples);
+    write_oki_stub(cart->z80);
     qm_machine_install_cart(machine, cart);
     bool reset = qm_machine_reset(machine);
     assert(reset);
@@ -163,6 +214,18 @@ int main(void)
     qm_cpu_bus bus = qm_machine_bus(machine);
     draw_scene(&bus);
     check_scene(machine);
+
+    /* The floor proves nothing on an idle OKI: refuse to time unless all four
+     * voices are actually playing. This cart is non-interactive, so reset
+     * selected the four-voice backend automatically. */
+    qm_sound_bus_state start_state = qm_machine_sound_bus_state(machine);
+    if (start_state.oki_playing_mask != 0x0Fu) {
+        fprintf(stderr,
+                "speed cart: four OKI voices were not active (mask=%u)\n",
+                (unsigned)start_state.oki_playing_mask);
+        qm_machine_destroy(machine);
+        return EXIT_FAILURE;
+    }
 
     double best_elapsed = 0, best_cpu = 0;
     for (unsigned trial = 0; trial < TRIALS; ++trial) {

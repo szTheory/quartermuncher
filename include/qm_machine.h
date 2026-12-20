@@ -92,8 +92,15 @@ bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t 
 /* Advance an authored diagnostic or retail startup cartridge to the next
  * multiple of the frame period (167680 cycles), sampling logical active-high
  * cabinet inputs at the start. Retail pixels are drawn at vblank entry, on that
- * boundary. Retail PCM is zero samples for the frame's duration: 804 or 805.
+ * boundary. Retail PCM is the frame's real 48 kHz slice: 804 or 805 samples.
  * Returns false once the guest has faulted. */
 bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame);
+/* The one stopped-guest silence helper. Advance one frame period on the same
+ * absolute index, returning the 804/805 zero samples the frame carries. It
+ * never steps the guest, the Z80 or the sound-bus ring, so a later real frame
+ * slices from its own boundary without a gap. A stopped run must be followed
+ * by a reset before any real frame: a later advance would otherwise replay the
+ * skipped interval from the bus's stale main cycle. */
+bool qm_machine_silence_frame(qm_machine *machine, qm_frame *frame);
 
 #endif

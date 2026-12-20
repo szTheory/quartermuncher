@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 set -eu
 
 root=$(git rev-parse --show-toplevel)
@@ -40,6 +41,17 @@ if [ "$mode" = --index ]; then
     if [ "$status" -ne 1 ]; then
         [ "$status" -eq 0 ] || exit 1
         printf '%s\n' 'Tracked files contain a home directory path:' "$named" >&2
+        exit 1
+    fi
+else
+    # A path committed and later removed still lives in history, so the added
+    # lines of the revision are scanned too, not only the current tree.
+    status=0
+    named=$(git log --full-history -p --format= "$revision" |
+        LC_ALL=C grep -E '^\+[^+].*(^|[^A-Za-z0-9._-])/(Users|home)/[A-Za-z0-9_]') || status=$?
+    if [ "$status" -ne 1 ]; then
+        [ "$status" -eq 0 ] || exit 1
+        printf '%s\n' 'Public Git history contains a home directory path:' "$named" >&2
         exit 1
     fi
 fi

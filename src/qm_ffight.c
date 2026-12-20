@@ -262,7 +262,7 @@ void qm_ffight_assemble(qm_cartridge *cart,
     qm_map_swapped_words(cart->program + 0x80000, ordered[4], 0x80000);
     qm_map_graphics_lanes(cart->graphics, graphics_lanes, 0x80000);
 
-    memcpy(cart->z80, ordered[9], 0x8000);
+    memcpy(cart->z80, ordered[9], 0x8000); /* mutate: bundle-sound */
     memset(cart->z80 + 0x8000, 0, 0x8000);
     memcpy(cart->z80 + 0x10000, ordered[9] + 0x8000, 0x8000);
     memcpy(cart->samples, ordered[10], 0x20000);

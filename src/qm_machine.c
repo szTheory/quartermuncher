@@ -20,23 +20,27 @@ enum {
     CYCLES_PER_FRAME = CYCLES_PER_LINE * LINES_PER_FRAME,
     FIRST_VBLANK = CYCLES_PER_LINE * FIRST_VBLANK_LINE,
     IRQ_LEVEL = 2,
-    SR_IRQ_MASK = 0x0700
+    SR_IRQ_MASK = 0x0700,
+    QM_FRAME_PCM_CAPACITY = 806
 };
 
 struct qm_machine {
     qm_cartridge *cart;
     qm_video video;
     qm_sound sound;
+    qm_sound_bus *sound_bus;
+    qm_sound_oki_backend oki_backend; /* Authored backend selector, applied at reset. */
     uint8_t ram[WORK_RAM_BYTES];
+    int16_t frame_pcm[QM_FRAME_PCM_CAPACITY];
     qm_cpu cpu;
     uint32_t buttons;
     uint32_t locked_coins; /* Coin buttons the retail cabinet rejects. */
     uint64_t cycles;
     uint64_t next_vblank;
-    uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
     unsigned step_cycles_left;
     qm_fault fault;
     qm_cps_b_read cps_b_read;
+    qm_probe_state probe;
     qm_graphics_observer graphics_observer;
     void *graphics_context;
     bool loaded;
@@ -105,15 +109,23 @@ static qm_bus_fault bus_write(void *context, qm_bus_access access, uint32_t addr
 qm_machine *qm_machine_create(void)
 {
     qm_machine *machine = calloc(1, sizeof(qm_machine));
-    if (machine)
-        machine->cpu.bus = (qm_cpu_bus){.context = machine, .read = bus_read, .write = bus_write};
+    if (!machine)
+        return NULL;
+    machine->cpu.bus = (qm_cpu_bus){.context = machine, .read = bus_read, .write = bus_write};
+    machine->sound_bus = qm_sound_bus_init();
+    if (!machine->sound_bus) {
+        free(machine);
+        return NULL;
+    }
     return machine;
 }
 
 void qm_machine_destroy(qm_machine *machine)
 {
-    if (machine)
+    if (machine) {
+        qm_sound_bus_dispose(machine->sound_bus);
         free(machine->cart);
+    }
     free(machine);
 }
 
@@ -126,6 +138,7 @@ void qm_machine_install_cart(qm_machine *machine, qm_cartridge *cart)
     machine->cycles = 0;
     machine->fault = (qm_fault){0};
     machine->cps_b_read = (qm_cps_b_read){0};
+    machine->probe = (qm_probe_state){0};
 }
 
 const qm_cartridge *qm_machine_cartridge(const qm_machine *machine)
@@ -167,19 +180,28 @@ bool qm_machine_reset(qm_machine *machine)
     machine->locked_coins = 0; /* Nothing is locked until the guest writes. */
     machine->fault = (qm_fault){0};
     machine->cps_b_read = (qm_cps_b_read){0};
+    machine->probe = (qm_probe_state){0};
     machine->pending_irq = false;
     /* The pinned reference raises retail IRQ2 at whole frame periods. The
      * authored diagnostic keeps its vblank at line 240 of each period. */
     machine->next_vblank = retail_board(machine) ? CYCLES_PER_FRAME : FIRST_VBLANK;
     machine->vblank_scheduled = true;
     machine->step_cycles_left = 0;
-    machine->silent_clock = 0;
     memset(machine->ram, 0, sizeof(machine->ram));
     if (machine->cart->interactive || machine->cart->cps_startup)
         memset(&machine->video, 0, sizeof(machine->video));
     machine->video.authored_object = machine->cart->interactive;
     memset(&machine->sound, 0, sizeof(machine->sound));
-
+    memset(machine->frame_pcm, 0, sizeof(machine->frame_pcm));
+    qm_sound_bus_reset(machine->sound_bus, machine->cart->z80, machine->cart->samples,
+                       machine->cart->interactive ? (size_t)QM_SAMPLE_BYTES
+                                                  : (size_t)QM_FFIGHT_SAMPLE_BYTES,
+                       machine->cart->interactive &&
+                               machine->oki_backend == QM_SOUND_OKI_BACKEND_AUTHORED
+                           ? &machine->sound
+                           : NULL,
+                       machine->cart->interactive ? machine->oki_backend
+                                                  : QM_SOUND_OKI_BACKEND_FOUR_VOICE);
     machine->cpu.bus.code_limit = machine->cart->program_size;
     bool loaded = qm_cpu_reset(&machine->cpu);
     take_cpu_fault(machine);
@@ -197,7 +219,8 @@ bool qm_machine_read_word(const qm_machine *machine, uint32_t address, uint16_t 
 
 qm_cpu_state qm_machine_cpu_state(const qm_machine *machine)
 {
-    qm_cpu_state state = {.pc = machine->cpu.pc, .sr = machine->cpu.sr};
+    qm_cpu_state state = {.pc = machine->cpu.pc, .sr = machine->cpu.sr,
+                          .instructions = machine->cpu.instructions};
     memcpy(state.address, machine->cpu.address, sizeof(state.address));
     memcpy(state.data, machine->cpu.data, sizeof(state.data));
     return state;
@@ -211,6 +234,28 @@ qm_cpu_bus qm_machine_bus(const qm_machine *machine)
 qm_cps_b_read qm_machine_cps_b_read(const qm_machine *machine)
 {
     return machine->cps_b_read;
+}
+
+qm_probe_state qm_machine_probe_state(const qm_machine *machine)
+{
+    return machine->probe;
+}
+
+qm_sound_bus *qm_machine_sound_bus(qm_machine *machine)
+{
+    return machine->sound_bus;
+}
+
+void qm_machine_set_oki_backend(qm_machine *machine, qm_sound_oki_backend backend)
+{
+    if (!machine)
+        return;
+    machine->oki_backend = backend;
+}
+
+qm_sound_bus_state qm_machine_sound_bus_state(const qm_machine *machine)
+{
+    return qm_sound_bus_snapshot(machine->sound_bus);
 }
 
 void qm_machine_observe_graphics(qm_machine *machine, qm_graphics_observer observer,
@@ -324,10 +369,36 @@ static bool device_read(qm_machine *machine, uint32_t address, unsigned size, ui
     return false;
 }
 
+/* The probe-only main latch write range: both byte lanes anywhere in
+ * 0x800180-0x80018f, and even words in 0x800180-0x80018e. Reads of the range
+ * stay faults. */
+static bool latch_write(uint32_t address, unsigned size)
+{
+    if (address < 0x800180u || address > 0x80018fu) /* mutate: latch-range */
+        return false;
+    if (size == 1)
+        return true;
+    return size == 2 && address <= 0x80018eu && (address & 1u) == 0u;
+}
+
+/* Record an accepted sound latch write for the probe snapshot only. */
+static void record_latch(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
+{
+    machine->probe.have_latch = true;
+    machine->probe.latch_cycle = machine->cycles;
+    machine->probe.latch_address = address;
+    machine->probe.latch_value = value;
+    machine->probe.latch_size = (uint8_t)size;
+}
+
 static bool device_write(qm_machine *machine, uint32_t address, unsigned size, uint16_t value)
 {
-    if (size == 2 && machine->cart->interactive && address == 0x800180) {
-        qm_sound_command(&machine->sound, (uint8_t)value);
+    if ((machine->cart->interactive || machine->cart->cps_startup) &&
+        latch_write(address, size)) {
+        /* One accepted latch rule for authored and retail content: route the
+         * main latch by byte lane and range, then record the probe snapshot. */
+        qm_sound_bus_latch_write(machine->sound_bus, address, size, value);
+        record_latch(machine, address, size, value);
     } else if (machine->cart->cps_startup &&
                ((size == 1 && address >= 0x800030 && address <= 0x800037) ||
                 (size == 2 && address == 0x800030))) {
@@ -338,8 +409,6 @@ static bool device_write(qm_machine *machine, uint32_t address, unsigned size, u
             machine->locked_coins = ((control & 0x04u) != 0u ? 0u : (uint32_t)QM_P1_COIN) |
                                     ((control & 0x08u) != 0u ? 0u : (uint32_t)QM_P2_COIN);
         }
-    } else if (size == 2 && retail_board(machine) && address == 0x800180) {
-        /* The sound latch is accepted and discarded: no sound is emulated. */
     } else if (!has_video(machine) ||
                !(size == 1 ? qm_video_write_ram_byte(&machine->video, address, (uint8_t)value)
                            : qm_video_write(&machine->video, address, value))) {
@@ -471,18 +540,12 @@ static void update_raster(qm_machine *machine)
 
 static void advance_to(qm_machine *machine, uint64_t cycle)
 {
-    uint64_t delta = cycle - machine->cycles;
-    if (machine->cart->interactive) {
-        uint64_t advanced = qm_sound_advance(&machine->sound, machine->cart->z80,
-                                             machine->cart->samples, delta);
-        machine->cycles += advanced;
-        if (machine->sound.fault) {
-            stop(machine, QM_FAULT_SOUND, machine->sound.fault_address);
-            machine->fault.opcode = machine->sound.opcode;
-        }
-    } else {
-        machine->cycles = cycle;
-    }
+    /* Authored and retail content share one absolute-clock sound-bus advance.
+     * The bus owns the Z80 and its derived T-state target; the machine only
+     * advances the clock it already trusts. */
+    if (machine->cart->interactive || retail_board(machine))
+        qm_sound_bus_advance(machine->sound_bus, cycle);
+    machine->cycles = cycle;
 }
 
 qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
@@ -502,6 +565,9 @@ qm_run_result qm_machine_run_until(qm_machine *machine, uint64_t deadline)
             if (machine->pending_irq && IRQ_LEVEL > mask) {
                 machine->step_cycles_left = qm_cpu_exception(&machine->cpu, IRQ_LEVEL);
                 machine->pending_irq = false;
+                machine->probe.have_irq = true;
+                machine->probe.irq_cycle = machine->cycles;
+                machine->probe.irq_level = (uint8_t)IRQ_LEVEL;
             } else if (machine->cpu.stopped) {
                 if ((IRQ_LEVEL > mask || machine->cart->interactive || retail_board(machine)) &&
                     machine->vblank_scheduled && machine->next_vblank < deadline) {
@@ -556,21 +622,52 @@ bool qm_machine_run_frame(qm_machine *machine, uint32_t buttons, qm_frame *frame
         UINT64_MAX - machine->cycles < CYCLES_PER_FRAME)
         return false;
     machine->buttons = buttons;
-    machine->sound.pcm_count = 0;
-    uint64_t end = machine->cycles - machine->cycles % CYCLES_PER_FRAME + CYCLES_PER_FRAME;
+    /* The slice origin is the frame boundary, not a stored sample count, so a
+     * preceding mid-frame run_until cannot make the slice span two frames. */
+    uint64_t start_cycle = machine->cycles - machine->cycles % CYCLES_PER_FRAME;
+    uint64_t end = start_cycle + CYCLES_PER_FRAME;
     qm_run_result result = qm_machine_run_until(machine, end);
     if (result.state == QM_RUN_FAULT)
         return false;
-    /* Retail frames were drawn at vblank. No retail sound is emulated: the frame
-     * carries its duration in zero samples, left clear since reset. */
-    if (machine->cart->interactive) {
+    if (machine->cart->interactive)
         qm_video_render(&machine->video, machine->cart->graphics, QM_GRAPHICS_BYTES);
-    } else {
-        machine->silent_clock += (uint64_t)CYCLES_PER_FRAME * QM_AUDIO_RATE;
-        machine->sound.pcm_count = (size_t)(machine->silent_clock / MAIN_CLOCK);
-        machine->silent_clock %= MAIN_CLOCK;
-    }
+    /* Retail and authored content alike return the frame's real 48 kHz slice:
+     * the absolute-clock difference between the frame boundaries. */
+    uint64_t start = start_cycle * QM_AUDIO_RATE / MAIN_CLOCK;
+    uint64_t end_index = end * QM_AUDIO_RATE / MAIN_CLOCK;
+    size_t count = (size_t)(end_index - start);
+    if (count > QM_FRAME_PCM_CAPACITY)
+        count = 0;
+    qm_sound_bus *bus = machine->sound_bus;
+    for (size_t i = 0; i < count; ++i)
+        machine->frame_pcm[i] = qm_sound_bus_pcm_at(bus, start + i);
     *frame = (qm_frame){machine->cycles, machine->video.pixels,
-                        machine->sound.pcm, machine->sound.pcm_count};
+                        machine->frame_pcm, count};
+    return true;
+}
+
+bool qm_machine_silence_frame(qm_machine *machine, qm_frame *frame)
+{
+    if (!frame)
+        return false;
+    *frame = (qm_frame){0};
+    if (!machine || !machine->reset ||
+        (!machine->cart->interactive && !machine->cart->cps_startup) ||
+        UINT64_MAX - machine->cycles < CYCLES_PER_FRAME)
+        return false;
+    /* Derive the count from the same frame boundary a real frame uses, so a
+     * guest stop mid-frame still contributes exactly 804 or 805 samples. */
+    uint64_t start_cycle = machine->cycles - machine->cycles % CYCLES_PER_FRAME;
+    uint64_t end = start_cycle + CYCLES_PER_FRAME;
+    uint64_t start = start_cycle * QM_AUDIO_RATE / MAIN_CLOCK;
+    uint64_t end_index = end * QM_AUDIO_RATE / MAIN_CLOCK;
+    size_t count = (size_t)(end_index - start);
+    if (count > QM_FRAME_PCM_CAPACITY)
+        count = 0;
+    for (size_t i = 0; i < count; ++i)
+        machine->frame_pcm[i] = 0;
+    machine->cycles = end;
+    *frame = (qm_frame){machine->cycles, machine->video.pixels,
+                        machine->frame_pcm, count};
     return true;
 }

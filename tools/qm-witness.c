@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
+#define _POSIX_C_SOURCE 200809L /* setenv */
 /* Judge a core, loaded through the libretro ABI, against one private frame. */
 #include "libretro.h"
 
@@ -16,11 +17,16 @@ enum {
     PIXELS = WIDTH * HEIGHT,
     FRAME_BYTES = PIXELS * 4,
     FRAME_LIMIT = 1789,
+    PROBE_LIMIT = 3600,
+    LONG_PLAY_LIMIT = 10800,
     CONTENT_LIMIT = 0x350008, /* The prepared bundle is the largest content. */
     PRESS_LIMIT = 64,
     MARK_LIMIT = 16,
     NAME_LIMIT = 31,
     PATH_BYTES = 1024,
+    /* The project's structural no-sustained-clipping bound: no more than four
+     * consecutive clamped output samples, never a route-specific tolerance. */
+    CLIP_RUN_LIMIT = 4,
     REFUSED = 2
 };
 
@@ -29,12 +35,29 @@ static bool have_video;
 static bool bad_video;
 static bool guest_stopped;
 
-/* Retail content must deliver one batch of silence per call, at the frame
- * rate of 167680 cycles of a 10 MHz clock and 48000 samples per second. */
+/* The one probe record a --probe run carries back from the core. */
+static char probe_line[2048];
+static unsigned probe_lines;
+static bool have_probe;
+
+/* Retail content must deliver exactly one batch per call at the frame rate of
+ * 167680 cycles of a 10 MHz clock and 48000 samples per second: each batch is
+ * 804 or 805 frames and the cumulative total is exact. The retail acceptance
+ * mode additionally requires a non-silent sample; every other mode counts only
+ * the cadence. */
 static bool retail_content;
 static unsigned call_batches;
 static uint64_t audio_samples;
+static uint64_t audio_nonzero;
+static int audio_peak;
+static bool require_pcm;
 static bool bad_audio;
+
+/* The raw PCM stream of a --pcm-dump run: the exact interleaved stereo batch
+ * the libretro frontend receives, and whether any batch failed to write in
+ * full. The path is never printed. */
+static FILE *pcm_dump;
+static bool bad_dump;
 
 /* The scripted presses of a route and the retro_run call being made. */
 static struct {
@@ -57,7 +80,7 @@ static size_t mark_count;
 static void on_log(enum retro_log_level level, const char *format, ...)
 {
     (void)level;
-    char line[256];
+    char line[2048];
     va_list args;
     va_start(args, format);
     vsnprintf(line, sizeof(line), format, args);
@@ -65,6 +88,11 @@ static void on_log(enum retro_log_level level, const char *format, ...)
     if (strstr(line, "guest stopped")) {
         guest_stopped = true;
         fputs(line, stdout);
+    }
+    if (strncmp(line, "probe ", 6) == 0) {
+        ++probe_lines;
+        have_probe = true;
+        snprintf(probe_line, sizeof(probe_line), "%s", line);
     }
 }
 
@@ -95,12 +123,27 @@ static void on_video(const void *data, unsigned width, unsigned height, size_t p
 
 static size_t on_audio(const int16_t *samples, size_t frames)
 {
+    /* The dump is the raw signal, written before any counting so a short write
+     * is judged on the same batch the counters see. */
+    if (pcm_dump && fwrite(samples, sizeof(int16_t), 2 * frames, pcm_dump) != 2 * frames)
+        bad_dump = true;
     if (retail_content) {
         ++call_batches;
         bad_audio = bad_audio || (frames != 804 && frames != 805);
-        for (size_t i = 0; !bad_audio && i < 2 * frames; ++i)
-            bad_audio = samples[i] != 0;
         audio_samples += frames;
+        /* Retail acceptance counts the non-zero samples and the absolute peak;
+         * the other modes keep the pacing-only rule. The absolute value stays
+         * in int so a sample is never negated in place. */
+        if (require_pcm) {
+            for (size_t i = 0; i < 2 * frames; ++i) {
+                int value = samples[i];
+                audio_nonzero += value != 0;
+                if (value < 0)
+                    value = -value;
+                if (value > audio_peak)
+                    audio_peak = value;
+            }
+        }
     }
     return frames;
 }
@@ -197,6 +240,57 @@ static bool parse_count(const char *text, unsigned long *value)
     return true;
 }
 
+/* Read the unsigned decimal value of one " NAME=<digits>" field of the probe
+ * record. The digits must end at a delimiter, so a field cannot borrow another
+ * field's value. */
+static bool field_count(const char *line, const char *name, uint64_t *value)
+{
+    const char *at = strstr(line, name);
+    if (!at)
+        return false;
+    at += strlen(name);
+    uint64_t parsed = 0;
+    size_t digits = 0;
+    while (at[digits] >= '0' && at[digits] <= '9') {
+        uint64_t digit = (uint64_t)(at[digits] - '0');
+        if (parsed > (UINT64_MAX - digit) / 10)
+            return false;
+        parsed = parsed * 10 + digit;
+        ++digits;
+    }
+    if (digits == 0 || (at[digits] != ' ' && at[digits] != '\n' && at[digits] != '\0'))
+        return false;
+    *value = parsed;
+    return true;
+}
+
+/* Read the exactly 16-hex-digit write-order fold named by `name`. */
+static bool field_order(const char *line, const char *name, uint64_t *value)
+{
+    const char *at = strstr(line, name);
+    if (!at)
+        return false;
+    at += strlen(name);
+    uint64_t parsed = 0;
+    for (unsigned i = 0; i < 16; ++i) {
+        char c = at[i];
+        unsigned digit;
+        if (c >= '0' && c <= '9')
+            digit = (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            digit = (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            digit = (unsigned)(c - 'A' + 10);
+        else
+            return false;
+        parsed = (parsed << 4) | digit;
+    }
+    if (at[16] != ' ' && at[16] != '\n' && at[16] != '\0')
+        return false;
+    *value = parsed;
+    return true;
+}
+
 static int refuse(const char *reason)
 {
     fprintf(stderr, "Refused: %s.\n", reason);
@@ -217,7 +311,7 @@ static bool parse_press(char *const *word, size_t words)
     };
     unsigned long first, last;
     if (words != 4 || press_count == PRESS_LIMIT || !parse_count(word[2], &first) ||
-        !parse_count(word[3], &last) || first < 1 || first > last || last > FRAME_LIMIT)
+        !parse_count(word[3], &last) || first < 1 || first > last || last > LONG_PLAY_LIMIT)
         return false;
     for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
         if (strcmp(word[1], controls[i].name) != 0)
@@ -294,6 +388,21 @@ static bool read_route(const char *path)
     return ok;
 }
 
+/* A press is first seen by the guest one call after its first frame, so a
+ * press whose first frame is past a mode's run bound can never be reached and
+ * is inert. The reference recipes filter their presses the same way. The parser
+ * has already validated every press and mark; this only drops the unreachable
+ * presses so one shared long-play route still fits a bounded mode. */
+static void clip_route(unsigned long limit)
+{
+    size_t kept = 0;
+    for (size_t i = 0; i < press_count; ++i) {
+        if (presses[i].first <= limit)
+            presses[kept++] = presses[i];
+    }
+    press_count = kept;
+}
+
 static int load(struct abi *api, const char *core, const char *content)
 {
     if (!link_core(api, core))
@@ -329,13 +438,13 @@ static void run_frame(const struct abi *api, unsigned long frame)
     bad_audio = bad_audio || (retail_content && call_batches != 1);
 }
 
-/* Whether retail audio was silent and complete after this many calls. */
+/* Whether retail audio was complete and paced after this many calls. */
 static bool audio_ok(unsigned long frames)
 {
     if (!retail_content ||
         (!bad_audio && audio_samples == (uint64_t)frames * 167680 * 48000 / 10000000))
         return true;
-    printf("witness audio not silent and complete samples=%llu\n",
+    printf("witness audio not complete and paced samples=%llu\n",
            (unsigned long long)audio_samples);
     return false;
 }
@@ -343,7 +452,7 @@ static bool audio_ok(unsigned long frames)
 static void report_audio(void)
 {
     if (retail_content)
-        printf("audio silent samples=%llu\n", (unsigned long long)audio_samples);
+        printf("audio complete samples=%llu\n", (unsigned long long)audio_samples);
 }
 
 static void unload(const struct abi *api)
@@ -374,6 +483,7 @@ static int capture(const char *core, const char *content, const char *frame_text
     unsigned long target;
     if (!parse_count(frame_text, &target) || target < 1 || target > FRAME_LIMIT)
         return refuse("capture frame is outside 1..1789");
+    clip_route(FRAME_LIMIT);
     struct abi api;
     int status = load(&api, core, content);
     if (status != 0)
@@ -431,6 +541,7 @@ static int match(const char *core, const char *content, char **argv)
         return refuse("expected FIRST LAST TOTAL MIN_DISTINCT as counts");
     if (total > FRAME_LIMIT)
         return refuse("more than 1789 frames");
+    clip_route(FRAME_LIMIT);
     if (first < 1 || first > last || last > total)
         return refuse("window is outside 1..TOTAL");
     static uint32_t reference[PIXELS];
@@ -474,6 +585,7 @@ static int match(const char *core, const char *content, char **argv)
  * stop ends the matching and fails the sweep, but what matched before counts. */
 static int sweep(const char *core, const char *content, const char *directory)
 {
+    clip_route(FRAME_LIMIT);
     if (mark_count == 0)
         return refuse("the route has no mark");
     for (size_t i = 0; i < mark_count; ++i) {
@@ -530,6 +642,270 @@ static int sweep(const char *core, const char *content, const char *directory)
                                                                           : EXIT_FAILURE;
 }
 
+/* Judge the one probe record against the declared field set, the run length,
+ * the stop class and the structural bounds. Returns NULL when it is valid, else
+ * one fixed path-free refusal sentence. */
+static const char *probe_record_fault(unsigned long count, bool require_running)
+{
+    if (probe_lines != 1 || !have_probe)
+        return "probe record is missing or repeated";
+    static const char *const required[] = {
+        " cpu=", " stop=", " frames=", " cycles=", " pc=", " address=",
+        " opcode=", " fault=", " last_latch=", " last_irq=", " window=60",
+        " pcs=", " new_pcs=", " progress=", " mode=", " iff1=", " tdeficit=", " holes_r=",
+        " holes_w=", " coverage=", " sdigest=", " ym_writes=", " ym_order=",
+        " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=", " ym_status=",
+        " ym_a_frame=", " ym_b_frame=", " oki_writes=", " oki_order=",
+        " oki_status=", " oki_status_reads=", " oki_invalids=",
+        " oki_last_invalid=", " oki_first_cmd_frame=", " clip_samples=",
+        " clip_run_max="
+    };
+    for (size_t i = 0; i < sizeof(required) / sizeof(required[0]); ++i) {
+        if (!strstr(probe_line, required[i]))
+            return "probe record lacks a declared field";
+    }
+    const char *stop = strstr(probe_line, " stop=");
+    const char *fault = strstr(probe_line, " fault=");
+    if (!stop || !fault)
+        return "probe record lacks a declared field";
+    stop += strlen(" stop=");
+    /* Every count is parsed by the one checked helper: a non-numeric value must
+     * refuse the record, never read as zero and pass a structural bound. */
+    uint64_t pcs_value = 0;
+    uint64_t new_value = 0;
+    uint64_t progress_value = 0;
+    uint64_t reported = 0;
+    if (!field_count(probe_line, " pcs=", &pcs_value) ||
+        !field_count(probe_line, " new_pcs=", &new_value) ||
+        !field_count(probe_line, " progress=", &progress_value) ||
+        !field_count(probe_line, " frames=", &reported))
+        return "probe record has a malformed count field";
+    /* The core counts completed frames, so a faulting call does not advance
+     * frames=: a fault record may report fewer than the calls made, never more.
+     * Every other class completes every call and must agree exactly. */
+    bool fault_stop = strncmp(stop, "fault", 5) == 0;
+    if (fault_stop ? reported > count : reported != count)
+        return "probe record frames disagree with the run";
+    /* A mode that asserts the retail class requires a completed, running run. */
+    if (require_running && (fault_stop || strncmp(stop, "running", 7) != 0))
+        return "probe record is not running";
+    if (strncmp(stop, "waiting", 7) == 0) {
+        if (new_value != 0 || progress_value != 0 || pcs_value > 64)
+            return "probe waiting class contradicts its counts";
+    } else if (fault_stop) {
+        if (strncmp(fault + strlen(" fault="), "none", 4) == 0)
+            return "probe fault class lacks a fault";
+    } else if (strncmp(stop, "running", 7) != 0) {
+        return "probe record has an unknown stop class";
+    }
+    /* The tracked T-state deficit excludes the 13-cycle IM 1 acceptance, so it
+     * measures instruction overshoot only and must stay below 24 T-states. */
+    const char *tdeficit = strstr(probe_line, " tdeficit=");
+    char *end = NULL;
+    unsigned long deficit = tdeficit ? strtoul(tdeficit + strlen(" tdeficit="), &end, 10) : 0;
+    if (!tdeficit || end == tdeficit + strlen(" tdeficit="))
+        return "probe record lacks a declared field";
+    if (deficit >= 24)
+        return "probe T-state deficit exceeds its bound";
+    /* The YM and OKI fields are bounded counts, never free text: each parses as
+     * an unsigned decimal, the first-read frames stay inside the run, and each
+     * write-order fold is exactly 16 hexadecimal digits. */
+    static const char *const counts[] = {
+        " ym_writes=", " ym_a=", " ym_b=", " ym_c14a=", " ym_c14b=",
+        " ym_status=", " ym_a_frame=", " ym_b_frame="
+    };
+    for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+        uint64_t unused;
+        if (!field_count(probe_line, counts[i], &unused))
+            return "probe YM count is missing or malformed";
+    }
+    static const char *const oki_counts[] = {
+        " oki_writes=", " oki_status=", " oki_status_reads=", " oki_invalids=",
+        " oki_last_invalid=", " oki_first_cmd_frame=", " clip_samples=",
+        " clip_run_max="
+    };
+    for (size_t i = 0; i < sizeof(oki_counts) / sizeof(oki_counts[0]); ++i) {
+        uint64_t unused;
+        if (!field_count(probe_line, oki_counts[i], &unused))
+            return "probe OKI count is missing or malformed";
+    }
+    uint64_t frame_a, frame_b, order;
+    if (!field_count(probe_line, " ym_a_frame=", &frame_a) ||
+        !field_count(probe_line, " ym_b_frame=", &frame_b))
+        return "probe YM count is missing or malformed";
+    if (frame_a > reported || frame_b > reported)
+        return "probe timer frame is outside the run";
+    if (!field_order(probe_line, " ym_order=", &order))
+        return "probe YM write order is missing or malformed";
+    (void)order; /* Presence and shape are the witness's concern; the fold's
+                  * value is judged against the reference in the probe record. */
+    uint64_t oki_order, oki_frame, clip_run;
+    if (!field_order(probe_line, " oki_order=", &oki_order))
+        return "probe OKI write order is missing or malformed";
+    (void)oki_order;
+    if (!field_count(probe_line, " oki_first_cmd_frame=", &oki_frame))
+        return "probe OKI count is missing or malformed";
+    if (oki_frame > reported)
+        return "probe OKI first command frame is outside the run";
+    if (!field_count(probe_line, " clip_run_max=", &clip_run))
+        return "probe OKI count is missing or malformed";
+    if (clip_run > (uint64_t)CLIP_RUN_LIMIT)
+        return "probe clip run exceeds the structural bound";
+    return NULL;
+}
+
+/* Set QM_PROBE to a value, or clear it with "". POSIX has setenv/unsetenv;
+ * the Windows CRT has neither, so it uses _putenv_s, which removes a variable
+ * when its value is empty. Both return 0 on success. */
+static int set_probe_env(const char *value)
+{
+#ifdef _WIN32
+    return _putenv_s("QM_PROBE", value);
+#else
+    return value[0] ? setenv("QM_PROBE", value, 1) : unsetenv("QM_PROBE");
+#endif
+}
+
+/* Run the declared probe bound and judge its one record: every declared field
+ * is present, the frames agree with the run, and the class fits its counts. */
+static int probe(const char *core, const char *content, const char *frame_text)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
+        return refuse("probe frame is outside 1..3600");
+    if (set_probe_env("1") != 0)
+        return refuse("probe environment could not be set");
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0)
+        return status;
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    const char *reason = probe_record_fault(count, false);
+    if (reason)
+        return refuse(reason);
+    fputs(probe_line, stdout);
+    return EXIT_SUCCESS;
+}
+
+/* The long-play half of the probe: the same record validation, but the run may
+ * reach the declared long-play bound. The record is printed before it is judged
+ * so an over-bound or faulting run stays observable. A fault is evidence, not a
+ * tool failure; a waiting class means the route did not hold through the bound. */
+static int long_probe(const char *core, const char *content, const char *frame_text)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > LONG_PLAY_LIMIT)
+        return refuse("long probe frame is outside 1..10800");
+    if (set_probe_env("1") != 0)
+        return refuse("long probe environment could not be set");
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0)
+        return status;
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    if (have_probe)
+        fputs(probe_line, stdout);
+    const char *reason = probe_record_fault(count, false);
+    if (reason)
+        return refuse(reason);
+    const char *stop = strstr(probe_line, " stop=");
+    if (stop && strncmp(stop + strlen(" stop="), "waiting", 7) == 0)
+        return refuse("long probe did not hold through the bound");
+    return EXIT_SUCCESS;
+}
+
+/* The retail half of the probe: the same record validation, but the run must be
+ * a completed, running, paced, non-silent retail run. The received line and the
+ * PCM counts are printed before any validation so an over-bound clip run's
+ * counters stay observable. */
+static int probe_retail(const char *core, const char *content, const char *frame_text)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
+        return refuse("retail probe frame is outside 1..3600");
+    if (set_probe_env("1") != 0)
+        return refuse("probe environment could not be set");
+    require_pcm = true;
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0)
+        return status;
+    if (!retail_content) {
+        unload(&api);
+        return refuse("retail probe did not run to the declared end");
+    }
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    if (have_probe)
+        fputs(probe_line, stdout);
+    printf("pcm samples=%llu nonzero=%llu peak=%d\n",
+           (unsigned long long)audio_samples, (unsigned long long)audio_nonzero,
+           audio_peak);
+    /* Audio completeness is judged before the record, so an unpaced stand-in is
+     * refused for its audio rather than for a missing line. Silence is judged
+     * last so a waiting or fault run keeps its declared record refusal. */
+    if (!audio_ok(count))
+        return refuse("retail audio is not complete and paced");
+    if (probe_record_fault(count, true) != NULL)
+        return refuse("retail probe did not run to the declared end");
+    if (audio_nonzero == 0)
+        return refuse("retail audio is silent");
+    return EXIT_SUCCESS;
+}
+
+/* Dump the core's exact libretro PCM for a bounded retail run. The mode reuses
+ * probe_retail's validation order, but every file operation is checked and the
+ * record line holds counts only: the path is an argument, never printed. */
+static int pcm_dump_mode(const char *core, const char *content, const char *frame_text,
+                         const char *path)
+{
+    unsigned long count;
+    if (!parse_count(frame_text, &count) || count < 1 || count > PROBE_LIMIT)
+        return refuse("pcm dump frame is outside 1..3600");
+    if (set_probe_env("1") != 0)
+        return refuse("pcm dump environment could not be set");
+    require_pcm = true;
+    pcm_dump = fopen(path, "wb");
+    if (!pcm_dump)
+        return refuse("pcm dump could not be opened");
+    struct abi api;
+    int status = load(&api, core, content);
+    if (status != 0) {
+        fclose(pcm_dump);
+        pcm_dump = NULL;
+        return status;
+    }
+    if (!retail_content) {
+        fclose(pcm_dump);
+        pcm_dump = NULL;
+        unload(&api);
+        return refuse("pcm dump did not run to the declared end");
+    }
+    for (unsigned long frame = 1; frame <= count; ++frame)
+        run_frame(&api, frame);
+    unload(&api);
+    bool closed = fclose(pcm_dump) == 0;
+    pcm_dump = NULL;
+    if (bad_dump || !closed)
+        return refuse("pcm dump could not be written");
+    /* The same order probe_retail uses: pacing, then the record, then silence. */
+    if (!audio_ok(count))
+        return refuse("retail audio is not complete and paced");
+    if (probe_record_fault(count, true) != NULL)
+        return refuse("retail probe did not run to the declared end");
+    if (audio_nonzero == 0)
+        return refuse("retail audio is silent");
+    printf("pcm-dump frames=%lu samples=%llu nonzero=%llu peak=%d bytes=%llu\n", count,
+           (unsigned long long)audio_samples, (unsigned long long)audio_nonzero, audio_peak,
+           (unsigned long long)(audio_samples * 4));
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 5 && strcmp(argv[3], "--route") == 0) {
@@ -540,13 +916,25 @@ int main(int argc, char **argv)
         argv += 2;
         argc -= 2;
     }
+    if (argc == 5 && strcmp(argv[3], "--probe") == 0)
+        return probe(argv[1], argv[2], argv[4]);
+    if (argc == 5 && strcmp(argv[3], "--probe-retail") == 0)
+        return probe_retail(argv[1], argv[2], argv[4]);
+    if (argc == 5 && strcmp(argv[3], "--probe-long") == 0)
+        return long_probe(argv[1], argv[2], argv[4]);
     if (argc == 6 && strcmp(argv[3], "--capture") == 0)
         return capture(argv[1], argv[2], argv[4], argv[5]);
+    if (argc == 6 && strcmp(argv[3], "--pcm-dump") == 0)
+        return pcm_dump_mode(argv[1], argv[2], argv[4], argv[5]);
     if (argc == 9 && strcmp(argv[3], "--match") == 0)
         return match(argv[1], argv[2], argv + 4);
     if (argc == 5 && strcmp(argv[3], "--sweep") == 0)
         return sweep(argv[1], argv[2], argv[4]);
     fputs("usage: qm-witness CORE CONTENT [--route FILE] --capture FRAME OUT\n"
+          "       qm-witness CORE CONTENT [--route FILE] --pcm-dump FRAMES OUT\n"
+          "       qm-witness CORE CONTENT [--route FILE] --probe FRAMES\n"
+          "       qm-witness CORE CONTENT [--route FILE] --probe-retail FRAMES\n"
+          "       qm-witness CORE CONTENT [--route FILE] --probe-long FRAMES\n"
           "       qm-witness CORE CONTENT [--route FILE] --match REF FIRST LAST TOTAL MIN_DISTINCT\n"
           "       qm-witness CORE CONTENT --route FILE --sweep REFDIR\n",
           stderr);

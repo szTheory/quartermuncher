@@ -1,15 +1,17 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 #include "libretro.h"
 #include "qm_ffight.h"
+#include "qm_internal.h"
 #include "qm_machine.h"
 
 #include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum {
     BUFFERED_PCM_FRAMES = 806,
     FRAME_CYCLES = 167680,
-    MAIN_CLOCK = 10000000,
     PROGRESS_CYCLE = 285056000, /* Frame 1700. */
     PALETTE_RETURN_CYCLE = 1232310,
     PALETTE_RETURN_PC = 0x05e878
@@ -30,7 +32,190 @@ static bool stopped;
 static bool retail;
 static bool progress_logged;
 static uint64_t retail_cycles;
-static uint64_t silent_clock; /* Retail sample remainder, in MAIN_CLOCK units. */
+
+/* Probe-only instrumentation for the declared 60-second route. None of this
+ * reaches the guest, a frame, or any run result: it is read back only to emit
+ * one log line when QM_PROBE names a run. */
+enum {
+    PROBE_WINDOW = 60,
+    PROBE_SEEN_SLOTS = 4096 /* Above the 3,600-frame declared maximum. */
+};
+static bool probe_enabled;
+static unsigned long probe_frames;
+static uint32_t probe_ring[PROBE_WINDOW];
+static uint8_t probe_progress[PROBE_WINDOW];
+static uint64_t probe_last_instructions;
+static unsigned probe_ring_count;
+static struct {
+    uint32_t pc;
+    uint64_t frame;
+} probe_seen[PROBE_SEEN_SLOTS];
+static unsigned probe_seen_count;
+static bool probe_seen_overflow;
+
+static void reset_probe(void)
+{
+    probe_frames = 0;
+    probe_ring_count = 0;
+    probe_last_instructions = 0;
+    probe_seen_count = 0;
+    probe_seen_overflow = false;
+    memset(probe_ring, 0, sizeof(probe_ring));
+    memset(probe_progress, 0, sizeof(probe_progress));
+    memset(probe_seen, 0, sizeof(probe_seen));
+}
+
+/* Record the frame boundary the just-completed frame ended on, plus whether the
+ * main CPU completed any instruction during the frame. A guest that returns to
+ * the same boundary PC every frame (a vblank-synchronized poll or a loop aligned
+ * to the frame period) is still running, so the non-periodic instruction delta
+ * is the progress witness the PC ring cannot be. */
+static void record_probe_frame(void)
+{
+    if (!probe_enabled)
+        return;
+    ++probe_frames;
+    qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    size_t slot = (size_t)(probe_frames % PROBE_WINDOW);
+    probe_ring[slot] = cpu.pc;
+    probe_progress[slot] = cpu.instructions > probe_last_instructions ? 1u : 0u;
+    probe_last_instructions = cpu.instructions;
+    if (probe_ring_count < PROBE_WINDOW)
+        ++probe_ring_count;
+    for (unsigned i = 0; i < probe_seen_count; ++i) {
+        if (probe_seen[i].pc == cpu.pc)
+            return;
+    }
+    if (probe_seen_count < PROBE_SEEN_SLOTS) {
+        probe_seen[probe_seen_count].pc = cpu.pc;
+        probe_seen[probe_seen_count].frame = probe_frames;
+        ++probe_seen_count;
+    } else {
+        /* A declared run cannot saturate this table; if it ever does, the
+         * classification fails safe to running. */
+        probe_seen_overflow = true;
+    }
+}
+
+static uint64_t probe_first_seen(uint32_t pc, uint64_t fallback)
+{
+    for (unsigned i = 0; i < probe_seen_count; ++i) {
+        if (probe_seen[i].pc == pc)
+            return probe_seen[i].frame;
+    }
+    return fallback;
+}
+
+static const char *fault_name(qm_fault_kind kind)
+{
+    switch (kind) {
+    case QM_FAULT_ALIGNMENT: return "alignment";
+    case QM_FAULT_BUS: return "bus";
+    case QM_FAULT_VECTOR: return "vector";
+    case QM_FAULT_FRAME: return "frame";
+    case QM_FAULT_OPCODE: return "opcode";
+    case QM_FAULT_CPU_STATE: return "cpu-state";
+    /* The replacement sound bus counts decode holes and never faults, so no
+     * producer of QM_FAULT_SOUND exists; a future one must be re-wired here. */
+    case QM_FAULT_SOUND:
+    case QM_FAULT_NONE: break;
+    }
+    return "none";
+}
+
+/* One path-free key=value line for the declared record. */
+static void emit_probe(void)
+{
+    if (!probe_enabled || !machine)
+        return;
+    qm_run_result run = qm_machine_run_until(machine, 0);
+    qm_probe_state probe = qm_machine_probe_state(machine);
+    qm_cpu_state cpu = qm_machine_cpu_state(machine);
+    qm_sound_bus *sound = qm_machine_sound_bus(machine);
+    qm_sound_bus_state bus = qm_machine_sound_bus_state(machine);
+    uint64_t sdigest = qm_sound_bus_digest(sound);
+    bool faulted = run.state == QM_RUN_FAULT;
+    const char *fault = faulted ? fault_name(run.fault.kind) : "none";
+    /* Only the main CPU can fault in this phase; the sound bus counts decode
+     * holes instead of producing QM_FAULT_SOUND. */
+    const char *cpu_name = "main";
+    uint32_t pc = faulted ? run.fault.pc : cpu.pc;
+
+    unsigned window = probe_frames < PROBE_WINDOW ? (unsigned)probe_frames
+                                                  : (unsigned)PROBE_WINDOW;
+    uint64_t window_start = window ? probe_frames - (unsigned long)window + 1 : 0;
+    uint32_t distinct[PROBE_WINDOW];
+    unsigned pcs = 0;
+    unsigned new_pcs = 0;
+    unsigned progressed = 0;
+    for (unsigned i = 0; i < window; ++i) {
+        uint64_t frame = probe_frames - (unsigned long)window + 1 + i;
+        size_t slot = (size_t)(frame % PROBE_WINDOW);
+        uint32_t window_pc = probe_ring[slot];
+        if (probe_progress[slot] != 0u)
+            ++progressed;
+        bool seen = false;
+        for (unsigned j = 0; j < pcs; ++j) {
+            if (distinct[j] == window_pc) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+            distinct[pcs++] = window_pc;
+    }
+    for (unsigned j = 0; j < pcs; ++j) {
+        if (probe_first_seen(distinct[j], window_start) >= window_start)
+            ++new_pcs;
+    }
+
+    const char *stop;
+    if (faulted)
+        stop = "fault";
+    else if (probe_seen_overflow || new_pcs != 0 || progressed != 0)
+        stop = "running";
+    else
+        stop = "waiting";
+
+    char latch[48] = "none";
+    char irq[48] = "none";
+    if (probe.have_latch)
+        snprintf(latch, sizeof(latch), "%" PRIu64 ":%06" PRIx32 ":%u:%04x",
+                 probe.latch_cycle, probe.latch_address, (unsigned)probe.latch_size,
+                 (unsigned)probe.latch_value);
+    if (probe.have_irq)
+        snprintf(irq, sizeof(irq), "%" PRIu64 ":%u", probe.irq_cycle,
+                 (unsigned)probe.irq_level);
+    if (logger)
+        logger(RETRO_LOG_INFO,
+               "probe cpu=%s stop=%s frames=%lu cycles=%" PRIu64
+               " pc=%06" PRIx32 " address=%06" PRIx32 " opcode=%04x fault=%s"
+               " last_latch=%s last_irq=%s window=60 pcs=%u new_pcs=%u"
+               " progress=%u"
+               " mode=%u iff1=%u tdeficit=%" PRIu64 " holes_r=%" PRIu32
+               " holes_w=%" PRIu32 " coverage=%" PRIu32 ":%" PRIu32
+               " sdigest=%016" PRIx64
+               " ym_writes=%" PRIu32 " ym_order=%016" PRIx64
+               " ym_a=%" PRIu32 " ym_b=%" PRIu32 " ym_c14a=%" PRIu32
+               " ym_c14b=%" PRIu32 " ym_status=%u ym_a_frame=%" PRIu32
+               " ym_b_frame=%" PRIu32
+               " oki_writes=%" PRIu32 " oki_order=%016" PRIx64
+               " oki_status=%u oki_status_reads=%" PRIu32 " oki_invalids=%" PRIu32
+               " oki_last_invalid=%u oki_first_cmd_frame=%" PRIu32
+               " clip_samples=%" PRIu32 " clip_run_max=%" PRIu32 "\n",
+               cpu_name, stop, probe_frames, run.cycles, pc, run.fault.address,
+               (unsigned)run.fault.opcode, fault, latch, irq, pcs, new_pcs,
+               progressed,
+               (unsigned)bus.interrupt_mode, (unsigned)bus.iff1, bus.deficit_max,
+               bus.holes_read, bus.holes_write, bus.coverage_base_count,
+               bus.coverage_prefixed_count, sdigest,
+               bus.ym_writes, bus.ym_order, bus.ym_timer_a, bus.ym_timer_b,
+               bus.ym_clear_a, bus.ym_clear_b, (unsigned)bus.ym_status,
+               bus.ym_a_frame, bus.ym_b_frame, bus.oki_writes, bus.oki_order,
+               (unsigned)bus.oki_status, bus.oki_status_reads, bus.oki_invalids,
+               (unsigned)bus.oki_last_invalid, bus.oki_first_cmd_frame,
+               bus.clip_samples, bus.clip_run_max);
+}
 
 void retro_set_environment(retro_environment_t callback)
 {
@@ -59,6 +244,7 @@ void retro_init(void)
 
 void retro_unload_game(void)
 {
+    emit_probe();
     qm_machine_destroy(machine);
     machine = NULL;
     first_frame = false;
@@ -66,7 +252,8 @@ void retro_unload_game(void)
     retail = false;
     progress_logged = false;
     retail_cycles = 0;
-    silent_clock = 0;
+    probe_enabled = false;
+    reset_probe();
 }
 
 void retro_deinit(void)
@@ -130,7 +317,7 @@ bool retro_load_game(const struct retro_game_info *game)
     bool ffight = game && game->data && game->size >= 4 &&
                   memcmp(game->data, qm_ffight_bundle_header, 4) == 0;
     bool diagnostic = game && game->data && game->size >= 5 &&
-                      ((const uint8_t *)game->data)[4] == 2;
+                      ((const uint8_t *)game->data)[4] == 3;
     qm_machine *candidate = ffight || diagnostic ? qm_machine_create() : NULL;
     bool loaded = candidate && (ffight
         ? qm_machine_load_ffight_bundle(candidate, game->data, game->size) == QM_FFIGHT_OK
@@ -149,6 +336,8 @@ bool retro_load_game(const struct retro_game_info *game)
         return false;
     }
     retro_unload_game();
+    const char *probe = getenv("QM_PROBE");
+    probe_enabled = probe && probe[0] != '\0' && strcmp(probe, "0") != 0;
     machine = candidate;
     retail = ffight;
     install_input_descriptors();
@@ -172,7 +361,7 @@ void retro_reset(void)
         first_frame = false;
         progress_logged = false;
         retail_cycles = 0;
-        silent_clock = 0;
+        reset_probe();
     }
 }
 
@@ -221,17 +410,6 @@ static void send_audio(const qm_frame *frame)
     }
 }
 
-/* The silence a retail call carries. It is counted on every call, so it goes on
- * without a gap when the guest stops and the frontend keeps its pace. */
-static qm_frame next_silence(void)
-{
-    static const int16_t zero[BUFFERED_PCM_FRAMES];
-    silent_clock += (uint64_t)FRAME_CYCLES * QM_AUDIO_RATE;
-    size_t count = (size_t)(silent_clock / MAIN_CLOCK);
-    silent_clock %= MAIN_CLOCK;
-    return (qm_frame){.pcm = zero, .pcm_count = count};
-}
-
 static void log_guest_stop(qm_fault fault)
 {
     if (logger)
@@ -271,9 +449,6 @@ void retro_run(void)
     qm_frame frame;
     size_t pitch = QM_VIDEO_WIDTH * sizeof(uint32_t);
     uint32_t buttons = machine ? sample_input() : 0;
-    qm_frame quiet = {0};
-    if (retail)
-        quiet = next_silence();
     if (!machine || stopped || !(retail ? run_retail_frame(buttons, &frame)
                                         : qm_machine_run_frame(machine, buttons, &frame))) {
         if (machine && !stopped)
@@ -281,8 +456,13 @@ void retro_run(void)
         stopped = true;
         if (video)
             video(blank_frame, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch);
-        if (retail)
-            send_audio(&quiet);
+        /* One machine-owned helper carries the stopped cadence, so the whole
+         * total stays exactly frames * 167680 * 48000 / 10000000. */
+        if (retail && machine) {
+            qm_frame quiet;
+            if (qm_machine_silence_frame(machine, &quiet))
+                send_audio(&quiet);
+        }
         return;
     }
     if (video) video(frame.pixels, QM_VIDEO_WIDTH, QM_VIDEO_HEIGHT, pitch); /* mutate: frame-video */
@@ -291,6 +471,7 @@ void retro_run(void)
         logger(RETRO_LOG_INFO, "QuarterMuncher completed guest frame at cycle %llu\n",
                (unsigned long long)frame.cycles);
     first_frame = true;
+    record_probe_frame();
 }
 
 unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }

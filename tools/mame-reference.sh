@@ -9,18 +9,24 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 
 # A route holds "press CONTROL FIRST LAST" and "mark NAME FRAME FIRST LAST"
 # lines, blank lines and # comments. It is read before any directory change.
+# The recipe still runs its fixed 3,600-frame reference. The validator admits
+# the declared long-play press bound, while marks stay inside the run.
 route=
+press_limit=10800
+run_frames=3600    # the fixed reference run (mame-reference.lua FRAME_LIMIT)
+frames=$4          # extra frames to dump, as documented
 if [ "$#" -eq 5 ]; then
-    if ! { [ -f "$5" ] && [ -r "$5" ] && route=$(LC_ALL=C awk '
-        function frame(s) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= 1789 }
+    if ! { [ -f "$5" ] && [ -r "$5" ] && route=$(LC_ALL=C awk -v press_limit="$press_limit" -v mark_limit=3600 '
+        function bounded(s, limit) { return s ~ /^[0-9]+$/ && s + 0 >= 1 && s + 0 <= limit }
         /^#/ || NF == 0 { next }
         $1 == "press" && NF == 4 && $2 ~ /^(coin|start|up|down|left|right|b1|b2)$/ &&
-            frame($3) && frame($4) && $3 + 0 <= $4 + 0 {
+            bounded($3, press_limit) && bounded($4, press_limit) && $3 + 0 <= $4 + 0 {
             print "press", $2, $3 + 0, $4 + 0
             next
         }
         $1 == "mark" && NF == 5 && $2 ~ /^[a-z0-9-]+$/ && !($2 in names) &&
-            frame($3) && frame($4) && frame($5) && $4 + 0 <= $3 + 0 && $3 + 0 <= $5 + 0 {
+            bounded($3, mark_limit) && bounded($4, mark_limit) && bounded($5, mark_limit) &&
+            $4 + 0 <= $3 + 0 && $3 + 0 <= $5 + 0 {
             names[$2] = 1
             marks++
             print "mark", $2, $3 + 0, $4 + 0, $5 + 0
@@ -32,6 +38,22 @@ if [ "$#" -eq 5 ]; then
         printf '%s\n' 'Refused: bad route file.' >&2
         exit 2
     fi
+fi
+# The presses are filtered by the fixed run bound, never by the dump-frame
+# argument: every press that starts inside the 3,600-frame reference is applied
+# and counted. QM_REF_FILTER_ONLY=1 prints this filter's result for the gate,
+# which exercises it without the pinned MAME.
+presses=
+expected_inputs=0
+if [ -n "$route" ]; then
+    presses=$(printf '%s\n' "$route" | awk -v run_frames="$run_frames" '$1 == "press" && $3 + 0 <= run_frames { printf "%s:%s-%s,", $2, $3, $4 }')
+    frames=$frames$(printf '%s\n' "$route" | awk '$1 == "mark" { printf ",%s", $3 }')
+    expected_inputs=$(printf '%s\n' "$route" | awk -v run_frames="$run_frames" '$1 == "press" && $3 + 0 <= run_frames { n++ } END { print n + 0 }')
+fi
+if [ "${QM_REF_FILTER_ONLY:-0}" = 1 ]; then
+    printf 'presses=%s\n' "$presses"
+    printf 'expected_inputs=%s\n' "$expected_inputs"
+    exit 0
 fi
 if [ -d "$3" ] && [ -n "$(ls -A -- "$3")" ]; then
     printf '%s\n' 'Refused: the output directory is not empty.' >&2
@@ -52,23 +74,17 @@ fi
 mkdir -p -- "$3"
 cd -- "$3"
 
-frames=$4
-presses=
-if [ -n "$route" ]; then
-    presses=$(printf '%s\n' "$route" | awk '$1 == "press" { printf "%s:%s-%s,", $2, $3, $4 }')
-    frames=$frames$(printf '%s\n' "$route" | awk '$1 == "mark" { printf ",%s", $3 }')
-fi
-
 status=0
 QM_REF_ROUTE=$presses QM_REF_FRAMES=$frames SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-    timeout -k 1s 110s "$mame" ffight -rompath "$roms" \
+    timeout -k 1s 220s "$mame" ffight -rompath "$roms" \
     -noreadconfig -nowriteconfig -noautosave -nocheat -noplugins \
-    -video none -sound none -nothrottle -seconds_to_run 31 \
+    -video none -sound none -nothrottle -seconds_to_run 62 \
     -keyboardprovider none -joystickprovider none -mouseprovider none -lightgunprovider none \
     -autoboot_delay 0 -autoboot_script "$root/tools/mame-reference.lua" \
     > mame.log 2>&1 || status=$?
 if [ "$status" -ne 0 ] || grep -q 'LUA ERROR' mame.log || ! grep -qx 'reference complete' mame.log ||
-    [ "$(wc -l < frames.txt)" -ne 1789 ]; then
+    [ ! -f frames.txt ] || [ ! -f sound.txt ] ||
+    [ "$(wc -l < frames.txt)" -ne 3600 ] || [ "$(wc -l < sound.txt)" -ne 3600 ]; then
     printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
     exit 1
 fi
@@ -84,7 +100,6 @@ if grep -E ' (WRONG CHECKSUMS|WRONG LENGTH|NOT FOUND)' mame.log | grep -qv '^s22
 fi
 grep '^DSWA' mame.log
 if [ -n "$presses" ]; then
-    expected_inputs=$(printf '%s\n' "$route" | awk '$1 == "press" { n++ } END { print n + 0 }')
     if [ ! -f inputs.txt ] || [ "$(wc -l < inputs.txt)" -ne "$expected_inputs" ]; then
         printf '%s\n' 'Reference run failed. See mame.log in the output directory.' >&2
         exit 1

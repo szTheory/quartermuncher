@@ -18,9 +18,11 @@ from this source.
 
 With locally prepared owner media, the source also runs Final Fight (World,
 set 1), the only commercial set. The supported route is coin, Start, fighter
-selection, then movement and attack in the first section. A scripted libretro
-harness checked this against reference pixels at declared checkpoints, with no
-guest stop within 30 emulated seconds. There is no game sound, and play past
-30 emulated seconds is unmeasured and may stop. The automated RetroArch checks
-use synthetic key events in an emulated Linux container; see
-[retail admission](docs/retail-admission.md).
+selection, then movement and attack in the first section. The game's own music
+and effects play. The level was measured against pinned MAME at matched frontend
+gain. A scripted libretro harness checked
+the route against reference pixels at declared checkpoints, and a long-play
+probe holds the route for at least three emulated minutes with no fault. The
+source at 0.1.0-preview.3 is not released, and this candidate is not published.
+The automated RetroArch checks use synthetic key events in an emulated Linux
+container; see [retail admission](docs/retail-admission.md).

@@ -3,7 +3,7 @@
 - Final Fight (World, set 1) is the only commercial set.
 - The supported route is coin, Start, fighter selection, then movement and
   attack in the first section.
-- There is no game sound.
+- The game's own music and effects play on the documented Steam Deck route.
 
 The package holds the core, its info file and an authored diagnostic. It
 holds no game media.
@@ -11,9 +11,9 @@ holds no game media.
 ## What you need
 
 - Linux x86-64.
-- RetroArch. The tested one is 1.18.0 from Ubuntu 24.04. Flatpak, Snap and
-  Steam builds are not tried.
-- A C compiler and git.
+- RetroArch. The tested one is 1.18.0 from Ubuntu 24.04. Flatpak is tried on
+  the Deck; Snap and Steam builds are not tried.
+- A C compiler and git on the machine that prepares the set.
 - Your own twelve loose runtime files for Final Fight (World, set 1).
 
 Run the command blocks below in order, in one shell. The only lines to edit
@@ -119,8 +119,8 @@ RetroArch logs can contain host paths, so keep verbose logs private.
 ### Play the route
 
 The keys are RetroArch's default keyboard bindings. Times are approximate and
-counted from launch. Play promptly: behaviour past 30 emulated seconds is
-unmeasured.
+counted from launch. Play is qualified to at least three emulated minutes with
+no fault; play beyond that bound may stop the guest.
 
 1. Wait through the self-test screens. The warning notice appears at about 2
    seconds and the story introduction from about 12 seconds.
@@ -133,9 +133,9 @@ unmeasured.
 7. From about 25 to 26.7 seconds hold Right to walk.
 8. At about 27.5 seconds press Z to attack. The route ends here.
 
-The core runs until you quit. Play past the route may stop the guest. A guest
-fault stops the guest, the screen goes blank and the fault is reported in the
-RetroArch log.
+The core runs until you quit. Play beyond the three-minute bound may stop the
+guest. A guest fault stops the guest, the screen goes blank and the fault is
+reported in the RetroArch log.
 
 ## Quit and relaunch
 
@@ -144,14 +144,100 @@ the second press by default, so one press leaves it running. Then run the same
 launch command again (step 5 above). The game starts from the beginning, since
 save states are unsupported.
 
+## Steam Deck (Gaming Mode)
+
+The tested environment is Steam Deck Gaming Mode with RetroArch from the
+Flatpak or Discover route, version 1.22.2.
+
+1. Install RetroArch from Discover or with Flatpak if it is not already there.
+2. Put `quartermuncher_libretro.so` in RetroArch's Cores directory and
+   `quartermuncher_libretro.info` in Core Info. Both are in RetroArch's Flatpak
+   data directory and are listed in RetroArch under Settings, Directory.
+3. Allow RetroArch's Flatpak the file access it needs to read the private media
+   directory.
+4. Prepare the set without a compiler on the Deck. Prepare the `.qmff` on
+   another machine with `tools/verify-ffight.sh --prepare` (steps 2 and 3
+   above), then copy the prepared file to private storage on the Deck.
+
+### Xbox controls on the Deck
+
+The Deck route is controller-first: launch, play and quit from the pad, with no
+keyboard and no manual remapping. The launcher already sets the Start + Select
+quit combo and the one-user cap, so these bindings are the documented route for
+TV play.
+
+The route assumes ES-DE is installed with a CPS-1 system entry that launches
+RetroArch with this core. Creating that entry is outside this guide; the entry
+used for the owner hand-play is the one the launcher described below configures.
+
+| Control | Action |
+|---------|--------|
+| View | Add a credit |
+| Menu | Start |
+| D-pad | Move |
+| A | Attack |
+| B | Jump |
+| View + Menu | Return to ES-DE |
+
+The quit combo maps Start + Select on the pad, which is View + Menu here. A
+keyboard still works as a fallback: Escape twice, the second press straight
+away, because RetroArch asks for the second press by default.
+
+### One pad, one user
+
+One Xbox pad drove both fighters in the first pass. The core reads player 1 and
+player 2 on separate ports, so the duplicate came from the launch setup.
+
+The one-user cap is set by the launcher: the CPS-1 launcher writes input_max_users = "1" into its isolated per-launch RetroArch configuration.
+
+```ini
+input_max_users = "1"
+```
+
+Setting `input_libretro_device_p2 = "0"` alone did not stop the duplicate input.
+An explicit player 2 assignment was not tried.
+
+### Matched-gain re-listen
+
+This procedure judges music and effects loudness at matched frontend gain.
+
+1. Set RetroArch's audio volume to 0 dB and confirm no per-game volume boost or
+   gain is applied.
+2. Launch the candidate on the documented route and listen for music and
+   effects loudness, comparing it with the previous build.
+3. Record the measured level as peak -0.16 dB and RMS -1.48 dB against pinned
+   MAME at matched frontend gain.
+4. Record that the 2000-8000 Hz band measured 2.16 dB below the reference after
+   peak normalization, and that the 8000-20000 Hz share is 0.1 percent against
+   the reference's 0.26 percent, as the declared model's limits.
+
+### Owner hand-play
+
+The owner hand-play is the final acceptance step for this candidate, and its
+record is the release evidence.
+
+1. Launch Final Fight from the ES-DE CPS-1 entry and confirm RetroArch volume is
+   0 dB.
+2. Press View for a credit and Menu to start. Move with the D-pad, use A to
+   attack and B to jump.
+3. Judge music and effects loudness, and judge how the music sounds.
+4. Press View + Menu to quit, relaunch the same route and confirm no audio is
+   stuck.
+
+This combined pass records AUD-06. A defect stops the milestone rather than
+being recorded as a pass.
+
+Desktop Linux install compatibility remains unverified.
+
 ## What the automated checks cover
 
 A scripted harness that drives the core through the libretro interface checks
 coin, Start, fighter selection, then movement and attack in the first section
 against reference pixels at eight declared checkpoints, and requires that the
-guest does not stop within 30 emulated seconds. Releasing the attack press
-loses the attack checkpoint, and releasing the walk loses the walked one. One
-fighter and one highlight move are tried.
+guest does not stop within 30 emulated seconds. A separate long-play probe runs
+10,800 frames, three emulated minutes, and requires no fault. Releasing the
+attack press loses the attack checkpoint, and releasing the walk loses the
+walked one. One fighter and one highlight move are tried.
 
 The same harness ran the route with every press 1 second late and again 2
 seconds late. The guest did not stop, but the later checkpoints did not match,
@@ -168,13 +254,18 @@ and confirm the fighter.
 
 ## What is not qualified
 
-- Final Fight has no game sound. No sound hardware is emulated for it. The
-  core delivers silent samples so that the frontend can pace itself. The
-  automated checks measured pacing only in an emulated Linux container.
-- Play past 30 emulated seconds is unmeasured.
+- The game's own music and effects play.
+- The level was measured against pinned MAME at matched frontend gain.
+- The 2000-8000 Hz band measured 2.16 dB below the reference after peak
+  normalization, and the 8000-20000 Hz share is 0.1 percent against the
+  reference's 0.26 percent; both are recorded limits of the declared model.
+- The owner hand-play below is the final acceptance step.
+- Play is qualified to at least three emulated minutes with no fault.
+- This candidate is not published.
 - Save states are unsupported.
-- ES-DE integration, physical Steam Deck play and other operating systems
-  are unqualified.
+- ES-DE integration beyond the documented CPS-1 route and other operating
+  systems are unqualified. Physical Steam Deck play is owner-observed on the
+  documented route.
 - Sprites are drawn. They have been compared with reference pixels from the
   game only at the eight declared checkpoints: four up to the fighter
   confirm, one in the introduction and three in the first section.

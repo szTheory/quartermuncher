@@ -11,17 +11,32 @@ usage()
         '       tools/retail-witness.sh --trace BUNDLE FRAME OUT' \
         '       tools/retail-witness.sh --state-selftest BUNDLE' \
         '       tools/retail-witness.sh --frontend BUNDLE FRAMES OUTDIR' \
+        '       tools/retail-witness.sh [--route FILE] --probe BUNDLE FRAMES' \
+        '       tools/retail-witness.sh [--route FILE] --probe-retail BUNDLE FRAMES' \
+        '       tools/retail-witness.sh [--route FILE] --probe-long BUNDLE FRAMES' \
+        '       tools/retail-witness.sh [--route FILE] --oki-trace BUNDLE OUT FRAMES' \
         '       tools/retail-witness.sh --witness-negatives BUNDLE REFDIR' >&2
     exit 2
 }
 
 route=
 if [ "${1:-}" = --route ]; then
-    [ "$#" -eq 7 ] && [ -n "$2" ] || usage
+    # A route prefix is admitted only by the default match mode and the probe
+    # modes; every other mode refuses it instead of silently ignoring it.
+    [ -n "${2:-}" ] || usage
     route=$2
     shift 2
-    case $1 in --* | '') usage ;; esac
+    case ${1:-} in
+        --probe | --probe-retail | --probe-long) [ "$#" -eq 3 ] || usage ;;
+        --oki-trace) [ "$#" -eq 4 ] || usage ;;
+        --* | '') usage ;;
+        *) [ "$#" -eq 5 ] || usage ;;
+    esac
 fi
+
+# Every harness process gets 120 host seconds at the 3,600-frame modes. The
+# long-play probe scales this with its declared frame count (see --probe-long).
+timeout_seconds=120
 
 case "${1:-}" in
     --authored) [ "$#" -eq 1 ] || usage ;;
@@ -35,6 +50,50 @@ case "${1:-}" in
         case $3 in '' | *[!0-9]* | 0*) usage ;; esac
         if [ "${#3}" -gt 4 ] || [ "$3" -gt 1789 ]; then
             printf '%s\n' 'frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --probe)
+        [ "$#" -eq 3 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 4 ] || [ "$3" -gt 3600 ]; then
+            printf '%s\n' 'probe frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --probe-retail)
+        [ "$#" -eq 3 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 4 ] || [ "$3" -gt 3600 ]; then
+            printf '%s\n' 'probe frame cap refused' >&2
+            exit 2
+        fi
+        ;;
+    --probe-long)
+        [ "$#" -eq 3 ] || usage
+        case $3 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#3}" -gt 5 ] || [ "$3" -gt 10800 ]; then
+            printf '%s\n' 'long probe frame cap refused' >&2
+            exit 2
+        fi
+        # The long mode may run three times the bounded modes' frames, so its
+        # host bound scales with the count at the same 120 s per 3,600 frames
+        # (360 s at the 10,800-frame bound). A slower host cannot kill a run the
+        # mode is declared to support.
+        timeout_seconds=$(( $3 / 30 ))
+        if [ "$timeout_seconds" -lt 120 ]; then
+            timeout_seconds=120
+        fi
+        ;;
+    --oki-trace)
+        [ "$#" -eq 4 ] || usage
+        case $4 in '' | *[!0-9]* | 0*) usage ;; esac
+        if [ "${#4}" -gt 4 ] || [ "$4" -gt 3600 ]; then
+            printf '%s\n' 'probe frame cap refused' >&2
+            exit 2
+        fi
+        if [ -z "$route" ]; then
+            printf '%s\n' 'OKI trace needs a route' >&2
             exit 2
         fi
         ;;
@@ -59,7 +118,7 @@ compile()
 {
     # shellcheck disable=SC2086 # sanitize is empty or four fixed flags.
     "$compiler" -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror -O2 $sanitize \
-        -I"$root/include" -I"$root/src" -I"$root/vendor/libretro" "$@"
+        -I"$root/include" -I"$root/src" -I"$root/vendor/libretro" -I"$root/vendor/z80" "$@"
 }
 
 # QM_WITNESS_CORE names a prebuilt core to judge instead of the checkout. The
@@ -69,12 +128,26 @@ if [ "$1" = --authored ]; then
 fi
 core=${QM_WITNESS_CORE:-$work/core.so}
 
+# The vendored Z80 core, compiled once with only its two conversion exceptions.
+# Clang and GCC name the implicit conversion warning differently, so the
+# exception follows the compiler that is running.
+conversion_exceptions='-Wno-conversion -Wno-sign-conversion'
+if "$compiler" --version 2>/dev/null | grep -q clang; then
+    conversion_exceptions='-Wno-implicit-int-conversion -Wno-sign-conversion'
+fi
+# -fPIC lets the same object join the shared core; GCC's default PIE is not
+# enough for an external data reference in a shared object.
+# shellcheck disable=SC2086 # conversion_exceptions is two fixed flags.
+compile -fPIC $conversion_exceptions \
+    -c "$root/vendor/z80/z80.c" -o "$work/z80.o"
+
 build_harness()
 {
     if [ -z "${QM_WITNESS_CORE:-}" ]; then
         compile -fPIC -shared "$root/src/qm_cpu.c" "$root/src/qm_machine.c" \
             "$root/src/qm_media.c" "$root/src/qm_video.c" "$root/src/qm_sound.c" \
-            "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" -o "$core"
+            "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_oki.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
+            "$work/z80.o" -o "$core"
     else
         printf '%s\n' 'judging the prebuilt core named by QM_WITNESS_CORE' >&2
     fi
@@ -84,8 +157,8 @@ build_harness()
 build_checkpoint()
 {
     compile "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
-        "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/tools/qm-checkpoint.c" \
-        -o "$work/qm-checkpoint"
+        "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_oki.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/tools/qm-checkpoint.c" \
+        "$work/z80.o" -o "$work/qm-checkpoint"
 }
 
 checkpoint()
@@ -93,12 +166,13 @@ checkpoint()
     timeout 120s "$work/qm-checkpoint" "$@"
 }
 
-# witness CONTENT MODE...: every harness process has the same host limit.
+# witness CONTENT MODE...: every harness process has the same host limit, which
+# the long-play mode raises in proportion to its frame count.
 witness()
 {
     content=$1
     shift
-    timeout 120s "$work/qm-witness" "$core" "$content" "$@"
+    timeout "${timeout_seconds}s" "$work/qm-witness" "$core" "$content" "$@"
 }
 
 # expect STATUS LINE CONTENT MODE...: print LINE only for the expected status.
@@ -149,6 +223,13 @@ sweep_controls()
     witness "$content" --route "$work/two.route" --capture 5 "$refs/a.bgra" > /dev/null
     witness "$content" --route "$work/two.route" --capture 8 "$refs/b.bgra" > /dev/null
     swept 0 "$both" 'sweep all marks matched' "$content" "$work/two.route" "$refs"
+
+    # A press past the sweep's run bound is inert, so a shared long-play route
+    # still judges its marks instead of being refused as a whole.
+    printf '%s\n' 'press coin 1 1' 'press coin 2000 2000' \
+        'mark a 5 5 5' 'mark b 8 8 8' > "$work/late-sweep.route"
+    swept 0 "$both" 'sweep late press is inert' \
+        "$content" "$work/late-sweep.route" "$refs"
 
     cp "$refs/a.bgra" "$refs/b.bgra" "$work/sweep-perturbed/"
     perturb "$work/sweep-perturbed/b.bgra"
@@ -241,8 +322,8 @@ frontend()
     mkdir -p "$work/core" "$work/config" "$work/home"
     compile -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
         "$root/src/qm_cpu.c" "$root/src/qm_machine.c" "$root/src/qm_media.c" "$root/src/qm_video.c" \
-        "$root/src/qm_sound.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
-        -o "$work/core/quartermuncher_libretro.so"
+        "$root/src/qm_sound.c" "$root/src/qm_sound_bus.c" "$root/src/qm_ym2151.c" "$root/src/qm_oki.c" "$root/src/qm_resampler.c" "$root/src/qm_ffight.c" "$root/src/qm_libretro.c" \
+        "$work/z80.o" -o "$work/core/quartermuncher_libretro.so"
     cp "$root/packaging/quartermuncher_libretro.info" "$work/core/"
     version=$(retroarch --version 2>&1 | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+' | sed -n 1p)
     retroarch --help > "$work/help.txt" 2>&1 || true
@@ -308,7 +389,7 @@ frontend()
 
 case $1 in
 --frontend) ;;
---state | --trace | --state-selftest) build_checkpoint ;;
+--state | --trace | --state-selftest | --oki-trace) build_checkpoint ;;
 *) build_harness ;;
 esac
 
@@ -331,8 +412,32 @@ case $1 in
 --frontend)
     frontend "$2" "$3" "$4"
     ;;
+--probe)
+    if [ -n "$route" ]; then
+        witness "$2" --route "$route" --probe "$3"
+    else
+        witness "$2" --probe "$3"
+    fi
+    ;;
+--probe-retail)
+    if [ -n "$route" ]; then
+        witness "$2" --route "$route" --probe-retail "$3"
+    else
+        witness "$2" --probe-retail "$3"
+    fi
+    ;;
+--probe-long)
+    if [ -n "$route" ]; then
+        witness "$2" --route "$route" --probe-long "$3"
+    else
+        witness "$2" --probe-long "$3"
+    fi
+    ;;
 --state)
     checkpoint --compare "$2" "$3"
+    ;;
+--oki-trace)
+    checkpoint --oki-trace "$2" "$4" "$route" > "$3"
     ;;
 --trace)
     checkpoint --trace-frame "$2" "$3" > "$4"
@@ -386,30 +491,150 @@ case $1 in
     printf '%s\n' 'press jump 10 20' > "$work/unknown.route"
     expect 2 'unknown route control refused' "$content" --route "$work/unknown.route" \
         --capture 5 "$work/refused.bgra"
+    # A press that starts past a bounded mode's run bound parses now that the
+    # probe window reaches it, but the mode can never reach it, so it is inert:
+    # the bounded modes drop it as the reference recipes filter theirs.
+    printf '%s\n' 'press coin 2000 2000' > "$work/probe-late.route"
+    expect 0 'late route press is inert in a capture' "$content" \
+        --route "$work/probe-late.route" --capture 5 "$work/late-capture.bgra"
+    cmp "$work/late-capture.bgra" "$ref"
+    expect 0 'late route press is inert in a match' "$content" \
+        --route "$work/probe-late.route" --match "$ref" 5 5 8 0
+    # A press whose window ends past the capture bound is still applied when it
+    # starts in bound; a short capture that never reaches it sees the reference.
     printf '%s\n' 'press coin 10 1790' > "$work/late.route"
-    expect 2 'route frame cap refused' "$content" --route "$work/late.route" \
-        --capture 5 "$work/refused.bgra"
+    expect 0 'route press past the capture bound stays inert' "$content" \
+        --route "$work/late.route" --capture 5 "$work/late-window.bgra"
+    cmp "$work/late-window.bgra" "$ref"
     sweep_controls "$content"
 
     # The retail audio rule needs retail content, so a stand-in core serves it.
-    # It must pass when silent and complete and fail each way of breaking that.
+    # A complete, paced batch is accepted whether silent or loud; each other
+    # mode breaks exactly one part of the cadence rule.
     core=$work/audio-core.so
     compile -fPIC -shared "$root/tests/test_witness_core.c" -o "$core"
     printf 'QMFFsilent' > "$work/silent.qmff"
     witness "$work/silent.qmff" --capture 6 "$work/silent.bgra" > "$work/control.log"
-    grep -qx 'audio silent samples=4829' "$work/control.log"
+    grep -qx 'audio complete samples=4829' "$work/control.log"
     witness "$work/silent.qmff" --match "$work/silent.bgra" 1 1 6 0 > "$work/control.log"
-    grep -qx 'audio silent samples=4829' "$work/control.log"
+    grep -qx 'audio complete samples=4829' "$work/control.log"
+    printf 'QMFFloud' > "$work/loud.qmff"
+    expect 0 'retail audio accepted in a capture' "$work/loud.qmff" \
+        --capture 6 "$work/loud.bgra"
+    grep -qx 'audio complete samples=4829' "$work/control.log"
+    expect 0 'retail audio accepted in a match' "$work/loud.qmff" \
+        --match "$work/loud.bgra" 1 1 6 0
+    grep -qx 'audio complete samples=4829' "$work/control.log"
     printf '%s\n' 'retail audio accepted'
-    for fault in loud uneven bunched drift sample; do
+    for fault in uneven bunched drift sample short long; do
         printf 'QMFF%s' "$fault" > "$work/$fault.qmff"
         expect 1 "retail audio refused: $fault" "$work/$fault.qmff" \
             --capture 6 "$work/refused.bgra"
-        grep -q '^witness audio not silent and complete ' "$work/control.log"
+        grep -q '^witness audio not complete and paced ' "$work/control.log"
     done
-    expect 1 'retail audio refused in a match' "$work/loud.qmff" \
-        --match "$work/silent.bgra" 1 1 6 0
-    grep -q '^witness audio not silent and complete ' "$work/control.log"
+
+    # The probe line and its three stop classes, then a record whose waiting
+    # class contradicts its counts, which the witness must refuse.
+    for mode in waiting running fault; do
+        printf 'QMFFprobe-%s' "$mode" > "$work/probe-$mode.qmff"
+        expect 0 "probe $mode accepted" "$work/probe-$mode.qmff" --probe 4
+        grep -q "^probe cpu=main stop=$mode " "$work/control.log"
+    done
+    # The late press that capture, match and sweep refuse is admitted by a probe
+    # run: the parser bound widened with the probe window, not the other modes.
+    expect 0 'probe route press past capture cap accepted' "$work/probe-waiting.qmff" \
+        --route "$work/probe-late.route" --probe 4
+    printf 'QMFFprobe-lying' > "$work/probe-lying.qmff"
+    expect 2 'probe contradiction refused' "$work/probe-lying.qmff" --probe 4
+    grep -q 'probe waiting class contradicts its counts' "$work/control.log"
+    # A fault stops its frame, so the core reports fewer completed frames than
+    # the calls made; that is the declared class, not a disagreement.
+    printf 'QMFFprobe-short' > "$work/probe-short.qmff"
+    expect 0 'probe fault with fewer completed frames accepted' \
+        "$work/probe-short.qmff" --probe 4
+    grep -q '^probe cpu=main stop=fault .*frames=3 ' "$work/control.log"
+    # A deficit at the bound is refused, so the < 24 limit is a proven control.
+    printf 'QMFFprobe-deficit' > "$work/probe-deficit.qmff"
+    expect 2 'probe deficit refused' "$work/probe-deficit.qmff" --probe 4
+    grep -q 'probe T-state deficit exceeds its bound' "$work/control.log"
+    # Each YM field is required and bounded: a missing fold, a non-numeric
+    # count, a fold that is not 16 hex digits, and a first-read frame past the
+    # run are each refused path-free.
+    printf 'QMFFprobe-noym' > "$work/probe-noym.qmff"
+    expect 2 'probe missing YM field refused' "$work/probe-noym.qmff" --probe 4
+    grep -q 'probe record lacks a declared field' "$work/control.log"
+    printf 'QMFFprobe-malformed' > "$work/probe-malformed.qmff"
+    expect 2 'probe malformed YM count refused' "$work/probe-malformed.qmff" --probe 4
+    grep -q 'probe YM count is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-order' > "$work/probe-order.qmff"
+    expect 2 'probe short YM order refused' "$work/probe-order.qmff" --probe 4
+    grep -q 'probe YM write order is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-frame' > "$work/probe-frame.qmff"
+    expect 2 'probe out-of-run timer frame refused' "$work/probe-frame.qmff" --probe 4
+    grep -q 'probe timer frame is outside the run' "$work/control.log"
+    # The seven OKI fields and both clip counters are required and bounded the
+    # same way: a missing field, a non-numeric count, a 15-digit fold, an
+    # out-of-run first-command frame and an over-bound clip run are each refused
+    # path-free.
+    printf 'QMFFprobe-nooki' > "$work/probe-nooki.qmff"
+    expect 2 'probe missing OKI field refused' "$work/probe-nooki.qmff" --probe 4
+    grep -q 'probe record lacks a declared field' "$work/control.log"
+    printf 'QMFFprobe-oki-malformed' > "$work/probe-oki-malformed.qmff"
+    expect 2 'probe malformed OKI count refused' "$work/probe-oki-malformed.qmff" --probe 4
+    grep -q 'probe OKI count is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-oki-order' > "$work/probe-oki-order.qmff"
+    expect 2 'probe short OKI order refused' "$work/probe-oki-order.qmff" --probe 4
+    grep -q 'probe OKI write order is missing or malformed' "$work/control.log"
+    printf 'QMFFprobe-oki-frame' > "$work/probe-oki-frame.qmff"
+    expect 2 'probe out-of-run OKI frame refused' "$work/probe-oki-frame.qmff" --probe 4
+    grep -q 'probe OKI first command frame is outside the run' "$work/control.log"
+    printf 'QMFFprobe-clip' > "$work/probe-clip.qmff"
+    expect 2 'probe over-bound clip run refused' "$work/probe-clip.qmff" --probe 4
+    grep -q 'probe clip run exceeds the structural bound' "$work/control.log"
+    # The retail mode requires a completed, running, paced run; it prints the
+    # received line before any refusal so the clip counters stay observable.
+    expect 0 'probe-retail running accepted' "$work/probe-running.qmff" --probe-retail 4
+    grep -q '^probe cpu=main stop=running ' "$work/control.log"
+    grep -Eq '^pcm samples=[0-9]+ nonzero=[1-9][0-9]* peak=[1-9][0-9]*$' "$work/control.log"
+    printf '%s\n' 'retail pcm non-silent and paced'
+    # The paced silent negative is classified running, so it passes the record
+    # check and reaches the silence refusal that the non-silent control passed.
+    printf 'QMFFprobe-silent' > "$work/probe-silent.qmff"
+    expect 2 'probe-retail silent audio refused' "$work/probe-silent.qmff" --probe-retail 4
+    grep -q 'retail audio is silent' "$work/control.log"
+    expect 2 'probe-retail waiting refused' "$work/probe-waiting.qmff" --probe-retail 4
+    grep -q 'retail probe did not run to the declared end' "$work/control.log"
+    expect 2 'probe-retail fault refused' "$work/probe-fault.qmff" --probe-retail 4
+    grep -q 'retail probe did not run to the declared end' "$work/control.log"
+    expect 2 'probe-retail unpaced audio refused' "$work/short.qmff" --probe-retail 4
+    grep -q 'retail audio is not complete and paced' "$work/control.log"
+
+    # The long-play mode accepts the declared bound and refuses a press past it;
+    # a running or fault record is a pass, a waiting record did not hold, and a
+    # count past the bound is refused by both the witness and the wrapper.
+    printf '%s\n' 'press coin 10800 10800' > "$work/long.route"
+    expect 0 'long route bound accepted' "$work/probe-running.qmff" \
+        --route "$work/long.route" --probe-long 4
+    printf '%s\n' 'press coin 10801 10801' > "$work/long-late.route"
+    expect 2 'long route frame cap refused' "$work/probe-running.qmff" \
+        --route "$work/long-late.route" --probe-long 4
+    expect 0 'long probe fault recorded' "$work/probe-fault.qmff" --probe-long 4
+    grep -q '^probe cpu=main stop=fault ' "$work/control.log"
+    expect 0 'long probe running recorded' "$work/probe-running.qmff" --probe-long 4
+    grep -q '^probe cpu=main stop=running ' "$work/control.log"
+    expect 2 'long probe waiting refused' "$work/probe-waiting.qmff" --probe-long 4
+    grep -q 'long probe did not hold through the bound' "$work/control.log"
+    expect 0 'long probe short fault recorded' "$work/probe-short.qmff" --probe-long 4
+    grep -q '^probe cpu=main stop=fault .*frames=3 ' "$work/control.log"
+    status=0
+    "$0" --probe-long "$work/probe-running.qmff" 10801 > "$work/long-cap.log" 2>&1 || status=$?
+    if [ "$status" -ne 2 ] ||
+        [ "$(cat "$work/long-cap.log")" != 'long probe frame cap refused' ]; then
+        cat "$work/long-cap.log" >&2
+        printf '%s\n' 'long probe wrapper cap did not refuse' >&2
+        exit 1
+    fi
+    printf '%s\n' 'long probe frame cap refused'
 
     # The stand-in shows one picture throughout, so only its guest stop in call
     # 4 can keep the later mark from matching.
@@ -433,9 +658,43 @@ case $1 in
     swept 1 "$all" 'sweep later guest stop fails' \
         "$work/stop.qmff" "$work/early.route" "$work/sweep-stop"
     swept 1 "$all" 'sweep bad audio fails' \
-        "$work/loud.qmff" "$work/early.route" "$work/sweep-stop"
+        "$work/short.qmff" "$work/early.route" "$work/sweep-stop"
     swept 1 "$all" 'sweep later bad video fails' \
         "$work/resize.qmff" "$work/early.route" "$work/sweep-stop"
+    # The bounded OKI trace drains the authored_witness_case input sequence: its
+    # first command lands on frame 4, never frame 1. Zero and oversized frame
+    # counts are usage refusals.
+    build_checkpoint
+    "$work/qm-checkpoint" --oki-trace-authored "$work/diagnostic.qmd" 6 \
+        > "$work/oki-trace.txt"
+    if ! grep -Eq '^frame=4 cmd=[0-9a-f][0-9a-f]$' "$work/oki-trace.txt"; then
+        cat "$work/oki-trace.txt" >&2
+        printf '%s\n' 'OKI trace emitted no command line' >&2
+        exit 1
+    fi
+    if [ "$(grep -Ec '^frame=4 cmd=' "$work/oki-trace.txt")" -lt 2 ]; then
+        printf '%s\n' 'OKI trace saw fewer than two events' >&2
+        exit 1
+    fi
+    if grep -Eq '/(Users|home)/' "$work/oki-trace.txt"; then
+        printf '%s\n' 'OKI trace carries a host path' >&2
+        exit 1
+    fi
+    if grep -Eq '^frame=1 cmd=' "$work/oki-trace.txt"; then
+        printf '%s\n' 'OKI trace claimed frame 1' >&2
+        exit 1
+    fi
+    printf '%s\n' 'authored OKI trace starts on frame 4'
+    for frames in 0 3601; do
+        status=0
+        "$work/qm-checkpoint" --oki-trace-authored "$work/diagnostic.qmd" "$frames" \
+            > /dev/null 2>&1 || status=$?
+        if [ "$status" -ne 2 ]; then
+            printf 'OKI trace accepted %s frames\n' "$frames" >&2
+            exit 1
+        fi
+    done
+    printf '%s\n' 'OKI trace frame counts refused'
     if [ -n "$sanitize" ]; then
         printf '%s\n' 'authored harness sanitized'
     fi

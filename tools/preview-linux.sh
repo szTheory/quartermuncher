@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
 set -eu
 if [ "$#" -ne 1 ] || [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
     printf '%s\n' 'Usage on Linux x86-64: tools/preview-linux.sh OUTPUT_DIRECTORY' >&2
@@ -19,15 +20,29 @@ compiler=${CC:-cc}
 archive=quartermuncher-linux-x86_64-preview.tar.gz
 
 set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
+# Clang and GCC name the vendored Z80's implicit conversion warning differently,
+# so the vendor-only exception follows the compiler that is running.
+conversion_exceptions='-Wno-conversion -Wno-sign-conversion'
+if "$compiler" --version 2>/dev/null | grep -q clang; then
+    conversion_exceptions='-Wno-implicit-int-conversion -Wno-sign-conversion'
+fi
+# -fPIC lets the object join the shared module; GCC's default PIE is not enough
+# for an external data reference in a shared object.
+# shellcheck disable=SC2086 # conversion_exceptions is two fixed flags.
+"$compiler" "$@" -O2 -fPIC -fvisibility=hidden -Ivendor/z80 $conversion_exceptions \
+    -c vendor/z80/z80.c -o "$work/z80.o"
 "$compiler" "$@" -O2 -fPIC -fvisibility=hidden -shared -Wl,--no-undefined \
-    -Iinclude -Ivendor/libretro src/qm_cpu.c src/qm_machine.c src/qm_media.c src/qm_video.c \
-    src/qm_sound.c src/qm_ffight.c src/qm_libretro.c -o "$stage/quartermuncher_libretro.so"
+    -Iinclude -Ivendor/libretro -Ivendor/z80 src/qm_cpu.c src/qm_machine.c src/qm_media.c src/qm_video.c \
+    src/qm_sound.c src/qm_sound_bus.c src/qm_ym2151.c src/qm_oki.c src/qm_resampler.c src/qm_ffight.c src/qm_libretro.c "$work/z80.o" \
+    -o "$stage/quartermuncher_libretro.so"
+tools/check-licenses.sh --module "$stage/quartermuncher_libretro.so"
 "$compiler" "$@" -O2 -Iinclude -Itests tools/write-preview-fixture.c -o "$work/write-fixture"
 "$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"
 "$compiler" "$@" -O2 -Ivendor/libretro tests/test_installed_core.c -ldl -o "$work/test-installed"
 cp packaging/quartermuncher_libretro.info "$stage/"
 cp docs/preview-install.md "$stage/INSTALL.md"
 cp LICENSE THIRD-PARTY-NOTICES.md vendor/libretro/libretro.h "$stage/"
+cp vendor/z80/LICENSE "$stage/z80-LICENSE"
 source_state=clean
 if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
     source_state='modified; revision identifies the base checkout only'
@@ -46,16 +61,18 @@ fi
     printf 'RetroArch version: %s\n' "$retroarch_version"
     printf '%s\n' \
         'Scope: authored diagnostic on Linux x86-64 RetroArch' \
-        'Scope: Final Fight (World, set 1) with locally prepared owner media: coin, Start, fighter selection, then movement and attack in the first section; no game sound' \
-        'Play past 30 emulated seconds is unmeasured and may stop' \
+        'Scope: Final Fight (World, set 1) with locally prepared owner media: coin, Start, fighter selection, then movement and attack in the first section; the game'"'"'s own music and effects play' \
+        'Scope: the game'"'"'s own music and effects were measured against pinned MAME at matched frontend gain' \
+        'Play is qualified to at least three emulated minutes with no fault' \
+        'Scope: this candidate is not published' \
         'Scope: Final Fight retail sprites compared with the reference only at the declared checkpoints' \
-        'Scope: Final Fight selection, then movement and attack in the first section, checked by a libretro harness at the declared checkpoints; silent' \
-        'Unqualified: game sound, play past 30 emulated seconds, tile priority, rowscroll, flip screen, stars' \
-        'Unqualified: ES-DE dispatch and physical Deck play' \
+        'Scope: Final Fight selection, then movement and attack in the first section, checked by a libretro harness at the declared checkpoints; real PCM recorded' \
+        'Unqualified: play beyond three emulated minutes, tile priority, rowscroll, flip screen, stars' \
+        'Unqualified: ES-DE dispatch; physical Deck play is owner-observed' \
         'No scroll layer is deferred; scroll3 is not compared separately with retail reference pixels'
 } > "$stage/BUILD.txt"
 
-set -- BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h \
+set -- BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h z80-LICENSE \
     quartermuncher-diagnostic.qmd quartermuncher_libretro.info quartermuncher_libretro.so
 (
     cd "$stage"

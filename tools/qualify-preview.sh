@@ -74,7 +74,7 @@ digest_matches "$copy"
 digest=$(sha256sum < "$copy" | cut -d' ' -f1)
 
 step=members
-payload='BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h
+payload='BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h z80-LICENSE
 quartermuncher-diagnostic.qmd quartermuncher_libretro.info quartermuncher_libretro.so'
 # shellcheck disable=SC2086 # One word per member name.
 printf '%s\n' $payload | LC_ALL=C sort > "$work/expected-payload"
@@ -254,6 +254,64 @@ else
     grep -qF "$admitted" "$work/retroarch.log"
     grep -q 'QuarterMuncher retail guest still running' "$work/retroarch.log"
     printf '%s\n' "$admitted"
+    passed
+
+    # The installed core's own PCM record: two fresh witness processes on the
+    # extracted core, judged for agreement, silence, the clip bound and the
+    # declared records before one path-free line is printed.
+    begin pcm
+    status=0
+    witness "$bundle" --route "$root/tools/ffight-play.route" --probe-retail 3600 \
+        > "$work/pcm-1.txt" || status=$?
+    pcm_status_1=$status
+    printf 'witness 1 exit status %s\n' "$pcm_status_1" >&2
+    status=0
+    witness "$bundle" --route "$root/tools/ffight-play.route" --probe-retail 3600 \
+        > "$work/pcm-2.txt" || status=$?
+    pcm_status_2=$status
+    printf 'witness 2 exit status %s\n' "$pcm_status_2" >&2
+    samples=$(sed -n \
+        's/^pcm samples=\([0-9][0-9]*\) nonzero=[0-9][0-9]* peak=[0-9][0-9]*$/\1/p' \
+        "$work/pcm-1.txt")
+    nonzero=$(sed -n \
+        's/^pcm samples=[0-9][0-9]* nonzero=\([0-9][0-9]*\) peak=[0-9][0-9]*$/\1/p' \
+        "$work/pcm-1.txt")
+    peak=$(sed -n \
+        's/^pcm samples=[0-9][0-9]* nonzero=[0-9][0-9]* peak=\([0-9][0-9]*\)$/\1/p' \
+        "$work/pcm-1.txt")
+    clip_run_max=$(sed -n 's/^probe .* clip_run_max=\([0-9][0-9]*\)$/\1/p' "$work/pcm-1.txt")
+    for value in "$samples" "$nonzero" "$peak" "$clip_run_max"; do
+        case $value in
+            '' | *[!0-9]*)
+                printf '%s\n' \
+                    'The installed core did not print the declared PCM and probe records.' >&2
+                exit 1
+                ;;
+        esac
+    done
+    if [ "$nonzero" -eq 0 ]; then
+        printf 'The installed core produced silent PCM: samples=%s nonzero=%s.\n' \
+            "$samples" "$nonzero" >&2
+        exit 1
+    fi
+    if [ "$clip_run_max" -gt 4 ]; then
+        printf 'The installed core exceeded the clip run bound: clip_run_max=%s.\n' \
+            "$clip_run_max" >&2
+        exit 1
+    fi
+    if ! cmp -s "$work/pcm-1.txt" "$work/pcm-2.txt"; then
+        printf 'Two fresh witness processes disagreed on the installed core output: samples=%s nonzero=%s.\n' \
+            "$samples" "$nonzero" >&2
+        exit 1
+    fi
+    if [ "$pcm_status_1" -ne 0 ] || [ "$pcm_status_2" -ne 0 ]; then
+        printf 'The installed core witness refused the PCM record: samples=%s nonzero=%s.\n' \
+            "$samples" "$nonzero" >&2
+        exit 1
+    fi
+    core_digest=$(sha256sum < "$core" | cut -d' ' -f1)
+    printf 'pcm core=installed archive-sha256=%s core-sha256=%s revision=%s frames=3600 samples=%s nonzero=%s peak=%s clip_run_max=%s\n' \
+        "$digest" "$core_digest" "$revision" "$samples" "$nonzero" "$peak" "$clip_run_max"
     passed
 fi
 
