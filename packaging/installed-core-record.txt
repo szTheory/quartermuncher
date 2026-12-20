@@ -1,14 +1,14 @@
 # Installed-core PCM record
 # Path-free: no host path, private bundle or reference filename, or raw log.
 # revision names the core source revision; gate-revision names the SHA the
-# Linux and Platforms gates ran at. This record supersedes the Phase 32 record.
-archive-sha256: 9347601b51f3904117b86a43b392f136cea00fbb119e1c23cd22b8b9b763023d
-core-sha256: 210d623243762ebed250252f86f80af8b76c575ea7b18ae206a78f79ced445d8
-revision: 1f031925f90cb9899207b345f779be7999d12eb0
-gate-revision: 1f031925f90cb9899207b345f779be7999d12eb0
-environment: Ubuntu 24.04 x86-64 container under x86-64 emulation on an arm64 host; Environment Linux x86_64; Compiler cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; RetroArch 1.18.0; kernel and machine Linux 6.12.76-linuxkit x86_64; local gate timing bounds were load-sensitive (the 60 s long-digest bound was met at 56 s on the fourth attempt); authoritative platform gates ran in CI at gate-revision
+# Linux and Platforms gates ran at. This record supersedes the Phase 33 A35 record.
+archive-sha256: 37265ebe10b66d835f54ebb49e831ad06c46922daaa0a175389f476d721a4a88
+core-sha256: 107d50bb68b687a7f7771e4764205c4e020089957fe9a2a81d6b240e2016c0e2
+revision: c8b62f58b6e2d065d8acde986a61b77e471a1249
+gate-revision: c8b62f58b6e2d065d8acde986a61b77e471a1249
+environment: Ubuntu 24.04 x86-64 container under x86-64 emulation on an arm64 host; Environment Linux x86_64; Compiler cc (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0; RetroArch 1.18.0; kernel and machine Linux 6.12.76-linuxkit x86_64; the package was built and qualified in the container from a copied checkout whose git status was empty, so BUILD.txt records a clean source tree; the local canonical gate's 60 s long-digest bound was not met in the container while the host was loaded (63 s), so the gate was not duplicated there; the canonical Linux and Platforms gates ran in CI at gate-revision (Linux run 50569935562, Platforms run 50569937707)
 route: tools/ffight-play.route
 frames: 3600
 scope: Final Fight (World, set 1) with locally prepared owner media; installed Linux x86-64 preview core through the libretro witness on the declared 3,600-frame route; two fresh byte-identical witness processes; PCM complete, non-silent and clip-bounded.
-supersedes: Phase 32 record archive-sha256=fb19cc9e452c1fa204cd929544da7e4174c8a6b2f78ba0f10902bc4322b45170 core-sha256=b86aed1bdd1d34bdeb82605d4494870752e6878b3fce11f01efa75638b76a3ad revision=2cc592719b06abd9bee1da4e3521ccb2f071a1cd; the source fixes (WR-02, IN-03, IN-06) moved the core and the claim changes moved the package, and the A35 probe-environment portability fix moved the archive's recorded revision without moving the core.
-pcm core=installed archive-sha256=9347601b51f3904117b86a43b392f136cea00fbb119e1c23cd22b8b9b763023d core-sha256=210d623243762ebed250252f86f80af8b76c575ea7b18ae206a78f79ced445d8 revision=1f031925f90cb9899207b345f779be7999d12eb0 frames=3600 samples=2897510 nonzero=4456748 peak=23054 clip_run_max=0
+supersedes: Phase 33 A35 record archive-sha256=9347601b51f3904117b86a43b392f136cea00fbb119e1c23cd22b8b9b763023d core-sha256=210d623243762ebed250252f86f80af8b76c575ea7b18ae206a78f79ced445d8 revision=1f031925f90cb9899207b345f779be7999d12eb0; the AUD-06 OKI native-scale fix (M6295 term divided by 2048, not 32768) moved the core, and removing the retail-only output gain moved the mix.
+pcm core=installed archive-sha256=37265ebe10b66d835f54ebb49e831ad06c46922daaa0a175389f476d721a4a88 core-sha256=107d50bb68b687a7f7771e4764205c4e020089957fe9a2a81d6b240e2016c0e2 revision=c8b62f58b6e2d065d8acde986a61b77e471a1249 frames=3600 samples=2897510 nonzero=4459902 peak=26293 clip_run_max=0
