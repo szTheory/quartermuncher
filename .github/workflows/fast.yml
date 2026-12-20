@@ -1,0 +1,39 @@
+# The fast required signal: the canonical gate's static checks, strict compile
+# and unit tests, stopping before the speed floor, mutation controls, long
+# digest, witness and recipes, analyzer and bundle. This job is its own check
+# context so the full Linux gate keeps its `required` context.
+name: Fast
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  fast:
+    name: fast
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Run the fast source gate
+        env:
+          QM_CHECK_FAST: "1"
+        run: |
+          set +e
+          tools/check.sh > fast.log 2>&1
+          status=$?
+          set -e
+          cat fast.log
+          test "$status" -eq 0
+          if grep -qE '^(mutant [^ ]+ (caught|survived)|sound bypass refused|four-voice bypass refused|speed floor |long authored digest |analyzer sound coverage passed|reference recipe |audio reference recipe |authored positive matched|authored, not MAME)' fast.log; then
+            echo "::error::the fast job ran an excluded step"
+            exit 1
+          fi
+          grep -q '^fast subset complete' fast.log

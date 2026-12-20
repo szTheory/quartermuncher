@@ -107,6 +107,56 @@ version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$source_root/packaging/q
 # The resampler path is integer-only: no floating type in its implementation.
 ! grep -Eq '\b(float|double)\b' "$source_root/src/qm_resampler.c"
 printf '%s\n' 'resampler is integer-only'
+# The loader refusals and the Final Fight unit test are unit checks, so they run
+# with the rest of the unit block rather than after the mutation controls.
+expect_refusal()
+{
+    expected=$1
+    shift
+    if ./verify-ffight "$@" > ffight-diagnostic 2>&1; then
+        return 1
+    fi
+    test "$(cat ffight-diagnostic)" = "$expected"
+}
+
+expect_refusal 'Missing member ff_42.11h.' "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --prepare "$work/private.qmff" "$work/ff_36.11f"
+test ! -e "$work/private.qmff"
+expect_refusal 'Missing member ff_42.11h.' --startup "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --checkpoint "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --object-clear "$work/ff_36.11f"
+expect_refusal 'Missing member ff_42.11h.' --palette-clear "$work/ff_36.11f"
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate bad
+expect_refusal 'Missing member ff_42.11h.' --palette-populate \
+    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --cps-b-self-test
+expect_refusal 'Missing member ff_42.11h.' --cps-b-self-test \
+    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
+expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-self-test
+expect_refusal 'Missing member ff_42.11h.' --palette-self-test \
+    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
+expect_refusal 'Duplicate member ff_36.11f.' "$work/ff_36.11f" "$work/other/ff_36.11f"
+expect_refusal 'Unexpected runtime member.' "$work/unexpected"
+: > ff_36.11f
+expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
+    "$work/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
+    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
+mkdir linked
+dd if=/dev/zero of=authored-member bs=131072 count=1 2>/dev/null
+ln -s "$work/authored-member" linked/ff_36.11f
+expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
+    "$work/linked/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
+    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
+./test-ffight
+# The fast required signal stops here: the static checks, strict compile and
+# unit tests are the whole fast subset. The excluded blocks below never run in
+# this mode, so a fast run cannot report a mutant, speed-floor, digest, witness,
+# recipe, analyzer or bundle result.
+if [ "${QM_CHECK_FAST:-0}" = 1 ]; then
+    printf '%s\n' 'fast subset complete'
+    exit 0
+fi
 # Mutation control: without the marked line, the named test must fail. Warnings
 # are not errors here, so a value the line leaves unused cannot stand in for it.
 for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
@@ -232,46 +282,6 @@ if ./test-four-bypass-1 > four-bypass.log 2>&1; then
     exit 1
 fi
 printf 'four-voice bypass refused\n'
-expect_refusal()
-{
-    expected=$1
-    shift
-    if ./verify-ffight "$@" > ffight-diagnostic 2>&1; then
-        return 1
-    fi
-    test "$(cat ffight-diagnostic)" = "$expected"
-}
-
-expect_refusal 'Missing member ff_42.11h.' "$work/ff_36.11f"
-expect_refusal 'Missing member ff_42.11h.' --prepare "$work/private.qmff" "$work/ff_36.11f"
-test ! -e "$work/private.qmff"
-expect_refusal 'Missing member ff_42.11h.' --startup "$work/ff_36.11f"
-expect_refusal 'Missing member ff_42.11h.' --checkpoint "$work/ff_36.11f"
-expect_refusal 'Missing member ff_42.11h.' --object-clear "$work/ff_36.11f"
-expect_refusal 'Missing member ff_42.11h.' --palette-clear "$work/ff_36.11f"
-expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate
-expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-populate bad
-expect_refusal 'Missing member ff_42.11h.' --palette-populate \
-    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
-expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --cps-b-self-test
-expect_refusal 'Missing member ff_42.11h.' --cps-b-self-test \
-    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
-expect_refusal 'Expected sixteen palette words as 64 hexadecimal digits.' --palette-self-test
-expect_refusal 'Missing member ff_42.11h.' --palette-self-test \
-    0000000000000000000000000000000000000000000000000000000000000000 "$work/ff_36.11f"
-expect_refusal 'Duplicate member ff_36.11f.' "$work/ff_36.11f" "$work/other/ff_36.11f"
-expect_refusal 'Unexpected runtime member.' "$work/unexpected"
-: > ff_36.11f
-expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
-    "$work/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
-    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
-mkdir linked
-dd if=/dev/zero of=authored-member bs=131072 count=1 2>/dev/null
-ln -s "$work/authored-member" linked/ff_36.11f
-expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
-    "$work/linked/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
-    ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
-./test-ffight
 # Only this machine control sees the retail sprite latch order.
 test "$(grep -c 'mutate: sprite-latch' "$source_root/src/qm_machine.c")" -eq 1
 sed '/mutate: sprite-latch/d' "$source_root/src/qm_machine.c" > mutant.c
