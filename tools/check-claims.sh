@@ -3,10 +3,10 @@
 # The five public claim surfaces must carry one claim story: the game's own
 # music and effects play; the level was measured against pinned MAME at matched
 # frontend gain; play is qualified to at least three emulated minutes with no
-# fault; this candidate is not published. A stale "no game sound", "past 30
-# emulated seconds", recorded-listen or retail-only-gain line fails, and a
-# missing required fact fails. tools/check.sh runs this beside the public-tree,
-# release-gate and licence checks.
+# fault; this preview is published. A stale "no game sound", "past 30
+# emulated seconds", recorded-listen, retail-only-gain or not-published line
+# fails, and a missing required fact fails. tools/check.sh runs this beside the
+# public-tree, release-gate and licence checks.
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
@@ -16,13 +16,14 @@ surfaces='README.md docs/retail-admission.md docs/preview-install.md packaging/q
 stale_phrases='no game sound
 past 30 emulated seconds
 listen has been recorded
-retail-only gain'
+retail-only gain
+not published'
 required_facts='at least three emulated minutes
 with no fault
 music and effects
 matched frontend gain
 against pinned MAME
-not published'
+published'
 
 failed=0
 
@@ -72,7 +73,7 @@ done
 
 # README carries the source release status as well as the shared facts.
 if [ -f README.md ]; then
-    require README.md "$(normalized README.md)" 'not released'
+    require README.md "$(normalized README.md)" 'published prereleases'
 fi
 
 # The install guide names both DOC-03 procedures.
