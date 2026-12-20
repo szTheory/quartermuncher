@@ -3,6 +3,12 @@
 set -eu
 cd "$(git rev-parse --show-toplevel)"
 gate_start=$(date +%s)
+# step NAME START: print one group's wall time as a parseable mark.
+step()
+{
+    printf 'step %s seconds=%s\n' "$1" "$(( $(date +%s) - $2 ))"
+}
+step_start=$(date +%s)
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 tools/check-release-gate.sh
@@ -48,7 +54,9 @@ test "$analyzer_status" -eq 1 &&
     test "$(cat "$work/analyzer-refusal")" = 'analyzer refused: --analyze requires clang' ||
     { cat "$work/analyzer-refusal" >&2; printf 'analyzer compiler control: non-clang not refused\n' >&2; exit 1; }
 printf 'analyzer compiler control passed\n'
+step static "$step_start"
 
+step_start=$(date +%s)
 compiler=${CC:-cc}
 set -- -std=c11 -pedantic -Wall -Wextra -Wconversion -Wsign-conversion -Werror
 if [ "${QM_CHECK_SANITIZE:-0}" = 1 ]; then
@@ -73,7 +81,9 @@ fi
 # shellcheck disable=SC2086 # conversion_exceptions is two fixed flags.
 "$compiler" "$@" -fPIC $conversion_exceptions \
     -c "$source_root/vendor/z80/z80.c" -o z80.o
+step compile "$step_start"
 
+step_start=$(date +%s)
 # The retail input and video path through the adapter runs first, so a broken
 # mapping is reported by this test. Only this build renames the bundle loader.
 retail_loader=-Dqm_machine_load_ffight_bundle=qm_test_load_retail
@@ -149,6 +159,35 @@ expect_refusal 'Unreadable, non-regular, or wrong-sized member ff_36.11f.' \
     "$work/linked/ff_36.11f" ff_42.11h ff_37.12f ffe_43.12h ff-32m.8h ff-5m.7a \
     ff-7m.9a ff-1m.3a ff-3m.5a ff_09.12b ff_18.11c ff_19.12c
 ./test-ffight
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase1.c" -o test-phase1
+"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
+./test-phase1
+./test-consumer
+# The version-2 refusal must stay in the loader test, not vanish silently.
+grep -q 'QM_LOAD_VERSION' "$source_root/tests/test_phase2.c"
+"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase2.c" -o test-interactive
+./test-interactive
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
+status=0
+./qm-checkpoint > checkpoint-diagnostic 2>&1 || status=$?
+test "$status" -eq 2
+grep -q '^usage:' checkpoint-diagnostic
+printf '%s\n' 'checkpoint usage refused'
+# The authored digest must be identical across two fresh processes.
+"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" \
+    qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o \
+    "$source_root/tools/qm-sound-digest.c" -o qm-sound-digest
+./qm-sound-digest > digest-a
+./qm-sound-digest > digest-b
+cmp digest-a digest-b
+printf '%s\n' 'sound digest stable'
+# The version refusal is a gate control, not only a loader-test side path.
+status=0
+./qm-sound-digest --corrupt-version > corrupt-digest 2>&1 || status=$?
+test "$status" -eq 2
+test "$(cat corrupt-digest)" = 'Refused: unsupported media version.'
+printf '%s\n' 'sound digest version refusal passed'
+step unit "$step_start"
 # The fast required signal stops here: the static checks, strict compile and
 # unit tests are the whole fast subset. The excluded blocks below never run in
 # this mode, so a fast run cannot report a mutant, speed-floor, digest, witness,
@@ -157,6 +196,35 @@ if [ "${QM_CHECK_FAST:-0}" = 1 ]; then
     printf '%s\n' 'fast subset complete'
     exit 0
 fi
+
+# The speed floor times an optimised authored run. Sanitizer and analyzer builds
+# have no rate worth judging.
+step_start=$(date +%s)
+if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
+    printf 'speed floor skipped\n'
+else
+    "$compiler" "$@" -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" \
+        "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" \
+        "$source_root/tests/test_speed.c" z80.o -o test-speed
+    ./test-speed
+    # Plant: a stall in every rendered frame must miss the floor.
+    test "$(grep -c 'sprite-render' "$source_root/src/qm_machine.c")" -eq 1
+    awk '{ print } /sprite-render/ { print "        void qm_test_stall(void); qm_test_stall();" }' \
+        "$source_root/src/qm_machine.c" > mutant.c
+    "$compiler" "$@" -Wno-error -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" mutant.c \
+        "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
+        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_speed.c" z80.o -o test-mutant > mutant.log 2>&1 ||
+        { cat mutant.log; printf 'mutant speed-floor did not compile\n' >&2; exit 1; }
+    status=0
+    (./test-mutant) > mutant.log 2>&1 || status=$?
+    test "$status" -eq 1 && grep -q '^speed floor missed' mutant.log ||
+        { cat mutant.log; printf 'mutant speed-floor survived\n' >&2; exit 1; }
+    printf 'mutant speed-floor caught\n'
+fi
+step speed "$step_start"
+
+step_start=$(date +%s)
 # Mutation control: without the marked line, the named test must fail. Warnings
 # are not errors here, so a value the line leaves unused cannot stand in for it.
 for case in stack-swap:qm_cpu:cpu zero-flag:qm_cpu:cpu \
@@ -294,65 +362,13 @@ if (./test-mutant) > mutant.log 2>&1; then
     exit 1
 fi
 printf 'mutant sprite-latch caught\n'
-
-# The speed floor times an optimised authored run. Sanitizer and analyzer builds
-# have no rate worth judging.
-if [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
-    printf 'speed floor skipped\n'
-else
-    "$compiler" "$@" -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" \
-        "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
-        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" \
-        "$source_root/tests/test_speed.c" z80.o -o test-speed
-    ./test-speed
-    # Plant: a stall in every rendered frame must miss the floor.
-    test "$(grep -c 'sprite-render' "$source_root/src/qm_machine.c")" -eq 1
-    awk '{ print } /sprite-render/ { print "        void qm_test_stall(void); qm_test_stall();" }' \
-        "$source_root/src/qm_machine.c" > mutant.c
-    "$compiler" "$@" -Wno-error -O2 -I"$source_root/src" "$source_root/src/qm_cpu.c" mutant.c \
-        "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
-        "$source_root/src/qm_sound_bus.c" "$source_root/src/qm_ym2151.c" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_speed.c" z80.o -o test-mutant > mutant.log 2>&1 ||
-        { cat mutant.log; printf 'mutant speed-floor did not compile\n' >&2; exit 1; }
-    status=0
-    (./test-mutant) > mutant.log 2>&1 || status=$?
-    test "$status" -eq 1 && grep -q '^speed floor missed' mutant.log ||
-        { cat mutant.log; printf 'mutant speed-floor survived\n' >&2; exit 1; }
-    printf 'mutant speed-floor caught\n'
-fi
-
-"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase1.c" -o test-phase1
-"$compiler" "$@" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase1_consumer.c" -o test-consumer
-./test-phase1
-./test-consumer
-# The version-2 refusal must stay in the loader test, not vanish silently.
-grep -q 'QM_LOAD_VERSION' "$source_root/tests/test_phase2.c"
-"$compiler" "$@" -I"$source_root/src" qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tests/test_phase2.c" -o test-interactive
-./test-interactive
-"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tools/qm-checkpoint.c" -o qm-checkpoint
-status=0
-./qm-checkpoint > checkpoint-diagnostic 2>&1 || status=$?
-test "$status" -eq 2
-grep -q '^usage:' checkpoint-diagnostic
-printf '%s\n' 'checkpoint usage refused'
-# The authored digest must be identical across two fresh processes.
-"$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" \
-    qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o \
-    "$source_root/tools/qm-sound-digest.c" -o qm-sound-digest
-./qm-sound-digest > digest-a
-./qm-sound-digest > digest-b
-cmp digest-a digest-b
-printf '%s\n' 'sound digest stable'
-# The version refusal is a gate control, not only a loader-test side path.
-status=0
-./qm-sound-digest --corrupt-version > corrupt-digest 2>&1 || status=$?
-test "$status" -eq 2
-test "$(cat corrupt-digest)" = 'Refused: unsupported media version.'
-printf '%s\n' 'sound digest version refusal passed'
+step mutation "$step_start"
 # The long authored digest: 60 emulated seconds, with every frame 804/805 and
 # no silent gap across the keyed window. The default form runs it twice in
 # fresh processes to prove determinism. The sanitizer and analyzer forms run it
 # once: the Linux job's measured three-form sequence reached the 780-second
 # threshold, and those forms judge correctness, not determinism.
+step_start=$(date +%s)
 long_start=$(date +%s)
 ./qm-sound-digest --long 3600 > long-digest-a
 correctness_form=0
@@ -374,6 +390,8 @@ else
     cmp long-digest-a long-digest-b
     printf '%s\n' 'long authored digest stable'
 fi
+step long-digest "$step_start"
+step_start=$(date +%s)
 # An inherited prebuilt core must not stand in for the checkout.
 QM_WITNESS_CORE="$work/inherited-core.so" "$source_root/tools/retail-witness.sh" --authored
 
@@ -435,7 +453,9 @@ for route in "$source_root"/tools/*.route; do
 done
 test ! -e audio-recipe-out
 printf '%s\n' 'audio reference recipe route accepted'
+step witness-recipes "$step_start"
 
+step_start=$(date +%s)
 if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
     "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" -I"$source_root/vendor/z80" -I"$source_root/vendor/libretro" --analyze -Xanalyzer -analyzer-werror \
         "$source_root/src/qm_cpu.c" "$source_root/src/qm_machine.c" "$source_root/src/qm_media.c" "$source_root/src/qm_video.c" "$source_root/src/qm_sound.c" \
@@ -460,9 +480,12 @@ if [ "${QM_CHECK_ANALYZE:-0}" = 1 ]; then
         "$source_root/vendor/z80/z80.c"
     printf '%s\n' 'analyzer sound coverage passed'
 fi
+step analyzer "$step_start"
 
+step_start=$(date +%s)
 if [ -n "$preview_output" ]; then
     cd "$source_root"
     tools/preview-linux.sh "$preview_output"
 fi
+step bundle "$step_start"
 printf 'gate seconds=%s\n' "$(( $(date +%s) - gate_start ))"
