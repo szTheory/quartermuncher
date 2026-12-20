@@ -6,6 +6,12 @@ on:
   schedule:
     - cron: "17 6 * * 1"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Revision to test; defaults to the triggering revision
+        required: false
+        type: string
+        default: ""
   workflow_call:
     inputs:
       ref:

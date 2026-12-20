@@ -7,6 +7,11 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      ref:
+        description: Revision to test; defaults to the triggering revision
+        required: false
+        type: string
+        default: ""
       retain_bundle:
         description: Retain the qualified bundle as an artifact
         required: false

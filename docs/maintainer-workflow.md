@@ -31,6 +31,12 @@ Dispatch it when a change touches platform-specific code or the gate script.
 Neither job builds a package or runs a frontend, and neither has owner media,
 so preparing a bundle from a real set is unchecked on Windows.
 
+The fast job runs on every pull request and on pushes to `main` and covers the
+static checks, strict compile and unit tests only. It installs no frontend, runs
+no sanitizer or analyzer, and stops before the speed floor, mutation controls,
+long digest, witness and recipes, and bundle, so it is an early red signal
+beside the full gate rather than a replacement for it.
+
 ## Gate cost
 
 Measured 2026-12-18 on Linux x86_64 in a project-named Ubuntu 24.04
@@ -57,6 +63,7 @@ On the maintainer's macOS arm64 host (Apple clang 21.0.0):
 - analyzer form (maintainer host): 71 s
 
 decision: long digest run once in the correctness forms
+fast job scope: static, compile and unit only; excludes the speed floor, mutation controls, long digest, witness and recipes, analyzer and bundle
 
 The `Release Please` job runs only on `main` and does not sit in front of the
 Linux gate. `actionlint` and `Conventional PR Title` are separate pull-request
