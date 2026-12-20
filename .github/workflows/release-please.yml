@@ -49,13 +49,15 @@ jobs:
         run: |
           set -eu
           run=true
-          if printf '%s' "${COMMIT_MESSAGE:-}" | grep -Eq '^chore\(main\): release '; then
-            version=$(jq -r '.["."]' .release-please-manifest.json)
-            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" >/dev/null 2>&1; then
-              echo "Release v$version already exists; nothing to do."
-              run=false
-            fi
-          fi
+          case "${COMMIT_MESSAGE:-}" in
+            'chore(main): release '*)
+              version=$(jq -r '.["."]' .release-please-manifest.json)
+              if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" >/dev/null 2>&1; then
+                echo "Release v$version already exists; nothing to do."
+                run=false
+              fi
+              ;;
+          esac
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
       - name: Run Release Please
