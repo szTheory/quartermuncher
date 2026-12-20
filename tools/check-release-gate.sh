@@ -217,6 +217,118 @@ if fast_job_ok "$work/broken.yml"; then
 fi
 printf '%s\n' 'refused fast-job-secrets'
 
+# order_ok FILE: the gate step marks run cheapest-first in the literal order.
+order_ok()
+{
+    awk '
+        /^step static / { if (!s) s = NR }
+        /^step compile / { if (!c) c = NR }
+        /^step unit / { if (!u) u = NR }
+        /^step speed / { if (!p) p = NR }
+        /^step mutation / { if (!m) m = NR }
+        /^step long-digest / { if (!l) l = NR }
+        END {
+            exit !(s && c && u && p && m && l &&
+                s < c && c < u && u < p && p < m && m < l)
+        }
+    ' "$1"
+}
+
+# subset_ok CHECK FASTYML: the fast subset stops before the speed floor, the
+# workflow selects it, and the workflow asserts the excluded steps did not run.
+subset_ok()
+{
+    grep -q 'QM_CHECK_FAST' "$1" &&
+        grep -q 'fast subset complete' "$1" &&
+        awk '
+            /^step speed / { speed = NR }
+            /fast subset complete/ { if (!complete) complete = NR }
+            END { exit !(complete && speed && complete < speed) }
+        ' "$1" &&
+        grep -qF 'QM_CHECK_FAST: "1"' "$2" &&
+        grep -q 'excluded step' "$2"
+}
+
+# cpu_ok FILE: the long digest is bounded by direct `times` redirects, not by a
+# subshell reading or a 60-second wall-clock comparison.
+cpu_ok()
+{
+    grep -v '^[[:space:]]*#' "$1" > "$work/cpu-view"
+    view=$work/cpu-view
+    test "$(grep -cE '^[[:space:]]*times > ' "$view")" -ge 2 &&
+        ! grep -qF '$(times)' "$view" &&
+        ! grep -qE '(^|[^[:alnum:]_])times[[:space:]]*\|' "$view" &&
+        grep -q 'long authored digest cpu-seconds=' "$view" &&
+        grep -q 'QM_LONG_DIGEST_CPU_BOUND' "$view" &&
+        grep -qF 'case "$(uname -s)"' "$view" &&
+        grep -qF 'check_cpu_bound "$long_cpu" "$long_cpu_bound"' "$view" &&
+        ! grep -qE 'long_seconds.*[[:space:]]-(le|lt|gt|ge|eq|ne)[[:space:]]+60' "$view"
+}
+
+check_sh=$root/tools/check.sh
+order_ok "$check_sh" || {
+    printf '%s\n' 'the gate steps are not in cheapest-first order' >&2
+    exit 1
+}
+subset_ok "$check_sh" "$fast_workflow" || {
+    printf '%s\n' 'the fast subset does not exit before the speed floor' >&2
+    exit 1
+}
+cpu_ok "$check_sh" || {
+    printf '%s\n' 'the long digest is not bounded by the direct times redirect' >&2
+    exit 1
+}
+printf '%s\n' 'step order'
+printf '%s\n' 'fast subset exit'
+printf '%s\n' 'cpu bound mechanism'
+
+# Negative controls: each planted gate regression must be refused.
+awk '
+    /^step static / { saved = $0; next }
+    /^step compile / { print; print saved; next }
+    { print }
+' "$check_sh" > "$work/broken.sh"
+if order_ok "$work/broken.sh"; then
+    printf '%s\n' 'the control accepted a swapped step order' >&2
+    exit 1
+fi
+printf '%s\n' 'refused step-order-swapped'
+awk '
+    /fast subset complete/ { saved = $0; next }
+    /^step speed / { print; print saved; next }
+    { print }
+' "$check_sh" > "$work/broken.sh"
+if subset_ok "$work/broken.sh" "$fast_workflow"; then
+    printf '%s\n' 'the control accepted a fast exit moved after the speed floor' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-exit-moved'
+sed 's|^times > "\$work/cpu-before"$|before=$(times)|' "$check_sh" > "$work/broken.sh"
+if cpu_ok "$work/broken.sh"; then
+    printf '%s\n' 'the control accepted a subshell times reading' >&2
+    exit 1
+fi
+printf '%s\n' 'refused subshell-times'
+awk '{ print } /^    cmp long-digest-a long-digest-b$/ { print "    test \"$long_seconds\" -le 60" }' \
+    "$check_sh" > "$work/broken.sh"
+if cpu_ok "$work/broken.sh"; then
+    printf '%s\n' 'the control accepted a restored 60-second wall bound' >&2
+    exit 1
+fi
+printf '%s\n' 'refused restored-wall-bound'
+sed '/long authored digest cpu-seconds=/d' "$check_sh" > "$work/broken.sh"
+if cpu_ok "$work/broken.sh"; then
+    printf '%s\n' 'the control accepted a removed cpu-seconds print' >&2
+    exit 1
+fi
+printf '%s\n' 'refused removed-cpu-print'
+sed '/^    check_cpu_bound "\$long_cpu" "\$long_cpu_bound"/d' "$check_sh" > "$work/broken.sh"
+if cpu_ok "$work/broken.sh"; then
+    printf '%s\n' 'the control accepted an unconsulted cpu bound' >&2
+    exit 1
+fi
+printf '%s\n' 'refused unenforced-cpu-bound'
+
 # verify MACOS_SHA WINDOWS_SHA [REF]
 verify()
 {
