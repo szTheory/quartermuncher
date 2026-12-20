@@ -20,7 +20,7 @@ With locally prepared owner media, the source also runs Final Fight (World,
 set 1), the only commercial set. The supported route is coin, Start, fighter
 selection, then movement and attack in the first section. The game's own music
 and effects play. The level was measured against pinned MAME at matched frontend
-gain and corrected by a retail-only gain. A scripted libretro harness checked
+gain. A scripted libretro harness checked
 the route against reference pixels at declared checkpoints, and a long-play
 probe holds the route for at least three emulated minutes with no fault. The
 source at 0.1.0-preview.3 is not released, and this candidate is not published.

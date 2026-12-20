@@ -205,10 +205,11 @@ This procedure judges music and effects loudness at matched frontend gain.
    gain is applied.
 2. Launch the candidate on the documented route and listen for music and
    effects loudness, comparing it with the previous build.
-3. Record the measured level as peak -1.30 dB and RMS +1.31 dB against pinned
+3. Record the measured level as peak -0.16 dB and RMS -1.48 dB against pinned
    MAME at matched frontend gain.
-4. Record that the 2000-8000 Hz band remains about 7.34 dB below the reference
-   after peak normalization as the accepted timbre limit.
+4. Record that the 2000-8000 Hz band measured 2.16 dB below the reference after
+   peak normalization, and that the 8000-20000 Hz share is 0.1 percent against
+   the reference's 0.26 percent, as the declared model's limits.
 
 ### Owner hand-play
 
@@ -254,11 +255,10 @@ and confirm the fighter.
 ## What is not qualified
 
 - The game's own music and effects play.
-- The level was measured against pinned MAME at matched frontend gain and
-  corrected by a retail-only gain.
-- The 2000-8000 Hz timbre deficit (about 7.34 dB below the reference after peak
-  normalization) is recorded as an accepted limit of the declared
-  four-operator model.
+- The level was measured against pinned MAME at matched frontend gain.
+- The 2000-8000 Hz band measured 2.16 dB below the reference after peak
+  normalization, and the 8000-20000 Hz share is 0.1 percent against the
+  reference's 0.26 percent; both are recorded limits of the declared model.
 - The owner hand-play below is the final acceptance step.
 - Play is qualified to at least three emulated minutes with no fault.
 - This candidate is not published.

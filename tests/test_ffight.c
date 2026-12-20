@@ -609,10 +609,10 @@ static void test_retail_sound_frame(void)
         expect_sound(&frame, i, &samples, &nonzero, &peak);
     }
     assert(nonzero > 0);
-    /* The authored phrase's OKI decode at the declared 0.30 OKI gain through
-     * the retail output gain peaks at 52 counts, so a decode or gain
+    /* The authored phrase's OKI decode at the declared 0.30 OKI gain and the
+     * M6295's 2048 native scale peaks at 230 counts, so a decode or scale
      * regression moves this value and fails the test. */
-    assert(peak == 52);
+    assert(peak == 230);
     qm_sound_bus_state state = qm_machine_sound_bus_state(machine);
     assert(state.clip_run_max <= 4u);
     printf("retail sound frame: nonzero=%llu peak=%d clip_run_max=%u\n",

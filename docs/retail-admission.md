@@ -3,8 +3,7 @@
 Final Fight (World, set 1) is the only commercial set. The supported route is
 coin, Start, fighter selection, then movement and attack in the first section.
 The game's own music and effects play. The level was measured against pinned
-MAME at matched frontend gain and corrected by a retail-only gain. This
-candidate is not published.
+MAME at matched frontend gain. This candidate is not published.
 
 Use the maintainer check with authorized local loose ROM files for Final
 Fight (World, set 1). The tool verifies the exact runtime files, loads them

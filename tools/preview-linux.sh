@@ -62,7 +62,7 @@ fi
     printf '%s\n' \
         'Scope: authored diagnostic on Linux x86-64 RetroArch' \
         'Scope: Final Fight (World, set 1) with locally prepared owner media: coin, Start, fighter selection, then movement and attack in the first section; the game'"'"'s own music and effects play' \
-        'Scope: the game'"'"'s own music and effects were measured at matched frontend gain and corrected by a retail-only gain' \
+        'Scope: the game'"'"'s own music and effects were measured against pinned MAME at matched frontend gain' \
         'Play is qualified to at least three emulated minutes with no fault' \
         'Scope: this candidate is not published' \
         'Scope: Final Fight retail sprites compared with the reference only at the declared checkpoints' \

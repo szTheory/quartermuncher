@@ -1,10 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 # The five public claim surfaces must carry one claim story: the game's own
-# music and effects play; the level was measured at matched frontend gain and
-# corrected by a retail-only gain; play is qualified to at least three emulated
-# minutes with no fault; this candidate is not published. A stale "no game
-# sound", "past 30 emulated seconds" or recorded-listen line fails, and a
+# music and effects play; the level was measured against pinned MAME at matched
+# frontend gain; play is qualified to at least three emulated minutes with no
+# fault; this candidate is not published. A stale "no game sound", "past 30
+# emulated seconds", recorded-listen or retail-only-gain line fails, and a
 # missing required fact fails. tools/check.sh runs this beside the public-tree,
 # release-gate and licence checks.
 set -eu
@@ -15,12 +15,13 @@ cd "$root"
 surfaces='README.md docs/retail-admission.md docs/preview-install.md packaging/quartermuncher_libretro.info tools/preview-linux.sh'
 stale_phrases='no game sound
 past 30 emulated seconds
-listen has been recorded'
+listen has been recorded
+retail-only gain'
 required_facts='at least three emulated minutes
 with no fault
 music and effects
 matched frontend gain
-retail-only gain
+against pinned MAME
 not published'
 
 failed=0

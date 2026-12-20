@@ -55,9 +55,6 @@ struct qm_sound_bus {
     const uint8_t *samples; /* Borrowed sample ROM for the authored device. */
     qm_sound *devices;      /* Borrowed authored OKI backend, or NULL for retail stubs. */
     qm_sound_oki_backend backend; /* AUTHORED keeps HEAD; FOUR_VOICE decodes via qm_oki. */
-    /* Retail-only output gain in Q15. Unity by default and after every reset;
-     * the machine sets it from retail_board() so the authored paths never move. */
-    int32_t output_gain_q15;
     size_t samples_length;  /* Explicit borrowed sample-image length. */
     qm_ym2151 ym;           /* Instance-owned OPM. */
     qm_oki oki;             /* Instance-owned four-voice M6295-compatible device. */
@@ -140,24 +137,6 @@ static uint64_t digest_word(uint64_t hash, uint64_t word);
 static uint64_t bus_cpu_cycles(const qm_sound_bus *bus)
 {
     return bus->cyc_wrap + (uint64_t)bus->cpu->cyc;
-}
-
-/* Q15 scaling with half-away-from-zero rounding. Unity returns the value
- * bit-for-bit: that short-circuit is the authored-path byte-identity guarantee,
- * because the rounded form is not identity for negative values under C's
- * truncating division. The int64 intermediate is safe because the reachable
- * four-voice sum is bounded by the device output ranges (the YM mix is below
- * about 2^17 and the OKI mix below about 2^13) and the setter caps the gain at
- * INT32_MAX, so the product stays below about 2^49. The setter's bound, not a
- * compile-time constant, is what makes this safe: widening either the mix or
- * the accepted gain domain requires revisiting this multiply. */
-static int64_t scale_q15(int64_t value, int32_t gain_q15)
-{
-    if (gain_q15 == QM_SOUND_GAIN_UNITY_Q15)
-        return value;
-    int64_t scaled = value * (int64_t)gain_q15;
-    scaled += scaled >= 0 ? 16384 : -16384;
-    return scaled / 32768;
 }
 
 /* Absolute-clock scaling without an unchecked multiply: value * numerator would
@@ -294,13 +273,13 @@ static void bus_generate_to(qm_sound_bus *bus, uint64_t main_cycle)
         int32_t oki = qm_resampler_interpolate(
             bus_oki_native_at(bus, oki_index), bus_oki_native_at(bus, oki_index + 1u),
             oki_fraction, bus->oki_resampler.den);
-        /* Each gained term is divided by 32768 before the int64 sum, so a
-         * single-source run's PCM is its exact scaled addend. */
+        /* Each gained term is divided by its device's native scale before the
+         * int64 sum, so a single-source run's PCM is its exact scaled addend:
+         * the YM native is Q15, the M6295 native is the ADPCM +/-2048 range. */
         int64_t ym_term = (int64_t)ym * QM_SOUND_YM_GAIN_Q15 / 32768;
         int64_t oki_term = 0;
-        oki_term = (int64_t)oki * QM_SOUND_OKI_GAIN_Q15 / 32768; /* mutate: oki-mix */
+        oki_term = (int64_t)oki * QM_SOUND_OKI_GAIN_Q15 / QM_SOUND_OKI_NATIVE_SCALE; /* mutate: oki-mix */
         int64_t sum = ym_term + oki_term;
-        sum = scale_q15(sum, bus->output_gain_q15); /* mutate: retail-gain */
         int16_t out = 0;
         if (sum > INT16_MAX) {
             out = INT16_MAX;
@@ -565,7 +544,6 @@ qm_sound_bus *qm_sound_bus_init(void)
         free(bus);
         return NULL;
     }
-    bus->output_gain_q15 = QM_SOUND_GAIN_UNITY_Q15;
     bus_core_init(bus);
     return bus;
 }
@@ -651,16 +629,7 @@ void qm_sound_bus_reset(qm_sound_bus *bus, const uint8_t *rom, const uint8_t *sa
     bus->fade_latch = 0;
     bus->bank = 0;
     bus->irq_level = false;
-    /* A reused bus must not leak a retail gain into an authored run. */
-    bus->output_gain_q15 = QM_SOUND_GAIN_UNITY_Q15;
     bus_core_init(bus);
-}
-
-void qm_sound_bus_set_output_gain_q15(qm_sound_bus *bus, int32_t gain_q15)
-{
-    if (!bus)
-        return;
-    bus->output_gain_q15 = gain_q15 > 0 ? gain_q15 : QM_SOUND_GAIN_UNITY_Q15;
 }
 
 void qm_sound_bus_latch_write(qm_sound_bus *bus, uint32_t address, unsigned size,
