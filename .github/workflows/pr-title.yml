@@ -2,13 +2,14 @@
 # request title as that commit. Enforce the Conventional Commit title before
 # merge so the next version and the changelog are derived from it.
 #
-# pull_request_target runs this workflow from the base branch. The title is
-# untrusted input and reaches the script only through the environment; nothing
-# from the pull request is checked out or executed.
+# pull_request runs this workflow from the pull request's own branch so the
+# required check reports on the PR that carries it. The title is untrusted
+# input and reaches the script only through the environment; nothing from the
+# pull request is checked out or executed.
 name: PR Title
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
     types: [opened, edited, synchronize, reopened]
 
