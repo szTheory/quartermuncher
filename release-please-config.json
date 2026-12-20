@@ -27,7 +27,8 @@
     ".": {
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
-        {"type": "generic", "path": "packaging/quartermuncher_libretro.info"}
+        {"type": "generic", "path": "packaging/quartermuncher_libretro.info"},
+        {"type": "generic", "path": "src/qm_libretro.c"}
       ]
     }
   }
