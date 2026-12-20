@@ -55,7 +55,7 @@ for edit in 's/needs: \[linux, platforms\]/needs: [linux]/' '/release-verify.sh/
     fi
 done
 
-for name in release platform public-history; do
+for name in release platform public-history fast; do
     workflow=$root/.github/workflows/$name.yml
     unmasked "$workflow" || {
         printf '%s.yml must not use continue-on-error\n' "$name" >&2
@@ -69,6 +69,153 @@ for name in release platform public-history; do
         exit 1
     fi
 done
+
+# trigger_block FILE EVENT: the lines nested under one event in the `on:` block.
+trigger_block()
+{
+    awk -v ev="$2" '
+        /^on:/ { on = 1; next }
+        on && /^[^ ]/ { on = 0 }
+        on && $0 == "  " ev ":" { pr = 1; next }
+        on && /^  [a-zA-Z_]+:/ { pr = 0 }
+        pr { print }
+    ' "$1"
+}
+
+# pr_trigger_ok FILE: a required workflow runs on every pull request.
+# A bare `pull_request:` is valid. Any path or branch filter is refused, as is
+# `pull_request_target`, and push.branches: [main] stays the named exception.
+pr_trigger_ok()
+{
+    grep -qx '  pull_request:' "$1" || return 1
+    ! grep -qE '^[[:space:]]*(paths|paths-ignore):' "$1" || return 1
+    ! grep -qE '^[[:space:]]*pull_request_target:' "$1" || return 1
+    ! trigger_block "$1" pull_request |
+        grep -qE '^[[:space:]]*(paths|paths-ignore|branches|branches-ignore):'
+}
+
+# required_guard_ok FILE: the aggregate job keeps exactly one if: always().
+required_guard_ok()
+{
+    job required "$1" > "$work/required"
+    test "$(grep -c '^    if:' "$work/required")" -eq 1 &&
+        grep -qx '    if: always()' "$work/required"
+}
+
+# fast_job_ok FILE: the fast context cannot skip, rename itself or read a secret.
+fast_job_ok()
+{
+    job fast "$1" > "$work/fast"
+    grep -qx '    name: fast' "$work/fast" &&
+        ! grep -qE '^    if:' "$work/fast" &&
+        ! grep -qE '^[[:space:]]*(strategy|matrix|secrets):' "$1" &&
+        ! grep -qE '^[[:space:]]*pull_request_target:' "$1"
+}
+
+# plant_after FILE ANCHOR LINE: a copy with LINE inserted after ANCHOR.
+plant_after()
+{
+    awk -v anchor="$2" -v line="$3" \
+        '$0 == anchor { print; print line; next } { print }' "$1" > "$work/broken.yml"
+}
+
+actionlint_workflow=$root/.github/workflows/actionlint.yml
+pr_title_workflow=$root/.github/workflows/pr-title.yml
+public_history_workflow=$root/.github/workflows/public-history.yml
+fast_workflow=$root/.github/workflows/fast.yml
+
+for workflow in "$actionlint_workflow" "$pr_title_workflow" "$public_history_workflow" "$fast_workflow"; do
+    pr_trigger_ok "$workflow" || {
+        printf '%s must run on every pull request with no path or branch filter\n' "$workflow" >&2
+        exit 1
+    }
+done
+required_guard_ok "$public_history_workflow" || {
+    printf '%s\n' 'the required job must keep exactly one if: always()' >&2
+    exit 1
+}
+fast_job_ok "$fast_workflow" || {
+    printf '%s\n' 'the fast job must keep name: fast and carry no if:, matrix or secret' >&2
+    exit 1
+}
+printf '%s\n' 'no pull_request filters'
+printf '%s\n' 'required keeps always()'
+printf '%s\n' 'fast has no if/matrix/secrets'
+
+# Negative controls: each planted trigger or job edit must be refused.
+plant_after "$actionlint_workflow" '  pull_request:' '    paths: [docs/**]'
+if pr_trigger_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a pull_request paths filter' >&2
+    exit 1
+fi
+printf '%s\n' 'refused pr-path-filter'
+plant_after "$actionlint_workflow" '  pull_request:' '    branches: [main]'
+if pr_trigger_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a pull_request branches filter' >&2
+    exit 1
+fi
+printf '%s\n' 'refused pr-branch-filter'
+plant_after "$actionlint_workflow" '  pull_request:' '    branches-ignore: [main]'
+if pr_trigger_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a pull_request branches-ignore filter' >&2
+    exit 1
+fi
+printf '%s\n' 'refused pr-branch-ignore-filter'
+plant_after "$actionlint_workflow" '  pull_request:' '    paths-ignore: [docs/**]'
+if pr_trigger_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a pull_request paths-ignore filter' >&2
+    exit 1
+fi
+printf '%s\n' 'refused pr-path-ignore-filter'
+sed 's/^  pull_request:$/  pull_request_target:/' "$actionlint_workflow" > "$work/broken.yml"
+if pr_trigger_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted pull_request_target' >&2
+    exit 1
+fi
+printf '%s\n' 'refused pull-request-target'
+sed '/^  pull_request:$/d' "$actionlint_workflow" > "$work/broken.yml"
+if pr_trigger_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a required workflow with no pull_request line' >&2
+    exit 1
+fi
+printf '%s\n' 'refused missing-pull-request'
+sed '/^    if: always()$/d' "$public_history_workflow" > "$work/broken.yml"
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a required job without always()' >&2
+    exit 1
+fi
+printf '%s\n' 'refused missing-always'
+sed 's/^    if: always()$/    if: success()/' "$public_history_workflow" > "$work/broken.yml"
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a required job with another if:' >&2
+    exit 1
+fi
+printf '%s\n' 'refused changed-always'
+plant_after "$fast_workflow" '    name: fast' '    if: success()'
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted an if: on the fast job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-if'
+awk '/^    name: fast$/ {
+        print
+        print "    strategy:"
+        print "      matrix:"
+        print "        os: [ubuntu-24.04]"
+        next
+    }
+    { print }' "$fast_workflow" > "$work/broken.yml"
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a matrix on the fast job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-matrix'
+plant_after "$fast_workflow" '    name: fast' '    secrets: inherit'
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a secret on the fast job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-secrets'
 
 # verify MACOS_SHA WINDOWS_SHA [REF]
 verify()
