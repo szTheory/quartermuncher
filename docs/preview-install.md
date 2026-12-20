@@ -1,4 +1,4 @@
-# QuarterMuncher 0.1.0-preview.3 for Linux
+# QuarterMuncher 0.1.0-preview.4 for Linux
 
 - Final Fight (World, set 1) is the only commercial set.
 - The supported route is coin, Start, fighter selection, then movement and
@@ -261,7 +261,7 @@ and confirm the fighter.
   reference's 0.26 percent; both are recorded limits of the declared model.
 - The owner hand-play below is the final acceptance step.
 - Play is qualified to at least three emulated minutes with no fault.
-- This candidate is not published.
+- This preview is published as 0.1.0-preview.4.
 - Save states are unsupported.
 - ES-DE integration beyond the documented CPS-1 route and other operating
   systems are unqualified. Physical Steam Deck play is owner-observed on the

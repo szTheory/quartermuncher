@@ -64,7 +64,7 @@ fi
         'Scope: Final Fight (World, set 1) with locally prepared owner media: coin, Start, fighter selection, then movement and attack in the first section; the game'"'"'s own music and effects play' \
         'Scope: the game'"'"'s own music and effects were measured against pinned MAME at matched frontend gain' \
         'Play is qualified to at least three emulated minutes with no fault' \
-        'Scope: this candidate is not published' \
+        'Scope: this preview is published' \
         'Scope: Final Fight retail sprites compared with the reference only at the declared checkpoints' \
         'Scope: Final Fight selection, then movement and attack in the first section, checked by a libretro harness at the declared checkpoints; real PCM recorded' \
         'Unqualified: play beyond three emulated minutes, tile priority, rowscroll, flip screen, stars' \
