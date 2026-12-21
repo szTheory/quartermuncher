@@ -55,7 +55,7 @@ for edit in 's/needs: \[linux, platforms\]/needs: [linux]/' '/release-verify.sh/
     fi
 done
 
-for name in release platform public-history fast; do
+for name in release platform public-history fast actionlint pr-title release-please; do
     workflow=$root/.github/workflows/$name.yml
     unmasked "$workflow" || {
         printf '%s.yml must not use continue-on-error\n' "$name" >&2
