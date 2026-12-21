@@ -56,6 +56,7 @@ tools/check-licenses.sh
 tools/check-claims.sh
 tools/check-es-de.sh
 tools/check-cps1-matrix.sh
+tools/stage-explore-route.sh --self-test
 
 # The licence audit must refuse a malformed manifest line rather than read an
 # empty identifier and stop checking the lines after it.
