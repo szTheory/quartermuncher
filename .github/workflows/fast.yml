@@ -37,3 +37,4 @@ jobs:
             exit 1
           fi
           grep -q '^fast subset complete' fast.log
+          grep -q '^step unit seconds=' fast.log

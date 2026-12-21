@@ -234,18 +234,22 @@ order_ok()
     ' "$1"
 }
 
-# subset_ok CHECK FASTYML: the fast subset stops before the speed floor, the
-# workflow selects it, and the workflow asserts the excluded steps did not run.
+# subset_ok CHECK FASTYML: the fast exit keeps its exact condition, sits after
+# the unit block and before the speed floor, the workflow selects it, and the
+# workflow asserts the unit block ran and the excluded steps did not.
 subset_ok()
 {
-    grep -q 'QM_CHECK_FAST' "$1" &&
-        grep -q 'fast subset complete' "$1" &&
+    grep -qF 'if [ "${QM_CHECK_FAST:-0}" = 1 ]; then' "$1" &&
+        grep -qF "'fast subset complete'" "$1" &&
         awk '
+            /^step compile / { if (!c) c = NR }
+            /^step unit / { if (!u) u = NR }
+            /fast subset complete/ { if (!x) x = NR }
             /^step speed / { speed = NR }
-            /fast subset complete/ { if (!complete) complete = NR }
-            END { exit !(complete && speed && complete < speed) }
+            END { exit !(c && u && x && speed && c < u && u < x && x < speed) }
         ' "$1" &&
         grep -qF 'QM_CHECK_FAST: "1"' "$2" &&
+        grep -qF '^step unit seconds=' "$2" &&
         grep -q 'excluded step' "$2"
 }
 
@@ -303,6 +307,20 @@ if subset_ok "$work/broken.sh" "$fast_workflow"; then
     exit 1
 fi
 printf '%s\n' 'refused fast-exit-moved'
+awk '{ if ($0 == "if [ \"${QM_CHECK_FAST:-0}\" = 1 ]; then") $0 = "if [ \"${QM_CHECK_FAST:-0}\" = 0 ]; then"; print }' \
+    "$check_sh" > "$work/broken.sh"
+if subset_ok "$work/broken.sh" "$fast_workflow"; then
+    printf '%s\n' 'the control accepted an inverted fast-exit condition' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-exit-inverted'
+awk '{ print } $0 == "step compile \"$step_start\"" { print "if [ \"${QM_CHECK_FAST:-0}\" = 1 ]; then printf \"%s\\n\" \"fast subset complete\"; exit 0; fi" }' \
+    "$check_sh" > "$work/broken.sh"
+if subset_ok "$work/broken.sh" "$fast_workflow"; then
+    printf '%s\n' 'the control accepted a fast exit before the unit block' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-exit-before-unit'
 sed 's|^times > "\$work/cpu-before"$|before=$(times)|' "$check_sh" > "$work/broken.sh"
 if cpu_ok "$work/broken.sh"; then
     printf '%s\n' 'the control accepted a subshell times reading' >&2
