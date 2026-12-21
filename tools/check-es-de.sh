@@ -15,6 +15,9 @@ trap 'exit 1' HUP INT TERM
 fragment=$root/packaging/es_systems.xml
 config=$root/packaging/quartermuncher.cfg
 info=$root/packaging/quartermuncher_libretro.info
+guide=$root/docs/preview-install.md
+build=$root/tools/preview-linux.sh
+qualify=$root/tools/qualify-preview.sh
 
 # extension_ok FILE: the extension text holds exactly the two allowed tokens.
 extension_ok()
@@ -69,6 +72,28 @@ cfg_ok()
         grep -qx 'quit_press_twice = "false"' "$1"
 }
 
+# members_ok BUILD QUALIFY: both member lists and the BUILD.txt scope name the
+# two shipped files.
+members_ok()
+{
+    grep -q 'es_systems\.xml' "$1" &&
+        grep -q 'quartermuncher\.cfg' "$1" &&
+        grep -q 'es_systems\.xml' "$2" &&
+        grep -q 'quartermuncher\.cfg' "$2" &&
+        grep -q 'Scope:.*es_systems\.xml' "$1" &&
+        grep -q 'Scope:.*quartermuncher\.cfg' "$1"
+}
+
+# guide_ok GUIDE BUILD QUALIFY: the guide is copied verbatim, nothing else
+# writes INSTALL.md, and the qualifier compares the extracted copy.
+guide_ok()
+{
+    test -f "$1" &&
+        grep -qxF 'cp docs/preview-install.md "$stage/INSTALL.md"' "$2" &&
+        test "$(grep -c 'INSTALL\.md' "$2")" -eq 2 &&
+        grep -qxF 'cmp -s "$installed/INSTALL.md" "$root/docs/preview-install.md"' "$3"
+}
+
 if command -v xmllint >/dev/null 2>&1; then
     xmllint --nonet --noout "$fragment" 2>/dev/null
     printf '%s\n' 'es-de fragment well-formed'
@@ -86,6 +111,16 @@ cfg_ok "$config" || {
 }
 printf '%s\n' 'es-de launch settings'
 printf '%s\n' 'es-de core metadata'
+members_ok "$build" "$qualify" || {
+    printf '%s\n' 'es-de member lists rejected' >&2
+    exit 1
+}
+printf '%s\n' 'es-de member lists'
+guide_ok "$guide" "$build" "$qualify" || {
+    printf '%s\n' 'es-de guide identity rejected' >&2
+    exit 1
+}
+printf '%s\n' 'es-de guide identity'
 
 # Negative controls: each planted fragment or cfg defect must be refused.
 sed 's|<name>quartermuncher</name>|<name>other</name>|' "$fragment" > "$work/fragment-system.xml"
@@ -148,6 +183,32 @@ if cfg_ok "$work/cfg-quit.cfg"; then
     exit 1
 fi
 printf '%s\n' 'refused cfg-quit'
+sed '/es_systems\.xml/d' "$build" > "$work/build-member.xml"
+if members_ok "$work/build-member.xml" "$qualify"; then
+    printf '%s\n' 'the es-de check accepted a dropped member name' >&2
+    exit 1
+fi
+printf '%s\n' 'refused member-list'
+sed '/Scope:.*quartermuncher\.cfg/d' "$build" > "$work/build-scope.xml"
+if members_ok "$work/build-scope.xml" "$qualify"; then
+    printf '%s\n' 'the es-de check accepted a builder without the cfg scope line' >&2
+    exit 1
+fi
+printf '%s\n' 'refused build-scope'
+grep -vxF 'cp docs/preview-install.md "$stage/INSTALL.md"' "$build" \
+    > "$work/build-guide-copy.xml"
+if guide_ok "$guide" "$work/build-guide-copy.xml" "$qualify"; then
+    printf '%s\n' 'the es-de check accepted a builder without the guide copy' >&2
+    exit 1
+fi
+printf '%s\n' 'refused guide-copy-line'
+grep -vxF 'cmp -s "$installed/INSTALL.md" "$root/docs/preview-install.md"' "$qualify" \
+    > "$work/qualify-guide.xml"
+if guide_ok "$guide" "$build" "$work/qualify-guide.xml"; then
+    printf '%s\n' 'the es-de check accepted a qualifier without the guide comparison' >&2
+    exit 1
+fi
+printf '%s\n' 'refused guide-compare'
 if command -v xmllint >/dev/null 2>&1; then
     sed 's|</systemList>||' "$fragment" > "$work/fragment-malformed.xml"
     if fragment_ok "$work/fragment-malformed.xml"; then

@@ -40,6 +40,7 @@ tools/check-licenses.sh --module "$stage/quartermuncher_libretro.so"
 "$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"
 "$compiler" "$@" -O2 -Ivendor/libretro tests/test_installed_core.c -ldl -o "$work/test-installed"
 cp packaging/quartermuncher_libretro.info "$stage/"
+cp packaging/es_systems.xml packaging/quartermuncher.cfg "$stage/"
 cp docs/preview-install.md "$stage/INSTALL.md"
 cp LICENSE THIRD-PARTY-NOTICES.md vendor/libretro/libretro.h "$stage/"
 cp vendor/z80/LICENSE "$stage/z80-LICENSE"
@@ -68,12 +69,13 @@ fi
         'Scope: Final Fight retail sprites compared with the reference only at the declared checkpoints' \
         'Scope: Final Fight selection, then movement and attack in the first section, checked by a libretro harness at the declared checkpoints; real PCM recorded' \
         'Unqualified: play beyond three emulated minutes, tile priority, rowscroll, flip screen, stars' \
-        'Unqualified: ES-DE dispatch; physical Deck play is owner-observed' \
+        'Scope: ES-DE dispatch is qualified on the documented route; physical Deck play is owner-observed' \
+        'Scope: es_systems.xml is the shipped ES-DE custom system and quartermuncher.cfg is its launch settings' \
         'No scroll layer is deferred; scroll3 is not compared separately with retail reference pixels'
 } > "$stage/BUILD.txt"
 
 set -- BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h z80-LICENSE \
-    quartermuncher-diagnostic.qmd quartermuncher_libretro.info quartermuncher_libretro.so
+    es_systems.xml quartermuncher-diagnostic.qmd quartermuncher.cfg quartermuncher_libretro.info quartermuncher_libretro.so
 (
     cd "$stage"
     sha256sum "$@" > PAYLOAD.SHA256
@@ -97,6 +99,8 @@ core="$installed/quartermuncher_libretro.so"
 fixture="$installed/quartermuncher-diagnostic.qmd"
 grep -Fx 'supported_extensions = "qmd|qmff"' "$installed/quartermuncher_libretro.info"
 grep -Fx 'display_name = "QuarterMuncher"' "$installed/quartermuncher_libretro.info"
+grep -Fx '    <name>quartermuncher</name>' "$installed/es_systems.xml"
+grep -Fx 'input_max_users = "1"' "$installed/quartermuncher.cfg"
 version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$installed/quartermuncher_libretro.info")
 test -n "$version"
 "$work/test-installed" "$core" "$fixture" "$version"
