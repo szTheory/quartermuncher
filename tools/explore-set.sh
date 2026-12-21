@@ -35,10 +35,13 @@ fail()
     exit 1
 }
 
-no_path()
+check_output()
 {
     if grep -q '/' "$1"; then
         fail "$2 printed a path"
+    fi
+    if grep -Eq '^(step|mutant) ' "$1"; then
+        fail "$2 printed an excluded marker"
     fi
 }
 
@@ -82,14 +85,14 @@ self_test()
     "$work/qm-explore-set" > "$work/out" 2>&1 || status=$?
     [ "$status" -eq 2 ] || fail 'usage exit code'
     grep -q '^usage:' "$work/out" || fail 'usage line'
-    no_path "$work/out" usage
+    check_output "$work/out" usage
     printf '%s\n' 'explore usage refused'
 
     status=0
     "$work/qm-explore-set" --name ffight --member "ff_36.11f=$work/absent" \
         > "$work/out" 2>&1 || status=$?
     [ "$status" -eq 2 ] || fail 'missing member exit code'
-    no_path "$work/out" missing-member
+    check_output "$work/out" missing-member
     printf '%s\n' 'explore missing member refused'
 
     : > "$work/target"
@@ -98,7 +101,7 @@ self_test()
     "$work/qm-explore-set" --name ffight --member "ff_36.11f=$work/link" \
         > "$work/out" 2>&1 || status=$?
     [ "$status" -eq 2 ] || fail 'symlink member exit code'
-    no_path "$work/out" symlink-member
+    check_output "$work/out" symlink-member
     printf '%s\n' 'explore symlink member refused'
 
     status=0
@@ -106,7 +109,7 @@ self_test()
     [ "$status" -eq 0 ] || fail 'authored control exit code'
     grep -q 'blocker=none' "$work/out" || fail 'authored control blocker'
     grep -q 'frames=600' "$work/out" || fail 'authored control frames'
-    no_path "$work/out" authored-control
+    check_output "$work/out" authored-control
     printf '%s\n' 'explore authored control passed'
 
     if command -v python3 >/dev/null 2>&1; then
@@ -126,7 +129,11 @@ self_test()
         [ "$status" -eq 1 ] || fail '26-member exit code'
         grep -q 'blocker=core-set-admission detail=count admitted=12' "$work/out" ||
             fail '26-member admission line'
-        no_path "$work/out" 26-member
+        # An admission refusal must not borrow a boot or a screen claim.
+        if grep -Eq 'blocker=none|screen=|frames=' "$work/out"; then
+            fail '26-member admission claimed a boot'
+        fi
+        check_output "$work/out" 26-member
         printf '%s\n' 'explore 26-member admission refused'
 
         # A wrong-sized member is refused by the validate-then-run wrapper.
@@ -137,7 +144,8 @@ self_test()
         "$root/tools/explore-set.sh" --set authored --dir "$work/size" \
             --manifest "$work/size.txt" > "$work/out" 2>&1 || status=$?
         [ "$status" -eq 2 ] || fail 'wrong-sized set exit code'
-        no_path "$work/out" wrong-sized-set
+        grep -q 'refused set-size' "$work/out" || fail 'wrong-sized case name'
+        check_output "$work/out" wrong-sized-set
         printf '%s\n' 'explore wrong-sized set refused'
     else
         printf '%s\n' 'cps1 explore 26-member control skipped: python3 absent'
