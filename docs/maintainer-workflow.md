@@ -66,6 +66,10 @@ decision: long digest run once in the correctness forms
 long-digest bound decision: cpu-seconds, wall informational, job timeout is the hang guard
 fast job scope: static, compile and unit only; excludes the speed floor, mutation controls, long digest, witness and recipes, analyzer and bundle
 
+The static step installs `libxml2-utils` for `xmllint` and runs
+`tools/check-es-de.sh`, which validates the shipped ES-DE fragment, the
+append-config, both archive member lists and the guide identity.
+
 The `Release Please` job runs only on `main` and does not sit in front of the
 Linux gate. `actionlint` and `Conventional PR Title` are separate pull-request
 jobs; neither extends the Linux job's critical path. The release publish job
@@ -195,6 +199,46 @@ as a feature-change sample.
 | PR #14 | 56fdf77ad9c574822156106c5ebcf69336f5c5e4 | https://github.com/szTheory/quartermuncher/actions/runs/50707105507 | fast | pull_request | 36 | success |
 
 observation window deferred to Phase 37: 2 of 5 PRs
+
+## Launch route fast-job impact (Phase 35)
+
+Measured 2026-12-21 on `ubuntu-24.04` from pull request
+[#18](https://github.com/szTheory/quartermuncher/pull/18) at head
+`d02394d4019844d845a6105ed4f0363671ce8f0d`. The five rows are the first
+`pull_request` run and four `gh run rerun` attempts of that same run, so the run
+URL and head SHA repeat by construction; each attempt concluded `success` and
+its fast log carries `es-de fragment well-formed`. The job also installs
+`libxml2-utils` in the step named `Install the XML checker`; the static step is
+the only step that runs `tools/check-es-de.sh`.
+
+fast es-de runs=5
+
+| Kind | Head SHA | Run | Seconds |
+|------|----------|-----|---------|
+| es-de | d02394d4019844d845a6105ed4f0363671ce8f0d | https://github.com/szTheory/quartermuncher/actions/runs/50739287036 | 42 |
+| es-de | d02394d4019844d845a6105ed4f0363671ce8f0d | https://github.com/szTheory/quartermuncher/actions/runs/50739287036 | 53 |
+| es-de | d02394d4019844d845a6105ed4f0363671ce8f0d | https://github.com/szTheory/quartermuncher/actions/runs/50739287036 | 54 |
+| es-de | d02394d4019844d845a6105ed4f0363671ce8f0d | https://github.com/szTheory/quartermuncher/actions/runs/50739287036 | 52 |
+| es-de | d02394d4019844d845a6105ed4f0363671ce8f0d | https://github.com/szTheory/quartermuncher/actions/runs/50739287036 | 56 |
+
+The p95 is the nearest-rank p95 over the five recorded seconds; with n=5 it is
+the maximum, 56 seconds, at or under the 90-second budget. The p95-defining
+attempt (attempt 5) spent 24 seconds in `Install the XML checker` and 1 second
+in `step static`; across the five attempts the install ranged 10-24 seconds and
+the static step 0-1 second, so the static check itself is cheap and the
+package-index install dominates the added cost. No cache, matrix, action or
+check removal was introduced.
+
+fast es-de p95 seconds=56
+fast es-de install seconds=24
+fast es-de static seconds=1
+
+runner image: `Image: ubuntu-24.04`, image version `20261129.29.1`
+fast es-de compiler ubuntu-24.04=cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+
+The fast log does not print a compiler banner; the compile step uses the image's
+default `cc`, and the version shown is the one the Phase 34 baseline recorded on
+the same `ubuntu-24.04` runner family.
 
 ## Pull requests and branch protection
 

@@ -13,11 +13,20 @@ holds no game media.
 - Linux x86-64.
 - RetroArch. The tested one is 1.18.0 from Ubuntu 24.04. Flatpak is tried on
   the Deck; Snap and Steam builds are not tried.
+- On the Deck, ES-DE 3.x (its AppImage or your distribution's package) and a
+  controller. ES-DE keeps its data in `$HOME/ES-DE`, and the route below writes
+  `$HOME/ES-DE/custom_systems/es_systems.xml`.
+- `xmllint`, from the `libxml2-utils` package on Debian and Ubuntu, for the
+  entry step: `sudo apt-get install -y libxml2-utils`. If the ES-DE AppImage
+  will not start on your host, install ES-DE from your distribution and record
+  which route you used.
 - A C compiler and git on the machine that prepares the set.
 - Your own twelve loose runtime files for Final Fight (World, set 1).
 
-Run the command blocks below in order, in one shell. The only lines to edit
-are the two paths in the first Final Fight step.
+Run the command blocks below in order, in one shell. The only values you set
+are `rom_dir` and `private_dir` in the Final Fight step. The Deck route writes
+`$HOME/ES-DE/custom_systems/es_systems.xml` and reads the set from
+`$HOME/ROMs/quartermuncher`; both paths are named in the steps.
 
 ## Check the download
 
@@ -147,28 +156,110 @@ save states are unsupported.
 ## Steam Deck (Gaming Mode)
 
 The tested environment is Steam Deck Gaming Mode with RetroArch from the
-Flatpak or Discover route, version 1.22.2.
+Flatpak or Discover route, version 1.22.2, and ES-DE 3.x. Every path below is
+under `$HOME`, so no step needs a root-owned directory.
 
-1. Install RetroArch from Discover or with Flatpak if it is not already there.
-2. Put `quartermuncher_libretro.so` in RetroArch's Cores directory and
-   `quartermuncher_libretro.info` in Core Info. Both are in RetroArch's Flatpak
-   data directory and are listed in RetroArch under Settings, Directory.
-3. Allow RetroArch's Flatpak the file access it needs to read the private media
-   directory.
-4. Prepare the set without a compiler on the Deck. Prepare the `.qmff` on
-   another machine with `tools/verify-ffight.sh --prepare` (steps 2 and 3
-   above), then copy the prepared file to private storage on the Deck.
+1. Install ES-DE 3.x from its AppImage or your distribution's package, start it
+   once, and record the version it reports. ES-DE keeps its data in
+   `$HOME/ES-DE`. If the AppImage will not start on your host, use the package
+   route and record that instead.
+
+2. Put the core and its info file where ES-DE's `%CORE_RETROARCH%` and RetroArch
+   look. On the Flatpak route, copy them into the Flatpak data directory and
+   confirm the same paths under Settings, Directory:
+
+   ```sh
+   flatpak_dir=$HOME/.var/app/org.libretro.RetroArch/config/retroarch
+   mkdir -p "$flatpak_dir/cores" "$flatpak_dir/info"
+   cp "$package_dir/quartermuncher_libretro.so" "$flatpak_dir/cores/"
+   cp "$package_dir/quartermuncher_libretro.info" "$flatpak_dir/info/"
+   ```
+
+   On a system RetroArch, either copy with `sudo` into the distro
+   `config/retroarch/cores` and info directories, or copy into
+   `$HOME/.config/retroarch/cores` and `$HOME/.config/retroarch/info` and point
+   Settings, Directory at them. This guide uses the Flatpak path.
+
+3. Create the ROM directory the shipped fragment scans and copy the prepared
+   set into it before the first ES-DE launch:
+
+   ```sh
+   mkdir -p "$HOME/ROMs/quartermuncher"
+   cp "$private_dir/ffight.qmff" "$HOME/ROMs/quartermuncher/"
+   ```
+
+4. Create the ES-DE entry. Run this whole block in the same shell, with
+   `package_dir` still set from the download step. It refuses a package path
+   that cannot be carried into the XML or the shell, then installs the shipped
+   fragment when `$HOME/ES-DE/custom_systems/es_systems.xml` is absent, or
+   merges the `<system>` block into an existing file after checking that the
+   file is well formed.
+
+   ```sh
+   case "$package_dir" in
+       *"&"* | *"|"* | *'"'* | *"<"* | *">"*)
+           printf '%s\n' 'package path cannot be carried into the entry' >&2
+           exit 1
+           ;;
+   esac
+
+   custom_dir=$HOME/ES-DE/custom_systems
+   target=$custom_dir/es_systems.xml
+   mkdir -p "$custom_dir"
+   sed "s|@PACKAGE_DIR@|$package_dir|g" "$package_dir/es_systems.xml" \
+       > "$custom_dir/.qm-fragment"
+   if [ -e "$target" ]; then
+       xmllint --nonet --noout "$target" || {
+           printf '%s\n' 'refusing malformed es_systems.xml' >&2
+           exit 1
+       }
+       if grep -q '<name>quartermuncher</name>' "$target"; then
+           printf '%s\n' 'the quartermuncher entry already exists' >&2
+           exit 1
+       fi
+       awk -v block="$custom_dir/.qm-fragment" '
+           /<\/systemList>/ {
+               while ((getline line < block) > 0)
+                   if (line !~ /^<\?xml/ && line !~ /<\/?systemList>/) print line
+               close(block)
+           }
+           { print }
+       ' "$target" > "$custom_dir/.qm-merged"
+       xmllint --nonet --noout "$custom_dir/.qm-merged" || {
+           printf '%s\n' 'refusing malformed merge' >&2
+           exit 1
+       }
+       mv "$custom_dir/.qm-merged" "$target"
+   else
+       cp "$custom_dir/.qm-fragment" "$target"
+   fi
+   rm -f "$custom_dir/.qm-fragment"
+   xmllint --nonet --noout "$target"
+   ```
+
+   ES-DE loads the custom file before its bundled systems. Naming the entry
+   `quartermuncher` adds a system; it does not replace the bundled CPS-1
+   system, which stays unchanged. A file with no literal `</systemList>` end
+   tag is refused, and the existing file is left untouched on any refusal.
+
+5. Start ES-DE, open the QuarterMuncher entry, and launch the set. The shipped
+   `quartermuncher.cfg` is applied through `--appendconfig` for this launch:
+
+   ```ini
+   input_max_users = "1"
+   config_save_on_exit = "false"
+   input_quit_gamepad_combo = "6"
+   ```
+
+   The append-config caps the frontend at one user and does not save settings
+   on exit.
 
 ### Xbox controls on the Deck
 
 The Deck route is controller-first: launch, play and quit from the pad, with no
-keyboard and no manual remapping. The launcher already sets the Start + Select
-quit combo and the one-user cap, so these bindings are the documented route for
-TV play.
-
-The route assumes ES-DE is installed with a CPS-1 system entry that launches
-RetroArch with this core. Creating that entry is outside this guide; the entry
-used for the owner hand-play is the one the launcher described below configures.
+keyboard and no manual remapping. The shipped `quartermuncher.cfg` sets the
+L1+R1 quit combo and the one-user cap for this launch, so these bindings are
+the documented route for TV play.
 
 | Control | Action |
 |---------|--------|
@@ -177,18 +268,21 @@ used for the owner hand-play is the one the launcher described below configures.
 | D-pad | Move |
 | A | Attack |
 | B | Jump |
-| View + Menu | Return to ES-DE |
+| L1 + R1 | Quit to ES-DE |
 
-The quit combo maps Start + Select on the pad, which is View + Menu here. A
-keyboard still works as a fallback: Escape twice, the second press straight
-away, because RetroArch asks for the second press by default.
+The quit combo is the RetroPad L1 + R1 quit. It cannot be reached during coin
+and Start, so it needs no release-order check. A keyboard still works as a
+fallback: press Escape once, because the append-config turns off RetroArch's
+confirm prompt. The desktop route above still asks for a second press.
 
 ### One pad, one user
 
 One Xbox pad drove both fighters in the first pass. The core reads player 1 and
 player 2 on separate ports, so the duplicate came from the launch setup.
 
-The one-user cap is set by the launcher: the CPS-1 launcher writes input_max_users = "1" into its isolated per-launch RetroArch configuration.
+The shipped `quartermuncher.cfg` sets `input_max_users = "1"` for this launch,
+and the core skips a port whose device is not JOYPAD, so the same pad cannot
+fill both ports.
 
 ```ini
 input_max_users = "1"
@@ -216,12 +310,12 @@ This procedure judges music and effects loudness at matched frontend gain.
 The owner hand-play is the final acceptance step for this candidate, and its
 record is the release evidence.
 
-1. Launch Final Fight from the ES-DE CPS-1 entry and confirm RetroArch volume is
-   0 dB.
+1. Launch Final Fight from the QuarterMuncher entry in ES-DE and confirm
+   RetroArch volume is 0 dB.
 2. Press View for a credit and Menu to start. Move with the D-pad, use A to
    attack and B to jump.
 3. Judge music and effects loudness, and judge how the music sounds.
-4. Press View + Menu to quit, relaunch the same route and confirm no audio is
+4. Press L1 + R1 to quit, relaunch the same route and confirm no audio is
    stuck.
 
 This combined pass records AUD-06. A defect stops the milestone rather than
@@ -263,9 +357,9 @@ and confirm the fighter.
 - Play is qualified to at least three emulated minutes with no fault.
 - This preview is published as 0.1.0-preview.4.
 - Save states are unsupported.
-- ES-DE integration beyond the documented CPS-1 route and other operating
-  systems are unqualified. Physical Steam Deck play is owner-observed on the
-  documented route.
+- ES-DE integration is qualified on the documented route. Other frontends and
+  desktop Linux install remain unqualified. Physical Steam Deck play is
+  owner-observed on the documented route.
 - Sprites are drawn. They have been compared with reference pixels from the
   game only at the eight declared checkpoints: four up to the fighter
   confirm, one in the introduction and three in the first section.

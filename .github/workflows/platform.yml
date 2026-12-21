@@ -105,7 +105,7 @@ jobs:
         with:
           msystem: UCRT64
           update: false
-          install: diffutils git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-dlfcn
+          install: diffutils git libxml2 mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-dlfcn
       # Native MinGW GCC has no AddressSanitizer, so only the plain gate runs.
       - name: Run canonical source gate
         shell: msys2 {0}

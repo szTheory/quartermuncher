@@ -75,7 +75,7 @@ digest=$(sha256sum < "$copy" | cut -d' ' -f1)
 
 step=members
 payload='BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h z80-LICENSE
-quartermuncher-diagnostic.qmd quartermuncher_libretro.info quartermuncher_libretro.so'
+es_systems.xml quartermuncher-diagnostic.qmd quartermuncher.cfg quartermuncher_libretro.info quartermuncher_libretro.so'
 # shellcheck disable=SC2086 # One word per member name.
 printf '%s\n' $payload | LC_ALL=C sort > "$work/expected-payload"
 { cat "$work/expected-payload"; printf '%s\n' PAYLOAD.SHA256; } |
@@ -94,6 +94,9 @@ tar -xzf "$copy" -C "$installed"
 awk '{ print $2 }' "$installed/PAYLOAD.SHA256" | LC_ALL=C sort > "$work/listed-payload"
 cmp -s "$work/expected-payload" "$work/listed-payload"
 (cd "$installed" && sha256sum -c PAYLOAD.SHA256 > /dev/null)
+
+step=guide
+cmp -s "$installed/INSTALL.md" "$root/docs/preview-install.md"
 
 step=revision
 revision=$(sed -n 's/^Source revision //p' "$installed/BUILD.txt")
