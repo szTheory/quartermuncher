@@ -24,6 +24,7 @@ extension_ok()
 {
     ext=$(sed -n 's:.*<extension>\(.*\)</extension>.*:\1:p' "$1")
     [ -n "$ext" ] || return 1
+    # shellcheck disable=SC2086 # The extension text is one token per extension.
     set -- $ext
     [ "$#" -eq 2 ] || return 1
     for e in "$@"; do
@@ -86,6 +87,7 @@ members_ok()
 
 # guide_ok GUIDE BUILD QUALIFY: the guide is copied verbatim, nothing else
 # writes INSTALL.md, and the qualifier compares the extracted copy.
+# shellcheck disable=SC2016 # The compared lines are literal source text.
 guide_ok()
 {
     test -f "$1" &&
@@ -195,6 +197,7 @@ if members_ok "$work/build-scope.xml" "$qualify"; then
     exit 1
 fi
 printf '%s\n' 'refused build-scope'
+# shellcheck disable=SC2016 # The compared line is literal source text.
 grep -vxF 'cp docs/preview-install.md "$stage/INSTALL.md"' "$build" \
     > "$work/build-guide-copy.xml"
 if guide_ok "$guide" "$work/build-guide-copy.xml" "$qualify"; then
@@ -202,6 +205,7 @@ if guide_ok "$guide" "$work/build-guide-copy.xml" "$qualify"; then
     exit 1
 fi
 printf '%s\n' 'refused guide-copy-line'
+# shellcheck disable=SC2016 # The compared line is literal source text.
 grep -vxF 'cmp -s "$installed/INSTALL.md" "$root/docs/preview-install.md"' "$qualify" \
     > "$work/qualify-guide.xml"
 if guide_ok "$guide" "$build" "$work/qualify-guide.xml"; then
