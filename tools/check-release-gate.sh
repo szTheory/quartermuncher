@@ -4,6 +4,8 @@
 # refuse other refs than main, and no gate workflow may ignore a failure.
 # This reads the committed layout of release.yml, not arbitrary YAML.
 set -eu
+# Numeric parsing and formatting must not follow a comma-decimal locale.
+export LC_ALL=C
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-release-gate.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -414,7 +416,7 @@ if cpu_ok "$work/broken.sh"; then
     exit 1
 fi
 printf '%s\n' 'refused removed-cpu-print'
-sed '/^    check_cpu_bound "\$long_cpu" "\$long_cpu_bound"/d' "$check_sh" > "$work/broken.sh"
+sed '/check_cpu_bound "\$long_cpu" "\$long_cpu_bound"/d' "$check_sh" > "$work/broken.sh"
 if cpu_ok "$work/broken.sh"; then
     printf '%s\n' 'the control accepted an unconsulted cpu bound' >&2
     exit 1
