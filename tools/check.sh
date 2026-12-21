@@ -54,6 +54,7 @@ tools/check-public-tree.sh --history HEAD
 tools/check-release-gate.sh
 tools/check-licenses.sh
 tools/check-claims.sh
+tools/check-es-de.sh
 
 # The licence audit must refuse a malformed manifest line rather than read an
 # empty identifier and stop checking the lines after it.

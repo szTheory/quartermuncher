@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<systemList>
+  <system>
+    <name>quartermuncher</name>
+    <fullname>QuarterMuncher</fullname>
+    <path>%ROMPATH%/quartermuncher</path>
+    <extension>.qmd .qmff</extension>
+    <command label="QuarterMuncher">%EMULATOR_RETROARCH% --appendconfig "@PACKAGE_DIR@/quartermuncher.cfg" -L %CORE_RETROARCH%/quartermuncher_libretro.so %ROM%</command>
+    <platform>arcade</platform>
+    <theme>quartermuncher</theme>
+  </system>
+</systemList>
