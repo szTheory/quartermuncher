@@ -122,6 +122,66 @@ that value would fail a correct change as soon as child accounting works, so
 the Windows case keeps the non-restrictive 86400-second sentinel and the job
 timeout remains the hang guard.
 
+## Observation window (Phase 34)
+
+Measured 2026-12-21 on `ubuntu-24.04` from a scratch pull request
+([#15](https://github.com/szTheory/quartermuncher/pull/15), closed without
+merging) opened from the implementation revision `59171ae`. The fast workflow
+has no `concurrency`, so the pushes were made one at a time, each waiting for
+the previous `fast` run to complete. The deliberately broken claim in
+`README.md` (`This candidate is not published.`) fails the fast job at the
+claims step; the first failed log carries
+`claim check: README.md still says "not published"`.
+
+fast broken-claim refusal=observed
+fast broken-claim runs=5
+
+| Kind | Head SHA | Run | Seconds |
+|------|----------|-----|---------|
+| broken-claim | f7e0d642d58c402f72139cd08cfa28aa97fe982c | https://github.com/szTheory/quartermuncher/actions/runs/50708930576 | 6 |
+| broken-claim | c302f96ec35dfd19ed640d24277f2375fda6f99e | https://github.com/szTheory/quartermuncher/actions/runs/50708999813 | 3 |
+| broken-claim | 75b62f88143da7565bbc9fb5b63a33b1af0e15a8 | https://github.com/szTheory/quartermuncher/actions/runs/50709027046 | 4 |
+| broken-claim | e333ec4f0e09b201a3abd7321301998007c44678 | https://github.com/szTheory/quartermuncher/actions/runs/50709070966 | 5 |
+| broken-claim | e049a5389845c11b2d3b40f526ce393041c1f371 | https://github.com/szTheory/quartermuncher/actions/runs/50709116222 | 5 |
+
+fast broken-claim run=https://github.com/szTheory/quartermuncher/actions/runs/50708930576 sha=f7e0d642d58c402f72139cd08cfa28aa97fe982c seconds=6 completed=2026-12-21T01:39:46Z
+fast broken-claim run=https://github.com/szTheory/quartermuncher/actions/runs/50708999813 sha=c302f96ec35dfd19ed640d24277f2375fda6f99e seconds=3 completed=2026-12-21T01:40:19Z
+fast broken-claim run=https://github.com/szTheory/quartermuncher/actions/runs/50709027046 sha=75b62f88143da7565bbc9fb5b63a33b1af0e15a8 seconds=4 completed=2026-12-21T01:40:34Z
+fast broken-claim run=https://github.com/szTheory/quartermuncher/actions/runs/50709070966 sha=e333ec4f0e09b201a3abd7321301998007c44678 seconds=5 completed=2026-12-21T01:41:00Z
+fast broken-claim run=https://github.com/szTheory/quartermuncher/actions/runs/50709116222 sha=e049a5389845c11b2d3b40f526ce393041c1f371 seconds=5 completed=2026-12-21T01:41:24Z
+
+The p95 is the nearest-rank p95 over the five recorded seconds; with n=5 it is
+the maximum, 6 seconds, well under the 90-second budget.
+
+fast broken-claim p95 seconds=6
+fast broken-claim full-gate=still-running
+fast broken-claim full-gate run=https://github.com/szTheory/quartermuncher/actions/runs/50708788390 sha=ba01eeea50a2271e28a16c4a484ac55e58cd1811 started=2026-12-21T01:38:17Z completed=2026-12-21T01:47:35Z
+
+The full-gate run is the `Public history` run for the scratch pull request's
+correct-change head `ba01eee`. It started at 01:38:17, before the latest
+broken-claim fast completion at 01:41:24, and completed at 01:47:35, after the
+earliest fast completion at 01:39:46, so the full gate was still running while
+the broken-claim fast runs completed.
+
+The broken-claim runs fail at the claims step and do not exercise the full fast
+subset, so the correct-change durations are recorded alongside: the scratch
+pull request's correct-change head, and the two implementation pull requests
+that ran the fast job on `pull_request`.
+
+| Kind | Head SHA | Run | Seconds |
+|------|----------|-----|---------|
+| correct-change | ba01eeea50a2271e28a16c4a484ac55e58cd1811 | https://github.com/szTheory/quartermuncher/actions/runs/50708788314 | 33 |
+| correct-change | 4ef3087072ed9923bfe7a2b90d8e5a1db84d0a94 | https://github.com/szTheory/quartermuncher/actions/runs/50694786592 | 41 |
+| correct-change | 56fdf77ad9c574822156106c5ebcf69336f5c5e4 | https://github.com/szTheory/quartermuncher/actions/runs/50707105507 | 36 |
+
+fast correct-change p95 seconds=41
+
+The correct-change p95 is the nearest-rank p95 over the distinct head-SHA/run
+pairs (n=3, so the maximum), 41 seconds, at or under the 90-second budget. No
+contingency was needed and the full gate still runs every test.
+
+scratch PR 15 closed; branch scratch/phase-34-broken-claim deleted
+
 ## Pull requests and branch protection
 
 Changes land through a pull request against `main` with a Conventional Commit
