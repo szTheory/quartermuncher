@@ -112,7 +112,7 @@ fast_job_ok()
 {
     job fast "$1" > "$work/fast"
     grep -qx '    name: fast' "$work/fast" &&
-        ! grep -qE '^    if:' "$work/fast" &&
+        ! grep -qE '^[[:space:]]+if:' "$work/fast" &&
         ! grep -qE '^[[:space:]]*(strategy|matrix|secrets):' "$1" &&
         ! grep -qE '^[[:space:]]*pull_request_target:' "$1"
 }
@@ -215,6 +215,12 @@ if fast_job_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused fast-job-if'
+plant_after "$fast_workflow" '      - name: Run the fast source gate' '        if: false'
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted an if: on the fast step' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-step-if'
 awk '/^    name: fast$/ {
         print
         print "    strategy:"
