@@ -94,6 +94,12 @@ pr_trigger_ok()
         grep -qE '^[[:space:]]*(paths|paths-ignore|branches|branches-ignore):'
 }
 
+# pr_title_types_ok FILE: the title check re-runs when the title is edited.
+pr_title_types_ok()
+{
+    grep -qx '    types: \[opened, edited, synchronize, reopened\]' "$1"
+}
+
 # required_guard_ok FILE: the aggregate job keeps exactly one if: always(),
 # depends on the Linux job, and turns a failed Linux result into a failure.
 required_guard_ok()
@@ -153,12 +159,17 @@ required_guard_ok "$public_history_workflow" || {
     printf '%s\n' 'the required job must keep exactly one if: always()' >&2
     exit 1
 }
+pr_title_types_ok "$pr_title_workflow" || {
+    printf '%s\n' 'the PR title check must re-run on opened, edited, synchronize and reopened' >&2
+    exit 1
+}
 fast_job_ok "$fast_workflow" || {
     printf '%s\n' 'the fast job must keep name: fast and carry no if:, matrix or secret' >&2
     exit 1
 }
 printf '%s\n' 'no pull_request filters'
 printf '%s\n' 'required keeps always()'
+printf '%s\n' 'pr-title types'
 printf '%s\n' 'fast has no if/matrix/secrets'
 
 # Negative controls: each planted trigger or job edit must be refused.
@@ -198,6 +209,13 @@ if pr_trigger_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused missing-pull-request'
+awk '{ if ($0 == "    types: [opened, edited, synchronize, reopened]") $0 = "    types: [opened, synchronize, reopened]"; print }' \
+    "$pr_title_workflow" > "$work/broken.yml"
+if pr_title_types_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a PR title trigger without edited' >&2
+    exit 1
+fi
+printf '%s\n' 'refused pr-title-without-edited'
 sed '/^    if: always()$/d' "$public_history_workflow" > "$work/broken.yml"
 if required_guard_ok "$work/broken.yml"; then
     printf '%s\n' 'the control accepted a required job without always()' >&2
