@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Cadillacs and Dinosaurs (World 930201) — MAME set dino.
+# Board: CPS_B_21_QS2 / CD63B, 12 MHz main CPU, QSound, Kabuki Z80, EEPROM.
+# Source: MAME 774a180df2b6ef9c53e48337792256817c50f768 src/mame/capcom/cps1.cpp ROM_START( dino ).
+# Runtime members only: the aboardplds/bboardplds/cboardplds/dboardplds files are not listed and are refused as extra.
+# Rows: name size crc32 sha1. A size sums ROM_LOAD and every ROM_CONTINUE of the same file.
+cde_23a.8f  0x080000 8f4e585e 55ecba3652066cdafad140c4524b1fc81228e69b
+cde_22a.7f  0x080000 9278aa12 58cbbd53a98abe640ccb233f8dbd8ca6d63475e7
+cde_21a.6f  0x080000 66d23de2 19b8a365f630411d524d055459020f4c8cf930f1
+cd-1m.3a    0x080000 8da4f917 4f7b2304b7d9b545d6707d7ec921d3e28200699d
+cd-3m.5a    0x080000 6c40f603 cdbd11dfcec08e87355d7e21e9fd39f7eacab016
+cd-2m.4a    0x080000 09c8fc2d d0c0a1258ec5dd484ab6ec1c5663425431f929ee
+cd-4m.6a    0x080000 637ff38f 859926b33b9955b3ed67471c61faa442d42b9696
+cd-5m.7a    0x080000 470befee a42e38319e9b7424381352512f11bd8edf0bbb96
+cd-7m.9a    0x080000 22bfb7a3 c44959bd3d42b9fc8ecb482dfaf63fbd469d2c3e
+cd-6m.8a    0x080000 e7599ac4 0e788a38547a8701115d01190ddeaca64388db4d
+cd-8m.10a   0x080000 211b4b15 374f6b185faa0f14f5c45b9b1d60d0772d93fb17
+cd_q.5k     0x020000 605fdb0b 9da90ddc6513aaaf2260f0c69719c6b0e585ba8c
+cd-q1.1k    0x080000 60927775 f8599bc84c38573ebbe8685822c58b6a38b50462
+cd-q2.2k    0x080000 770f4c47 fec8ef00a6669d4d5e37787ecc7b58ee46709326
+cd-q3.3k    0x080000 2f273ffc f0de462f6c4d251911258e0ebd886152c14d1586
+cd-q4.4k    0x080000 2c67821d 6e2528d0b22508300a6a142a796dd3bf53a66946

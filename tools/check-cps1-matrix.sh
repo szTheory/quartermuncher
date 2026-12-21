@@ -207,6 +207,80 @@ manifests_ok()
     done
 }
 
+# manifest_schema_ok FILE: every row is four columns with a bounded member
+# name, a hex size, an 8-hex CRC32 and a 40-hex SHA1, unique and bounded.
+manifest_schema_ok()
+{
+    awk '
+    function hex(text,    i, value, digit) {
+        sub(/^0x/, "", text)
+        value = 0
+        for (i = 1; i <= length(text); i++) {
+            digit = index("0123456789abcdef", tolower(substr(text, i, 1))) - 1
+            if (digit < 0) return -1
+            value = value * 16 + digit
+        }
+        return value
+    }
+    /^[[:space:]]*#/ { next }
+    NF == 0 { next }
+    {
+        if (NF != 4) bad = 1
+        if ($1 !~ /^[A-Za-z0-9._-]+$/ || $1 ~ /\.\./) bad = 1
+        if ($2 !~ /^0x[0-9a-f]+$/) bad = 1
+        if ($3 !~ /^[0-9a-f]+$/ || length($3) != 8) bad = 1
+        if ($4 !~ /^[0-9a-f]+$/ || length($4) != 40) bad = 1
+        if (seen[$1]++) bad = 1
+        bytes = hex($2)
+        if (bytes < 0) bad = 1
+        total += bytes
+        count++
+    }
+    END {
+        if (bad || count < 1 || count > 64 || total < 0 || total > 16777216) exit 1
+    }
+    ' "$1"
+}
+
+# manifest_pld_free FILE: a board-logic PLD is not a runtime member.
+manifest_pld_free()
+{
+    ! awk '!/^[[:space:]]*#/ && NF > 0 { print tolower($1) }' "$1" |
+        grep -Eqx 'aboardplds|bboardplds|cboardplds|dboardplds|buf1|ioa1|prg1|rom1|sou1|dm620\.2a|lwio\.8i'
+}
+
+# manifests_shaped_ok SETS_DIR: all three manifests are four-column, bounded
+# and free of runtime-excluded PLD members.
+manifests_shaped_ok()
+{
+    for manifest in "$1"/ffight.txt "$1"/ghouls.txt "$1"/dino.txt; do
+        manifest_schema_ok "$manifest" || return 1
+        manifest_pld_free "$manifest" || return 1
+    done
+}
+
+# dino_capability_ok FILE: the dino row names the board capability it needs.
+dino_capability_ok()
+{
+    dino_row=$(rows "$1" | sed -n '3p')
+    printf '%s\n' "$dino_row" | grep -q 'QSound' &&
+        printf '%s\n' "$dino_row" | grep -q '12 MHz' &&
+        printf '%s\n' "$dino_row" | grep -q 'CPS_B_21_QS2'
+}
+
+# route_staged_ok FILE: a staged route is backed by a pass and no blocker.
+route_staged_ok()
+{
+    n=1
+    while test "$n" -le 4; do
+        if test "$(cell "$1" "$n" 9)" = staged; then
+            test "$(cell "$1" "$n" 6)" = pass || return 1
+            test "$(cell "$1" "$n" 7)" = none || return 1
+        fi
+        n=$((n + 1))
+    done
+}
+
 # refuse CASE PREDICATE...: run a predicate and require it to reject the file.
 refuse()
 {
@@ -258,11 +332,26 @@ observed_dated_ok "$matrix" || {
     exit 1
 }
 printf '%s\n' 'cps1 matrix observations dated'
-manifests_ok "$matrix" "$sets" 0 || {
+manifests_ok "$matrix" "$sets" 1 || {
     printf '%s\n' 'cps1 matrix disagrees with a manifest' >&2
     exit 1
 }
 printf '%s\n' 'cps1 matrix manifests agree'
+manifests_shaped_ok "$sets" || {
+    printf '%s\n' 'a cps1 manifest is malformed' >&2
+    exit 1
+}
+printf '%s\n' 'cps1 matrix manifests shaped'
+dino_capability_ok "$matrix" || {
+    printf '%s\n' 'cps1 matrix dino capability is incomplete' >&2
+    exit 1
+}
+printf '%s\n' 'cps1 matrix dino capability'
+route_staged_ok "$matrix" || {
+    printf '%s\n' 'cps1 matrix stages an unobserved route' >&2
+    exit 1
+}
+printf '%s\n' 'cps1 matrix staged routes backed'
 
 # Negative controls: each planted matrix defect must be refused.
 awk '
@@ -296,5 +385,26 @@ cp "$sets"/*.txt "$work/sets/"
 sed 's|0x10000|0x8000|' "$work/sets/ffight.txt" > "$work/sets/ffight-wrong.txt"
 mv "$work/sets/ffight-wrong.txt" "$work/sets/ffight.txt"
 refuse control-manifest-size manifests_ok "$matrix" "$work/sets" 0
+mkdir "$work/sets-size"
+cp "$sets"/*.txt "$work/sets-size/"
+sed '/^26\.10a /s|0x010000|0x008000|' "$work/sets-size/ghouls.txt" \
+    > "$work/sets-size/ghouls-wrong.txt"
+mv "$work/sets-size/ghouls-wrong.txt" "$work/sets-size/ghouls.txt"
+refuse manifest-wrong-size manifests_ok "$matrix" "$work/sets-size" 1
+mkdir "$work/sets-pld"
+cp "$sets"/*.txt "$work/sets-pld/"
+printf '%s\n' \
+    'aboardplds 0x0117 00000000 0000000000000000000000000000000000000000' \
+    >> "$work/sets-pld/ghouls.txt"
+refuse manifest-pld manifests_shaped_ok "$work/sets-pld"
+sed 's|QSound||g' "$matrix" > "$work/dino-capability.md"
+refuse dino-capability dino_capability_ok "$work/dino-capability.md"
+awk '
+    /^\| Ghouls/ {
+        sub(/\| not run \| — \| not probed \| deferred \|$/, "| not run | core-set-admission | not probed | staged |")
+    }
+    { print }
+' "$matrix" > "$work/route-staged.md"
+refuse route-staged route_staged_ok "$work/route-staged.md"
 
 printf '%s\n' 'cps1 matrix passed'
