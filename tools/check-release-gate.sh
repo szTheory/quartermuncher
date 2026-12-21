@@ -107,11 +107,25 @@ required_guard_ok()
         grep -qx '        run: test "$RESULT" = success' "$work/required"
 }
 
-# fast_job_ok FILE: the fast context cannot skip, rename itself or read a secret.
+# workflow_permissions FILE: the lines nested under the top-level permissions key.
+workflow_permissions()
+{
+    awk '
+        /^permissions:/ { on = 1; next }
+        on && /^[^ ]/ { on = 0 }
+        on && NF { print }
+    ' "$1"
+}
+
+# fast_job_ok FILE: the fast context cannot skip, rename itself, widen its
+# token, attach an environment, change its runner or read a secret.
 fast_job_ok()
 {
     job fast "$1" > "$work/fast"
-    grep -qx '    name: fast' "$work/fast" &&
+    test "$(workflow_permissions "$1")" = '  contents: read' &&
+        grep -qx '    name: fast' "$work/fast" &&
+        grep -qx '    runs-on: ubuntu-24.04' "$work/fast" &&
+        ! grep -qE '^    (environment|permissions):' "$work/fast" &&
         ! grep -qE '^[[:space:]]+if:' "$work/fast" &&
         ! grep -qE '^[[:space:]]*(strategy|matrix|secrets):' "$1" &&
         ! grep -qE '^[[:space:]]*pull_request_target:' "$1"
@@ -240,6 +254,24 @@ if fast_job_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused fast-job-secrets'
+sed 's/^  contents: read$/  contents: write/' "$fast_workflow" > "$work/broken.yml"
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a writable token on the fast job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-write-token'
+plant_after "$fast_workflow" '    runs-on: ubuntu-24.04' '    environment: production'
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted an environment on the fast job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-environment'
+sed 's/^    runs-on: ubuntu-24.04$/    runs-on: self-hosted/' "$fast_workflow" > "$work/broken.yml"
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a self-hosted fast runner' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-runner'
 
 # order_ok FILE: the gate step marks run cheapest-first in the literal order.
 order_ok()
