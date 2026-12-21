@@ -4,6 +4,8 @@
 # refuse other refs than main, and no gate workflow may ignore a failure.
 # This reads the committed layout of release.yml, not arbitrary YAML.
 set -eu
+# Numeric parsing and formatting must not follow a comma-decimal locale.
+export LC_ALL=C
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/quartermuncher-release-gate.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -55,7 +57,7 @@ for edit in 's/needs: \[linux, platforms\]/needs: [linux]/' '/release-verify.sh/
     fi
 done
 
-for name in release platform public-history fast; do
+for name in release platform public-history fast actionlint pr-title release-please; do
     workflow=$root/.github/workflows/$name.yml
     unmasked "$workflow" || {
         printf '%s.yml must not use continue-on-error\n' "$name" >&2
@@ -94,20 +96,66 @@ pr_trigger_ok()
         grep -qE '^[[:space:]]*(paths|paths-ignore|branches|branches-ignore):'
 }
 
-# required_guard_ok FILE: the aggregate job keeps exactly one if: always().
+# pr_title_types_ok FILE: the title check re-runs when the title is edited.
+pr_title_types_ok()
+{
+    grep -qx '    types: \[opened, edited, synchronize, reopened\]' "$1"
+}
+
+# required_guard_ok FILE: the aggregate job keeps exactly one if: always(),
+# depends on the Linux job, and turns a failed Linux result into a failure.
 required_guard_ok()
 {
     job required "$1" > "$work/required"
     test "$(grep -c '^    if:' "$work/required")" -eq 1 &&
-        grep -qx '    if: always()' "$work/required"
+        grep -qx '    if: always()' "$work/required" &&
+        ! grep -qE '^    name:' "$work/required" &&
+        grep -qx '    needs: \[private-paths\]' "$work/required" &&
+        grep -qxF '          RESULT: ${{ needs.private-paths.result }}' "$work/required" &&
+        grep -qx '        run: test "$RESULT" = success' "$work/required"
 }
 
-# fast_job_ok FILE: the fast context cannot skip, rename itself or read a secret.
+# workflow_permissions FILE: the lines nested under the top-level permissions key.
+workflow_permissions()
+{
+    awk '
+        /^permissions:/ { on = 1; next }
+        on && /^[^ ]/ { on = 0 }
+        on && NF { print }
+    ' "$1"
+}
+
+# linux_gate_ok FILE: the Linux job still runs the sanitizer, analyzer and
+# packaged-smoke forms of the canonical gate.
+linux_gate_ok()
+{
+    job private-paths "$1" > "$work/private-paths"
+    grep -qx '      - name: Run canonical source gate under sanitizers' "$work/private-paths" &&
+        grep -qxF '          QM_CHECK_SANITIZE: "1"' "$work/private-paths" &&
+        grep -qx '      - name: Analyze the canonical source gate with clang' "$work/private-paths" &&
+        grep -qx '          CC: clang' "$work/private-paths" &&
+        grep -qxF '          QM_CHECK_ANALYZE: "1"' "$work/private-paths" &&
+        grep -qx '      - name: Run canonical source gate and packaged smoke' "$work/private-paths" &&
+        grep -qx '          QM_CHECK_PREVIEW_DIR: dist' "$work/private-paths"
+}
+
+# context_names_ok ACTIONLINT PRTITLE: the required check names are unchanged.
+context_names_ok()
+{
+    job actionlint "$1" | grep -qx '    name: actionlint' &&
+        job conventional-pr-title "$2" | grep -qx '    name: Conventional PR Title'
+}
+
+# fast_job_ok FILE: the fast context cannot skip, rename itself, widen its
+# token, attach an environment, change its runner or read a secret.
 fast_job_ok()
 {
     job fast "$1" > "$work/fast"
-    grep -qx '    name: fast' "$work/fast" &&
-        ! grep -qE '^    if:' "$work/fast" &&
+    test "$(workflow_permissions "$1")" = '  contents: read' &&
+        grep -qx '    name: fast' "$work/fast" &&
+        grep -qx '    runs-on: ubuntu-24.04' "$work/fast" &&
+        ! grep -qE '^    (environment|permissions):' "$work/fast" &&
+        ! grep -qE '^[[:space:]]+if:' "$work/fast" &&
         ! grep -qE '^[[:space:]]*(strategy|matrix|secrets):' "$1" &&
         ! grep -qE '^[[:space:]]*pull_request_target:' "$1"
 }
@@ -134,13 +182,28 @@ required_guard_ok "$public_history_workflow" || {
     printf '%s\n' 'the required job must keep exactly one if: always()' >&2
     exit 1
 }
+pr_title_types_ok "$pr_title_workflow" || {
+    printf '%s\n' 'the PR title check must re-run on opened, edited, synchronize and reopened' >&2
+    exit 1
+}
 fast_job_ok "$fast_workflow" || {
     printf '%s\n' 'the fast job must keep name: fast and carry no if:, matrix or secret' >&2
     exit 1
 }
+linux_gate_ok "$public_history_workflow" || {
+    printf '%s\n' 'the Linux job no longer runs the sanitizer, analyzer and packaged-smoke forms' >&2
+    exit 1
+}
+context_names_ok "$actionlint_workflow" "$pr_title_workflow" || {
+    printf '%s\n' 'the required check context names changed' >&2
+    exit 1
+}
 printf '%s\n' 'no pull_request filters'
 printf '%s\n' 'required keeps always()'
+printf '%s\n' 'pr-title types'
 printf '%s\n' 'fast has no if/matrix/secrets'
+printf '%s\n' 'linux gate forms'
+printf '%s\n' 'required context names'
 
 # Negative controls: each planted trigger or job edit must be refused.
 plant_after "$actionlint_workflow" '  pull_request:' '    paths: [docs/**]'
@@ -179,6 +242,13 @@ if pr_trigger_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused missing-pull-request'
+awk '{ if ($0 == "    types: [opened, edited, synchronize, reopened]") $0 = "    types: [opened, synchronize, reopened]"; print }' \
+    "$pr_title_workflow" > "$work/broken.yml"
+if pr_title_types_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a PR title trigger without edited' >&2
+    exit 1
+fi
+printf '%s\n' 'refused pr-title-without-edited'
 sed '/^    if: always()$/d' "$public_history_workflow" > "$work/broken.yml"
 if required_guard_ok "$work/broken.yml"; then
     printf '%s\n' 'the control accepted a required job without always()' >&2
@@ -191,12 +261,37 @@ if required_guard_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused changed-always'
+awk '{ if ($0 == "        run: test \"$RESULT\" = success") $0 = "        run: true"; print }' \
+    "$public_history_workflow" > "$work/broken.yml"
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a required job that ignores the Linux result' >&2
+    exit 1
+fi
+printf '%s\n' 'refused required-ignores-result'
+sed '/^    needs: \[private-paths\]$/d' "$public_history_workflow" > "$work/broken.yml"
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a required job with no Linux dependency' >&2
+    exit 1
+fi
+printf '%s\n' 'refused required-without-needs'
+plant_after "$public_history_workflow" '  required:' '    name: linux-gate'
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a name: on the required job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused named-required-job'
 plant_after "$fast_workflow" '    name: fast' '    if: success()'
 if fast_job_ok "$work/broken.yml"; then
     printf '%s\n' 'the control accepted an if: on the fast job' >&2
     exit 1
 fi
 printf '%s\n' 'refused fast-job-if'
+plant_after "$fast_workflow" '      - name: Run the fast source gate' '        if: false'
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted an if: on the fast step' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-step-if'
 awk '/^    name: fast$/ {
         print
         print "    strategy:"
@@ -216,6 +311,41 @@ if fast_job_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused fast-job-secrets'
+sed 's/^  contents: read$/  contents: write/' "$fast_workflow" > "$work/broken.yml"
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a writable token on the fast job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-write-token'
+plant_after "$fast_workflow" '    runs-on: ubuntu-24.04' '    environment: production'
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted an environment on the fast job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-environment'
+sed 's/^    runs-on: ubuntu-24.04$/    runs-on: self-hosted/' "$fast_workflow" > "$work/broken.yml"
+if fast_job_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a self-hosted fast runner' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-job-runner'
+awk '
+    /^      - name: Analyze the canonical source gate with clang$/ { skip = 1 }
+    skip && /^        run: tools\/check.sh$/ { skip = 0; next }
+    !skip { print }
+' "$public_history_workflow" > "$work/broken.yml"
+if linux_gate_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a deleted analyzer step' >&2
+    exit 1
+fi
+printf '%s\n' 'refused deleted-analyzer-step'
+awk '{ if ($0 == "    name: actionlint") $0 = "    name: lint"; print }' \
+    "$actionlint_workflow" > "$work/broken.yml"
+if context_names_ok "$work/broken.yml" "$pr_title_workflow"; then
+    printf '%s\n' 'the control accepted a renamed actionlint context' >&2
+    exit 1
+fi
+printf '%s\n' 'refused renamed-actionlint-context'
 
 # order_ok FILE: the gate step marks run cheapest-first in the literal order.
 order_ok()
@@ -227,25 +357,38 @@ order_ok()
         /^step speed / { if (!p) p = NR }
         /^step mutation / { if (!m) m = NR }
         /^step long-digest / { if (!l) l = NR }
+        /^step witness-recipes / { if (!w) w = NR }
+        /^step analyzer / { if (!a) a = NR }
+        /^step bundle / { if (!g) g = NR }
         END {
-            exit !(s && c && u && p && m && l &&
-                s < c && c < u && u < p && p < m && m < l)
+            exit !(s && c && u && p && m && l && w && a && g &&
+                s < c && c < u && u < p && p < m && m < l && l < w && w < a && a < g)
         }
     ' "$1"
 }
 
-# subset_ok CHECK FASTYML: the fast subset stops before the speed floor, the
-# workflow selects it, and the workflow asserts the excluded steps did not run.
+# subset_ok CHECK FASTYML: the fast exit keeps its exact condition, sits after
+# the unit block and before the speed floor, the workflow selects it, and the
+# workflow asserts the unit block ran and the excluded steps did not.
 subset_ok()
 {
-    grep -q 'QM_CHECK_FAST' "$1" &&
-        grep -q 'fast subset complete' "$1" &&
+    grep -qF 'if [ "${QM_CHECK_FAST:-0}" = 1 ]; then' "$1" &&
+        grep -qF "'fast subset complete'" "$1" &&
         awk '
+            /^step compile / { if (!c) c = NR }
+            /^step unit / { if (!u) u = NR }
+            /fast subset complete/ { if (!x) x = NR }
             /^step speed / { speed = NR }
-            /fast subset complete/ { if (!complete) complete = NR }
-            END { exit !(complete && speed && complete < speed) }
+            /^step witness-recipes / { wr = NR }
+            /^step analyzer / { an = NR }
+            /^step bundle / { bundle = NR }
+            END {
+                exit !(c && u && x && speed && wr && an && bundle &&
+                    c < u && u < x && x < speed && speed < wr && wr < an && an < bundle)
+            }
         ' "$1" &&
         grep -qF 'QM_CHECK_FAST: "1"' "$2" &&
+        grep -qF '^step unit seconds=' "$2" &&
         grep -q 'excluded step' "$2"
 }
 
@@ -266,6 +409,18 @@ cpu_ok()
 }
 
 check_sh=$root/tools/check.sh
+# The fast mode must fail closed when combined with a form it cannot run.
+for mode in QM_CHECK_SANITIZE=1 QM_CHECK_ANALYZE=1 QM_CHECK_PREVIEW_DIR=dist; do
+    if env QM_CHECK_FAST=1 "$mode" sh "$check_sh" > "$work/contradiction" 2>&1; then
+        printf 'the fast mode accepted %s\n' "$mode" >&2
+        exit 1
+    fi
+    grep -q 'QM_CHECK_FAST cannot combine' "$work/contradiction" || {
+        printf 'the fast mode did not refuse %s with its diagnostic\n' "$mode" >&2
+        exit 1
+    }
+done
+printf '%s\n' 'refused fast-with-other-modes'
 order_ok "$check_sh" || {
     printf '%s\n' 'the gate steps are not in cheapest-first order' >&2
     exit 1
@@ -294,6 +449,16 @@ if order_ok "$work/broken.sh"; then
 fi
 printf '%s\n' 'refused step-order-swapped'
 awk '
+    /^step analyzer / { saved = $0; next }
+    /^step mutation / { print; print saved; next }
+    { print }
+' "$check_sh" > "$work/broken.sh"
+if order_ok "$work/broken.sh"; then
+    printf '%s\n' 'the control accepted an analyzer mark before the mutation controls' >&2
+    exit 1
+fi
+printf '%s\n' 'refused analyzer-before-mutation'
+awk '
     /fast subset complete/ { saved = $0; next }
     /^step speed / { print; print saved; next }
     { print }
@@ -303,6 +468,20 @@ if subset_ok "$work/broken.sh" "$fast_workflow"; then
     exit 1
 fi
 printf '%s\n' 'refused fast-exit-moved'
+awk '{ if ($0 == "if [ \"${QM_CHECK_FAST:-0}\" = 1 ]; then") $0 = "if [ \"${QM_CHECK_FAST:-0}\" = 0 ]; then"; print }' \
+    "$check_sh" > "$work/broken.sh"
+if subset_ok "$work/broken.sh" "$fast_workflow"; then
+    printf '%s\n' 'the control accepted an inverted fast-exit condition' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-exit-inverted'
+awk '{ print } $0 == "step compile \"$step_start\"" { print "if [ \"${QM_CHECK_FAST:-0}\" = 1 ]; then printf \"%s\\n\" \"fast subset complete\"; exit 0; fi" }' \
+    "$check_sh" > "$work/broken.sh"
+if subset_ok "$work/broken.sh" "$fast_workflow"; then
+    printf '%s\n' 'the control accepted a fast exit before the unit block' >&2
+    exit 1
+fi
+printf '%s\n' 'refused fast-exit-before-unit'
 sed 's|^times > "\$work/cpu-before"$|before=$(times)|' "$check_sh" > "$work/broken.sh"
 if cpu_ok "$work/broken.sh"; then
     printf '%s\n' 'the control accepted a subshell times reading' >&2
@@ -322,7 +501,7 @@ if cpu_ok "$work/broken.sh"; then
     exit 1
 fi
 printf '%s\n' 'refused removed-cpu-print'
-sed '/^    check_cpu_bound "\$long_cpu" "\$long_cpu_bound"/d' "$check_sh" > "$work/broken.sh"
+sed '/check_cpu_bound "\$long_cpu" "\$long_cpu_bound"/d' "$check_sh" > "$work/broken.sh"
 if cpu_ok "$work/broken.sh"; then
     printf '%s\n' 'the control accepted an unconsulted cpu bound' >&2
     exit 1
@@ -331,11 +510,14 @@ printf '%s\n' 'refused unenforced-cpu-bound'
 
 # baseline_ok DOCS SCRIPT: the Phase 34 baseline is recorded and honest.
 # The docs carry the exact heading, all three runner names, a CPU line per
-# platform, and one long-digest bound line per platform. Each declared
-# measured-cpu must equal the maximum of that platform's three table cells,
-# each bound must equal the executable case bound in the gate, and both must
-# reach ceil(1.5 * maximum). The script bound is read only from a column-0
-# case label, so a comment naming long_cpu_bound= cannot override it.
+# platform, a provenance CPU line per platform, and one long-digest bound line
+# per platform. Each declared measured-cpu must equal both the maximum of that
+# platform's three table cells and its provenance line; the baseline SHA must
+# equal every table SHA; each bound must equal the executable case bound in the
+# gate and the derived ceil(1.5 * maximum) (the documented Windows sentinel
+# excepted); and each recorded headroom must equal bound/measured-cpu at the
+# recorded precision. The script bound is read only from a column-0 case label,
+# so a comment naming long_cpu_bound= cannot override it.
 baseline_ok()
 {
     docs=$1
@@ -346,30 +528,24 @@ baseline_ok()
         grep -q '^| windows-2025 |' "$docs" &&
         grep -qE '^long authored digest cpu-seconds=[0-9]+([.][0-9]+)? \(' "$docs" &&
         awk '
-            /^long-digest bound: / {
-                h = ""
-                for (i = 1; i <= NF; i++) {
-                    if ($i ~ /^headroom=/) { split($i, a, "="); h = a[2] + 0 }
-                }
-                if (h == "" || h < 1.5) bad = 1
-                n++
-            }
-            END { exit !(!bad && n == 3) }
-        ' "$docs" &&
-        awk '
             FNR == NR {
-                if ($0 ~ /^\| (ubuntu-24\.04|macos-15|windows-2025) \|/) {
-                    nf = split($0, f, "|")
-                    lbl = f[2]
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", lbl)
-                    if (lbl == "ubuntu-24.04") k = "Linux"
-                    else if (lbl == "macos-15") k = "Darwin"
-                    else k = "Windows"
-                    cpu = f[11]
-                    gsub(/[[:space:]]/, "", cpu)
-                    if (cpu !~ /^[0-9]+([.][0-9]+)?$/) bad = 1
-                    else if (!(k in mx) || cpu + 0 > mx[k]) mx[k] = cpu + 0
-                    rows[k]++
+                if ($0 ~ /^baseline SHA=/) {
+                    split($0, a, "=")
+                    sha = a[2]
+                    next
+                }
+                if ($0 ~ /^long authored digest cpu-seconds=/) {
+                    v = $4
+                    sub(/^cpu-seconds=/, "", v)
+                    p = $5
+                    gsub(/[()]/, "", p)
+                    if (p == "ubuntu-24.04") k = "Linux"
+                    else if (p == "macos-15") k = "Darwin"
+                    else if (p == "windows-2025") k = "Windows"
+                    else bad = 1
+                    if (v !~ /^[0-9]+([.][0-9]+)?$/) bad = 1
+                    else prov[k] = v + 0
+                    pn++
                     next
                 }
                 if ($0 ~ /^long-digest bound: /) {
@@ -378,8 +554,26 @@ baseline_ok()
                     for (i = 4; i <= NF; i++) {
                         if ($i ~ /^measured-cpu=/) { split($i, a, "="); decl[lbl] = a[2] + 0 }
                         if ($i ~ /^bound=/) { split($i, a, "="); bd[lbl] = a[2] + 0 }
+                        if ($i ~ /^headroom=/) { split($i, a, "="); hr[lbl] = a[2] + 0 }
                     }
                     bn++
+                    next
+                }
+                if ($0 ~ /^\| (ubuntu-24\.04|macos-15|windows-2025) \|/) {
+                    split($0, f, "|")
+                    lbl = f[2]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", lbl)
+                    if (lbl == "ubuntu-24.04") k = "Linux"
+                    else if (lbl == "macos-15") k = "Darwin"
+                    else k = "Windows"
+                    rowsha = f[3]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", rowsha)
+                    if (rowsha != sha) bad = 1
+                    cpu = f[11]
+                    gsub(/[[:space:]]/, "", cpu)
+                    if (cpu !~ /^[0-9]+([.][0-9]+)?$/) bad = 1
+                    else if (!(k in mx) || cpu + 0 > mx[k]) mx[k] = cpu + 0
+                    rows[k]++
                     next
                 }
                 next
@@ -397,16 +591,25 @@ baseline_ok()
                 b["Windows"] = substr($0, RSTART + 15, RLENGTH - 15) + 0
             }
             END {
-                if (bad || bn != 3) exit 1
+                if (bad || bn != 3 || pn != 3) exit 1
                 split("Darwin Linux Windows", L, " ")
                 for (i = 1; i <= 3; i++) {
                     k = L[i]
-                    if (rows[k] < 3 || !(k in mx) || !(k in b) || !(k in decl) || !(k in bd)) exit 1
+                    if (rows[k] < 3 || !(k in mx) || !(k in b) || !(k in decl) ||
+                        !(k in bd) || !(k in prov) || !(k in hr)) exit 1
                     need = mx[k] * 1.5
                     need = (need > int(need)) ? int(need) + 1 : int(need)
-                    if (b[k] < need) exit 1
+                    expected = (k == "Windows") ? 86400 : need
+                    if (b[k] != expected) exit 1
                     if (decl[k] != mx[k]) exit 1
+                    if (prov[k] != mx[k]) exit 1
                     if (bd[k] != b[k]) exit 1
+                    ratio = bd[k] / decl[k]
+                    if (ratio >= 1000) eratio = int(ratio + 0.5)
+                    else eratio = int(ratio * 1000 + 0.5) / 1000
+                    diff = hr[k] - eratio
+                    if (diff < 0) diff = -diff
+                    if (diff > 0.0005) exit 1
                 }
                 exit 0
             }
@@ -415,7 +618,7 @@ baseline_ok()
 
 baseline_docs=$root/docs/maintainer-workflow.md
 baseline_ok "$baseline_docs" "$check_sh" || {
-    printf '%s\n' 'the Phase 34 baseline is missing or its bounds are not 1.5x the measured maximum' >&2
+    printf '%s\n' 'the Phase 34 baseline is missing, stale or inconsistent with its bounds' >&2
     exit 1
 }
 printf '%s\n' 'baseline recorded with 1.5x headroom'
@@ -439,12 +642,43 @@ if baseline_ok "$baseline_docs" "$work/check-lowered.sh"; then
     exit 1
 fi
 printf '%s\n' 'refused lowered-script-bound'
-sed 's/^\(long-digest bound: Windows measured-cpu=\)[0-9.]*/\1 1/' "$baseline_docs" > "$work/baseline-broken.md"
+awk '{ if ($0 ~ /^long-digest bound: Windows measured-cpu=/) sub(/measured-cpu=[0-9.]+/, "measured-cpu=0.015"); print }' \
+    "$baseline_docs" > "$work/baseline-broken.md"
 if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
     printf '%s\n' 'the control accepted an understated measured-cpu' >&2
     exit 1
 fi
 printf '%s\n' 'refused understated-measured-cpu'
+awk '{ if ($0 ~ /^baseline SHA=/) $0 = "baseline SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"; print }' \
+    "$baseline_docs" > "$work/baseline-broken.md"
+if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
+    printf '%s\n' 'the control accepted a stale baseline SHA' >&2
+    exit 1
+fi
+printf '%s\n' 'refused stale-baseline-sha'
+awk '
+    /^long-digest bound: Linux / {
+        decl = 0
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^measured-cpu=/) { split($i, a, "="); decl = a[2] + 0 }
+        }
+        if (decl > 0) {
+            ratio = 999999 / decl
+            if (ratio >= 1000) hr = int(ratio + 0.5)
+            else hr = int(ratio * 1000 + 0.5) / 1000
+            sub(/bound=[0-9]+/, "bound=999999")
+            sub(/headroom=[0-9.]+/, "headroom=" hr)
+        }
+    }
+    { print }
+' "$baseline_docs" > "$work/baseline-broken.md"
+awk '{ if ($0 ~ /^Linux\) long_cpu_bound=/) sub(/long_cpu_bound=[0-9]+/, "long_cpu_bound=999999"); print }' \
+    "$check_sh" > "$work/check-inflated.sh"
+if baseline_ok "$work/baseline-broken.md" "$work/check-inflated.sh"; then
+    printf '%s\n' 'the control accepted an inflated script bound' >&2
+    exit 1
+fi
+printf '%s\n' 'refused inflated-bound'
 
 # verify MACOS_SHA WINDOWS_SHA [REF]
 verify()

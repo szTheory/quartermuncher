@@ -218,12 +218,17 @@ The `fast` context is not required yet. The Phase 34 observation window closed
 with 2 of 5 pull requests, so the flip is the first step of Phase 37 (see
 [Observation window (Phase 34)](#observation-window-phase-34)).
 
-fast release-lane bootstrap=observed
+fast release-lane bootstrap=observed with RELEASE_PLEASE_TOKEN configured
 
 The bootstrap check read the open Release Please pull request #11 at head
 `21d1bf253e1ee1e8f739adf68e9bac9d691ec115`; its check runs include `fast`
-(run 50708384178, success, 32 s, `pull_request`), so the release lane can
-satisfy the context when the flip happens.
+(run 50708384178, success, 32 s, `pull_request`), so the release lane satisfied
+the context at that observation. The bootstrap job dispatches only
+`public-history.yml`, and `fast.yml` has no `workflow_dispatch`, so a
+`GITHUB_TOKEN` push to the Release Please branch produces no `fast` run. The
+observed `fast` run therefore implies `RELEASE_PLEASE_TOKEN` was configured.
+Configure it before the Phase 37 flip: without it, a Release Please pull
+request can never satisfy the required `fast` context.
 
 Required checks before the deferred flip (read 2026-12-21):
 
@@ -283,12 +288,14 @@ succeeded at the release commit. A missing or skipped gate fails the publish
 job, and no gate workflow may use `continue-on-error`. To recover, dispatch
 `Release` from `main` with the tag and the full release commit.
 
-`RELEASE_PLEASE_TOKEN` is optional. Set it to a fine-grained PAT with
-`contents: write`, `pull-requests: write` and `issues: write` so pushes to the
-Release Please branch trigger pull-request CI natively. Without it the
-workflow dispatches the Linux gate on the release branch, and the default
-`GITHUB_TOKEN` creates the draft release. No other repository secret is
-required, and no private media is used.
+`RELEASE_PLEASE_TOKEN` is optional while `fast` is not required. Set it to a
+fine-grained PAT with `contents: write`, `pull-requests: write` and
+`issues: write` so pushes to the Release Please branch trigger pull-request CI
+natively. Without it the workflow dispatches only the Linux gate on the release
+branch, and the default `GITHUB_TOKEN` creates the draft release. It becomes
+required before the Phase 37 `fast` flip: `fast.yml` has no
+`workflow_dispatch`, so a `GITHUB_TOKEN` push cannot produce the `fast`
+context. No other repository secret is required, and no private media is used.
 
 The first Release Please run uses the `bootstrap-sha` in
 `release-please-config.json` (the v0.1.0-preview.1 tag commit) and the manifest

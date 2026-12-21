@@ -32,8 +32,9 @@ jobs:
           set -e
           cat fast.log
           test "$status" -eq 0
-          if grep -qE '^(mutant [^ ]+ (caught|survived)|sound bypass refused|four-voice bypass refused|speed floor |long authored digest |analyzer sound coverage passed|reference recipe |audio reference recipe |authored positive matched|authored, not MAME)' fast.log; then
+          if grep -qE '^(step (speed|mutation|long-digest|witness-recipes|analyzer|bundle) seconds=|mutant [^ ]+ (caught|survived)|sound bypass refused|four-voice bypass refused|speed floor |long authored digest |analyzer sound coverage passed|reference recipe |audio reference recipe |authored positive matched|bundle complete)' fast.log; then
             echo "::error::the fast job ran an excluded step"
             exit 1
           fi
           grep -q '^fast subset complete' fast.log
+          grep -q '^step unit seconds=' fast.log

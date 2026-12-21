@@ -1,6 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 set -eu
+# Numeric parsing and formatting must not follow a comma-decimal locale.
+export LC_ALL=C
+# The fast mode cannot stand in for a form it does not run.
+if [ "${QM_CHECK_FAST:-0}" = 1 ] &&
+    { [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ] || [ -n "${QM_CHECK_PREVIEW_DIR:-}" ]; }; then
+    printf '%s\n' 'QM_CHECK_FAST cannot combine with sanitizer, analyzer or preview mode' >&2
+    exit 1
+fi
 cd "$(git rev-parse --show-toplevel)"
 gate_start=$(date +%s)
 # step NAME START: print one group's wall time as a parseable mark.
@@ -37,7 +45,8 @@ times_delta()
 
 check_cpu_bound()
 {
-    awk -v cpu="$1" -v bound="$2" 'BEGIN { exit !(cpu <= bound) }'
+    awk -v cpu="$1" -v bound="$2" \
+        'BEGIN { exit !(cpu ~ /^[0-9]+([.][0-9]+)?$/ && cpu > 0 && cpu <= bound) }'
 }
 step_start=$(date +%s)
 tools/check-public-tree.sh --index
@@ -90,6 +99,11 @@ check_cpu_bound 1 2 ||
     { printf 'cpu bound control rejected a value under the bound\n' >&2; exit 1; }
 if check_cpu_bound 3 2; then
     printf 'cpu bound control accepted a value over the bound\n' >&2
+    exit 1
+fi
+# An empty or zero value is a parse failure, not a fast run.
+if check_cpu_bound '' 2 || check_cpu_bound 0.000 2; then
+    printf 'cpu bound control accepted an unparsed value\n' >&2
     exit 1
 fi
 printf '%s\n' 'cpu bound control passed'
@@ -443,8 +457,12 @@ MINGW*|MSYS*) long_cpu_bound=86400 ;; # MSYS2 times omits the native child's CPU
 *) long_cpu_bound=86400 ;; # unknown platform: non-restrictive sentinel
     esac
     long_cpu_bound=${QM_LONG_DIGEST_CPU_BOUND:-$long_cpu_bound}
-    check_cpu_bound "$long_cpu" "$long_cpu_bound" ||
-        { printf 'long authored digest cpu bound exceeded: cpu=%s bound=%s\n' "$long_cpu" "$long_cpu_bound" >&2; exit 1; }
+    if ! check_cpu_bound "$long_cpu" "$long_cpu_bound"; then
+        printf 'long authored digest cpu bound failed: cpu=%s bound=%s\n' "$long_cpu" "$long_cpu_bound" >&2
+        printf 'times before: %s\n' "$(cat "$work/cpu-before")" >&2
+        printf 'times after: %s\n' "$(cat "$work/cpu-after")" >&2
+        exit 1
+    fi
     cmp long-digest-a long-digest-b
     printf '%s\n' 'long authored digest stable'
 fi
@@ -544,6 +562,7 @@ step_start=$(date +%s)
 if [ -n "$preview_output" ]; then
     cd "$source_root"
     tools/preview-linux.sh "$preview_output"
+    printf '%s\n' 'bundle complete'
 fi
 step bundle "$step_start"
 printf 'gate seconds=%s\n' "$(( $(date +%s) - gate_start ))"
