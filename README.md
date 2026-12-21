@@ -24,5 +24,6 @@ gain. A scripted libretro harness checked
 the route against reference pixels at declared checkpoints, and a long-play
 probe holds the route for at least three emulated minutes with no fault. The
 source at 0.1.0-preview.4 is published as a prerelease.
+This candidate is not published.
 The automated RetroArch checks use synthetic key events in an emulated Linux
 container; see [retail admission](docs/retail-admission.md).
