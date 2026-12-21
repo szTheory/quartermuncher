@@ -63,6 +63,7 @@ On the maintainer's macOS arm64 host (Apple clang 21.0.0):
 - analyzer form (maintainer host): 71 s
 
 decision: long digest run once in the correctness forms
+long-digest bound decision: cpu-seconds, wall informational, job timeout is the hang guard
 fast job scope: static, compile and unit only; excludes the speed floor, mutation controls, long digest, witness and recipes, analyzer and bundle
 
 The `Release Please` job runs only on `main` and does not sit in front of the
@@ -105,6 +106,21 @@ long authored digest cpu-seconds=0.030 (windows-2025)
 | windows-2025 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 6 | 1 | 23 | 21 | 23 | 34 | 129 | 0.015 | 159 | https://github.com/szTheory/quartermuncher/actions/runs/50702880404 |
 | windows-2025 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 9 | 2 | 36 | 26 | 37 | 61 | 204 | 0.030 | 242 | https://github.com/szTheory/quartermuncher/actions/runs/50703820785 |
 | windows-2025 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 11 | 2 | 43 | 27 | 39 | 60 | 218 | 0.015 | 261 | https://github.com/szTheory/quartermuncher/actions/runs/50704785968 |
+
+The long-digest CPU bound is each platform's maximum measured CPU with 1.5x
+headroom, rounded up to a whole CPU-second. The wall time stays printed for
+information; the job timeout is the hang guard.
+
+long-digest bound: Linux measured-cpu=46.980 bound=71 headroom=1.511
+long-digest bound: Darwin measured-cpu=38.073 bound=58 headroom=1.523
+long-digest bound: Windows measured-cpu=0.030 bound=86400 headroom=2880000
+
+The Windows measurement is the MSYS2 shell's own CPU, not the digest's: MSYS2
+`times` does not account for a native Windows child process, so the digest
+reports 0.015-0.030 CPU-seconds against 34-61 s wall. A one-second bound from
+that value would fail a correct change as soon as child accounting works, so
+the Windows case keeps the non-restrictive 86400-second sentinel and the job
+timeout remains the hang guard.
 
 ## Pull requests and branch protection
 
