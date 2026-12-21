@@ -182,6 +182,20 @@ contingency was needed and the full gate still runs every test.
 
 scratch PR 15 closed; branch scratch/phase-34-broken-claim deleted
 
+### Pull requests observed so far
+
+Only two non-scratch pull requests ran the fast job on `pull_request` before
+phase close. Pull request #12 predates `fast.yml`, and the Release Please pull
+request #11 is held for Phase 37 and is used as the release-lane bootstrap, not
+as a feature-change sample.
+
+| PR | Head SHA | Run | Context | Event | Seconds | Conclusion |
+|----|----------|-----|---------|-------|---------|------------|
+| PR #13 | 4ef3087072ed9923bfe7a2b90d8e5a1db84d0a94 | https://github.com/szTheory/quartermuncher/actions/runs/50694786592 | fast | pull_request | 41 | success |
+| PR #14 | 56fdf77ad9c574822156106c5ebcf69336f5c5e4 | https://github.com/szTheory/quartermuncher/actions/runs/50707105507 | fast | pull_request | 36 | success |
+
+observation window deferred to Phase 37: 2 of 5 PRs
+
 ## Pull requests and branch protection
 
 Changes land through a pull request against `main` with a Conventional Commit
