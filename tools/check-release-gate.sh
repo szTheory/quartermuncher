@@ -423,11 +423,14 @@ printf '%s\n' 'refused unenforced-cpu-bound'
 
 # baseline_ok DOCS SCRIPT: the Phase 34 baseline is recorded and honest.
 # The docs carry the exact heading, all three runner names, a CPU line per
-# platform, and one long-digest bound line per platform. Each declared
-# measured-cpu must equal the maximum of that platform's three table cells,
-# each bound must equal the executable case bound in the gate, and both must
-# reach ceil(1.5 * maximum). The script bound is read only from a column-0
-# case label, so a comment naming long_cpu_bound= cannot override it.
+# platform, a provenance CPU line per platform, and one long-digest bound line
+# per platform. Each declared measured-cpu must equal both the maximum of that
+# platform's three table cells and its provenance line; the baseline SHA must
+# equal every table SHA; each bound must equal the executable case bound in the
+# gate and the derived ceil(1.5 * maximum) (the documented Windows sentinel
+# excepted); and each recorded headroom must equal bound/measured-cpu at the
+# recorded precision. The script bound is read only from a column-0 case label,
+# so a comment naming long_cpu_bound= cannot override it.
 baseline_ok()
 {
     docs=$1
@@ -438,30 +441,24 @@ baseline_ok()
         grep -q '^| windows-2025 |' "$docs" &&
         grep -qE '^long authored digest cpu-seconds=[0-9]+([.][0-9]+)? \(' "$docs" &&
         awk '
-            /^long-digest bound: / {
-                h = ""
-                for (i = 1; i <= NF; i++) {
-                    if ($i ~ /^headroom=/) { split($i, a, "="); h = a[2] + 0 }
-                }
-                if (h == "" || h < 1.5) bad = 1
-                n++
-            }
-            END { exit !(!bad && n == 3) }
-        ' "$docs" &&
-        awk '
             FNR == NR {
-                if ($0 ~ /^\| (ubuntu-24\.04|macos-15|windows-2025) \|/) {
-                    nf = split($0, f, "|")
-                    lbl = f[2]
-                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", lbl)
-                    if (lbl == "ubuntu-24.04") k = "Linux"
-                    else if (lbl == "macos-15") k = "Darwin"
-                    else k = "Windows"
-                    cpu = f[11]
-                    gsub(/[[:space:]]/, "", cpu)
-                    if (cpu !~ /^[0-9]+([.][0-9]+)?$/) bad = 1
-                    else if (!(k in mx) || cpu + 0 > mx[k]) mx[k] = cpu + 0
-                    rows[k]++
+                if ($0 ~ /^baseline SHA=/) {
+                    split($0, a, "=")
+                    sha = a[2]
+                    next
+                }
+                if ($0 ~ /^long authored digest cpu-seconds=/) {
+                    v = $4
+                    sub(/^cpu-seconds=/, "", v)
+                    p = $5
+                    gsub(/[()]/, "", p)
+                    if (p == "ubuntu-24.04") k = "Linux"
+                    else if (p == "macos-15") k = "Darwin"
+                    else if (p == "windows-2025") k = "Windows"
+                    else bad = 1
+                    if (v !~ /^[0-9]+([.][0-9]+)?$/) bad = 1
+                    else prov[k] = v + 0
+                    pn++
                     next
                 }
                 if ($0 ~ /^long-digest bound: /) {
@@ -470,8 +467,26 @@ baseline_ok()
                     for (i = 4; i <= NF; i++) {
                         if ($i ~ /^measured-cpu=/) { split($i, a, "="); decl[lbl] = a[2] + 0 }
                         if ($i ~ /^bound=/) { split($i, a, "="); bd[lbl] = a[2] + 0 }
+                        if ($i ~ /^headroom=/) { split($i, a, "="); hr[lbl] = a[2] + 0 }
                     }
                     bn++
+                    next
+                }
+                if ($0 ~ /^\| (ubuntu-24\.04|macos-15|windows-2025) \|/) {
+                    split($0, f, "|")
+                    lbl = f[2]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", lbl)
+                    if (lbl == "ubuntu-24.04") k = "Linux"
+                    else if (lbl == "macos-15") k = "Darwin"
+                    else k = "Windows"
+                    rowsha = f[3]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", rowsha)
+                    if (rowsha != sha) bad = 1
+                    cpu = f[11]
+                    gsub(/[[:space:]]/, "", cpu)
+                    if (cpu !~ /^[0-9]+([.][0-9]+)?$/) bad = 1
+                    else if (!(k in mx) || cpu + 0 > mx[k]) mx[k] = cpu + 0
+                    rows[k]++
                     next
                 }
                 next
@@ -489,16 +504,25 @@ baseline_ok()
                 b["Windows"] = substr($0, RSTART + 15, RLENGTH - 15) + 0
             }
             END {
-                if (bad || bn != 3) exit 1
+                if (bad || bn != 3 || pn != 3) exit 1
                 split("Darwin Linux Windows", L, " ")
                 for (i = 1; i <= 3; i++) {
                     k = L[i]
-                    if (rows[k] < 3 || !(k in mx) || !(k in b) || !(k in decl) || !(k in bd)) exit 1
+                    if (rows[k] < 3 || !(k in mx) || !(k in b) || !(k in decl) ||
+                        !(k in bd) || !(k in prov) || !(k in hr)) exit 1
                     need = mx[k] * 1.5
                     need = (need > int(need)) ? int(need) + 1 : int(need)
-                    if (b[k] < need) exit 1
+                    expected = (k == "Windows") ? 86400 : need
+                    if (b[k] != expected) exit 1
                     if (decl[k] != mx[k]) exit 1
+                    if (prov[k] != mx[k]) exit 1
                     if (bd[k] != b[k]) exit 1
+                    ratio = bd[k] / decl[k]
+                    if (ratio >= 1000) eratio = int(ratio + 0.5)
+                    else eratio = int(ratio * 1000 + 0.5) / 1000
+                    diff = hr[k] - eratio
+                    if (diff < 0) diff = -diff
+                    if (diff > 0.0005) exit 1
                 }
                 exit 0
             }
@@ -507,7 +531,7 @@ baseline_ok()
 
 baseline_docs=$root/docs/maintainer-workflow.md
 baseline_ok "$baseline_docs" "$check_sh" || {
-    printf '%s\n' 'the Phase 34 baseline is missing or its bounds are not 1.5x the measured maximum' >&2
+    printf '%s\n' 'the Phase 34 baseline is missing, stale or inconsistent with its bounds' >&2
     exit 1
 }
 printf '%s\n' 'baseline recorded with 1.5x headroom'
@@ -531,12 +555,29 @@ if baseline_ok "$baseline_docs" "$work/check-lowered.sh"; then
     exit 1
 fi
 printf '%s\n' 'refused lowered-script-bound'
-sed 's/^\(long-digest bound: Windows measured-cpu=\)[0-9.]*/\1 1/' "$baseline_docs" > "$work/baseline-broken.md"
+awk '{ if ($0 ~ /^long-digest bound: Windows measured-cpu=/) sub(/measured-cpu=[0-9.]+/, "measured-cpu=0.015"); print }' \
+    "$baseline_docs" > "$work/baseline-broken.md"
 if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
     printf '%s\n' 'the control accepted an understated measured-cpu' >&2
     exit 1
 fi
 printf '%s\n' 'refused understated-measured-cpu'
+awk '{ if ($0 == "baseline SHA=eaaa0da0135cfcbda407ebf5a2961fd072909dd0") $0 = "baseline SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"; print }' \
+    "$baseline_docs" > "$work/baseline-broken.md"
+if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
+    printf '%s\n' 'the control accepted a stale baseline SHA' >&2
+    exit 1
+fi
+printf '%s\n' 'refused stale-baseline-sha'
+awk '{ if ($0 == "long-digest bound: Linux measured-cpu=46.980 bound=71 headroom=1.511") $0 = "long-digest bound: Linux measured-cpu=46.980 bound=999999 headroom=21285.632"; print }' \
+    "$baseline_docs" > "$work/baseline-broken.md"
+awk '{ if ($0 ~ /^Linux\) long_cpu_bound=71 /) $0 = "Linux) long_cpu_bound=999999 ;; # inflated"; print }' \
+    "$check_sh" > "$work/check-inflated.sh"
+if baseline_ok "$work/baseline-broken.md" "$work/check-inflated.sh"; then
+    printf '%s\n' 'the control accepted an inflated script bound' >&2
+    exit 1
+fi
+printf '%s\n' 'refused inflated-bound'
 
 # verify MACOS_SHA WINDOWS_SHA [REF]
 verify()
