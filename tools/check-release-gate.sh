@@ -303,9 +303,12 @@ order_ok()
         /^step speed / { if (!p) p = NR }
         /^step mutation / { if (!m) m = NR }
         /^step long-digest / { if (!l) l = NR }
+        /^step witness-recipes / { if (!w) w = NR }
+        /^step analyzer / { if (!a) a = NR }
+        /^step bundle / { if (!g) g = NR }
         END {
-            exit !(s && c && u && p && m && l &&
-                s < c && c < u && u < p && p < m && m < l)
+            exit !(s && c && u && p && m && l && w && a && g &&
+                s < c && c < u && u < p && p < m && m < l && l < w && w < a && a < g)
         }
     ' "$1"
 }
@@ -322,7 +325,13 @@ subset_ok()
             /^step unit / { if (!u) u = NR }
             /fast subset complete/ { if (!x) x = NR }
             /^step speed / { speed = NR }
-            END { exit !(c && u && x && speed && c < u && u < x && x < speed) }
+            /^step witness-recipes / { wr = NR }
+            /^step analyzer / { an = NR }
+            /^step bundle / { bundle = NR }
+            END {
+                exit !(c && u && x && speed && wr && an && bundle &&
+                    c < u && u < x && x < speed && speed < wr && wr < an && an < bundle)
+            }
         ' "$1" &&
         grep -qF 'QM_CHECK_FAST: "1"' "$2" &&
         grep -qF '^step unit seconds=' "$2" &&
@@ -385,6 +394,16 @@ if order_ok "$work/broken.sh"; then
     exit 1
 fi
 printf '%s\n' 'refused step-order-swapped'
+awk '
+    /^step analyzer / { saved = $0; next }
+    /^step mutation / { print; print saved; next }
+    { print }
+' "$check_sh" > "$work/broken.sh"
+if order_ok "$work/broken.sh"; then
+    printf '%s\n' 'the control accepted an analyzer mark before the mutation controls' >&2
+    exit 1
+fi
+printf '%s\n' 'refused analyzer-before-mutation'
 awk '
     /fast subset complete/ { saved = $0; next }
     /^step speed / { print; print saved; next }

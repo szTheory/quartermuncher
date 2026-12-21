@@ -562,6 +562,7 @@ step_start=$(date +%s)
 if [ -n "$preview_output" ]; then
     cd "$source_root"
     tools/preview-linux.sh "$preview_output"
+    printf '%s\n' 'bundle complete'
 fi
 step bundle "$step_start"
 printf 'gate seconds=%s\n' "$(( $(date +%s) - gate_start ))"
