@@ -214,6 +214,29 @@ enforce this, so check it after any repository migration:
 - Do not enable auto-merge for the Release Please pull request. Merging it is
   the milestone-boundary decision; see [Release](#release).
 
+The `fast` context is not required yet. The Phase 34 observation window closed
+with 2 of 5 pull requests, so the flip is the first step of Phase 37 (see
+[Observation window (Phase 34)](#observation-window-phase-34)).
+
+fast release-lane bootstrap=observed
+
+The bootstrap check read the open Release Please pull request #11 at head
+`21d1bf253e1ee1e8f739adf68e9bac9d691ec115`; its check runs include `fast`
+(run 50708384178, success, 32 s, `pull_request`), so the release lane can
+satisfy the context when the flip happens.
+
+Required checks before the deferred flip (read 2026-12-21):
+
+{"strict":true,"contexts":["required","actionlint","Conventional PR Title"],"checks":[{"app_id":15368,"context":"required"},{"app_id":null,"context":"actionlint"},{"app_id":null,"context":"Conventional PR Title"}]}
+
+Proposed Phase 37 PATCH body (not sent; the owner confirms it before the
+Phase 37 flip):
+
+{"strict":true,"checks":[{"context":"required","app_id":15368},{"context":"actionlint","app_id":-1},{"context":"Conventional PR Title","app_id":-1},{"context":"fast","app_id":15368}]}
+
+No PATCH was sent in Phase 34. The proposal preserves every existing context
+and `strict: true`; `fast` is the only addition.
+
 A repository administrator may keep a bypass for an emergency. Record the
 reason on the release when it is used. The `Release` workflow remains the only
 publishing path.
