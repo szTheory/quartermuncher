@@ -66,6 +66,10 @@ decision: long digest run once in the correctness forms
 long-digest bound decision: cpu-seconds, wall informational, job timeout is the hang guard
 fast job scope: static, compile and unit only; excludes the speed floor, mutation controls, long digest, witness and recipes, analyzer and bundle
 
+The static step installs `libxml2-utils` for `xmllint` and runs
+`tools/check-es-de.sh`, which validates the shipped ES-DE fragment, the
+append-config, both archive member lists and the guide identity.
+
 The `Release Please` job runs only on `main` and does not sit in front of the
 Linux gate. `actionlint` and `Conventional PR Title` are separate pull-request
 jobs; neither extends the Linux job's critical path. The release publish job
