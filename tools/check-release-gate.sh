@@ -125,6 +125,27 @@ workflow_permissions()
     ' "$1"
 }
 
+# linux_gate_ok FILE: the Linux job still runs the sanitizer, analyzer and
+# packaged-smoke forms of the canonical gate.
+linux_gate_ok()
+{
+    job private-paths "$1" > "$work/private-paths"
+    grep -qx '      - name: Run canonical source gate under sanitizers' "$work/private-paths" &&
+        grep -qxF '          QM_CHECK_SANITIZE: "1"' "$work/private-paths" &&
+        grep -qx '      - name: Analyze the canonical source gate with clang' "$work/private-paths" &&
+        grep -qx '          CC: clang' "$work/private-paths" &&
+        grep -qxF '          QM_CHECK_ANALYZE: "1"' "$work/private-paths" &&
+        grep -qx '      - name: Run canonical source gate and packaged smoke' "$work/private-paths" &&
+        grep -qx '          QM_CHECK_PREVIEW_DIR: dist' "$work/private-paths"
+}
+
+# context_names_ok ACTIONLINT PRTITLE: the required check names are unchanged.
+context_names_ok()
+{
+    job actionlint "$1" | grep -qx '    name: actionlint' &&
+        job conventional-pr-title "$2" | grep -qx '    name: Conventional PR Title'
+}
+
 # fast_job_ok FILE: the fast context cannot skip, rename itself, widen its
 # token, attach an environment, change its runner or read a secret.
 fast_job_ok()
@@ -169,10 +190,20 @@ fast_job_ok "$fast_workflow" || {
     printf '%s\n' 'the fast job must keep name: fast and carry no if:, matrix or secret' >&2
     exit 1
 }
+linux_gate_ok "$public_history_workflow" || {
+    printf '%s\n' 'the Linux job no longer runs the sanitizer, analyzer and packaged-smoke forms' >&2
+    exit 1
+}
+context_names_ok "$actionlint_workflow" "$pr_title_workflow" || {
+    printf '%s\n' 'the required check context names changed' >&2
+    exit 1
+}
 printf '%s\n' 'no pull_request filters'
 printf '%s\n' 'required keeps always()'
 printf '%s\n' 'pr-title types'
 printf '%s\n' 'fast has no if/matrix/secrets'
+printf '%s\n' 'linux gate forms'
+printf '%s\n' 'required context names'
 
 # Negative controls: each planted trigger or job edit must be refused.
 plant_after "$actionlint_workflow" '  pull_request:' '    paths: [docs/**]'
@@ -243,6 +274,12 @@ if required_guard_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused required-without-needs'
+plant_after "$public_history_workflow" '  required:' '    name: linux-gate'
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a name: on the required job' >&2
+    exit 1
+fi
+printf '%s\n' 'refused named-required-job'
 plant_after "$fast_workflow" '    name: fast' '    if: success()'
 if fast_job_ok "$work/broken.yml"; then
     printf '%s\n' 'the control accepted an if: on the fast job' >&2
@@ -292,6 +329,23 @@ if fast_job_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused fast-job-runner'
+awk '
+    /^      - name: Analyze the canonical source gate with clang$/ { skip = 1 }
+    skip && /^        run: tools\/check.sh$/ { skip = 0; next }
+    !skip { print }
+' "$public_history_workflow" > "$work/broken.yml"
+if linux_gate_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a deleted analyzer step' >&2
+    exit 1
+fi
+printf '%s\n' 'refused deleted-analyzer-step'
+awk '{ if ($0 == "    name: actionlint") $0 = "    name: lint"; print }' \
+    "$actionlint_workflow" > "$work/broken.yml"
+if context_names_ok "$work/broken.yml" "$pr_title_workflow"; then
+    printf '%s\n' 'the control accepted a renamed actionlint context' >&2
+    exit 1
+fi
+printf '%s\n' 'refused renamed-actionlint-context'
 
 # order_ok FILE: the gate step marks run cheapest-first in the literal order.
 order_ok()
