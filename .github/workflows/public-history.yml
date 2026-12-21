@@ -52,7 +52,7 @@ jobs:
       - name: Install the preview test frontend
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends retroarch xvfb xauth libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends retroarch xvfb xauth libgl1-mesa-dri libxml2-utils
       - name: Run canonical source gate under sanitizers
         env:
           QM_CHECK_SANITIZE: "1"
