@@ -131,21 +131,55 @@ claim_free_ok()
     ! rows "$1" | grep -Eiq '(^|[^A-Za-z0-9_])(support|supported|works|boot|boots|booted|playable|screen|reached)([^A-Za-z0-9_]|$)'
 }
 
-# observed_dated_ok FILE: any row that is not "not run" has a dated Observed
-# line carrying the four observation tokens.
-observed_dated_ok()
+# observed_rows FILE: the number of rows whose Validation is not "not run".
+observed_rows()
 {
-    if rows "$1" | awk -F'|' '{
-            value = $7
-            gsub(/^[[:space:]]+/, "", value)
-            gsub(/[[:space:]]+$/, "", value)
-            if (value != "not run") found = 1
+    rows "$1" | awk -F'|' '{
+        value = $7
+        gsub(/^[[:space:]]+/, "", value)
+        gsub(/[[:space:]]+$/, "", value)
+        if (value != "not run") count++
+    }
+    END { print count + 0 }'
+}
+
+# observation_ok FILE: an observed row has a dated Observed line; every such
+# line carries the four observation tokens and no other key=value token, names
+# no path, and never records a staged route without a reached screen.
+observation_ok()
+{
+    expected=$(observed_rows "$1")
+    awk -v expected="$expected" '
+    function value_of(line, key,    value) {
+        if (!match(line, key "[^ ]*")) return ""
+        value = substr(line, RSTART + length(key), RLENGTH - length(key))
+        sub(/[.,;:)]+$/, "", value)
+        return value
+    }
+    /^Observed:/ {
+        count++
+        validation_seen = 0
+        blocker_seen = 0
+        screen_seen = 0
+        route_seen = 0
+        if ($0 !~ /^Observed: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] /) bad = 1
+        rest = $0
+        while (match(rest, /[A-Za-z][A-Za-z0-9_-]*=/)) {
+            key = substr(rest, RSTART, RLENGTH)
+            if (key == "validation=") validation_seen = 1
+            else if (key == "blocker=") blocker_seen = 1
+            else if (key == "screen=") screen_seen = 1
+            else if (key == "route=") route_seen = 1
+            else bad = 1
+            rest = substr(rest, RSTART + RLENGTH)
         }
-        END { exit !found }'; then
-        grep -qE '^Observed: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] .*validation=[^ ]+ blocker=[^ ]+ screen=[^ ]+ route=[^ ]+' "$1"
-    else
-        return 0
-    fi
+        if (!(validation_seen && blocker_seen && screen_seen && route_seen)) bad = 1
+        if ($0 ~ /(^|[^A-Za-z0-9._-])\/(Users|home)\//) bad = 1
+        if ($0 ~ /(^|[[:space:](])\/[A-Za-z0-9._-]/) bad = 1
+        if (value_of($0, "route=") == "staged" && value_of($0, "screen=") != "yes") bad = 1
+    }
+    END { if (bad || count < expected) exit 1 }
+    ' "$1"
 }
 
 # manifest_count FILE: the number of non-comment manifest rows.
@@ -327,8 +361,8 @@ claim_free_ok "$matrix" || {
     exit 1
 }
 printf '%s\n' 'cps1 matrix claim-free'
-observed_dated_ok "$matrix" || {
-    printf '%s\n' 'cps1 matrix observation is undated' >&2
+observation_ok "$matrix" || {
+    printf '%s\n' 'cps1 matrix observation rejected' >&2
     exit 1
 }
 printf '%s\n' 'cps1 matrix observations dated'
@@ -380,6 +414,21 @@ awk -v first="$first_row" -v second="$second_row" '
 refuse order-swap row_order_ok "$work/order-swap.md"
 sed 's|not probed|unknown|' "$matrix" > "$work/frontend-value.md"
 refuse frontend-value vocabulary_ok "$work/frontend-value.md"
+sed 's|^Observed: [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] |Observed: |' \
+    "$matrix" > "$work/observation-undated.md"
+refuse observation-undated observation_ok "$work/observation-undated.md"
+grep -v '^Observed: ' "$matrix" > "$work/observation-missing.md"
+refuse observation-missing observation_ok "$work/observation-missing.md"
+observation_path=$(printf '/%s/probe' tmp)
+sed "s|owner session|owner session at $observation_path|" \
+    "$matrix" > "$work/observation-path.md"
+refuse observation-path observation_ok "$work/observation-path.md"
+sed 's|route=qualified|route=staged|; s|screen=yes|screen=no|' \
+    "$matrix" > "$work/observation-staged-screen.md"
+refuse observation-staged-screen observation_ok "$work/observation-staged-screen.md"
+sed 's|owner session|owner session detail=count|' \
+    "$matrix" > "$work/observation-extra-token.md"
+refuse observation-extra-token observation_ok "$work/observation-extra-token.md"
 mkdir "$work/sets"
 cp "$sets"/*.txt "$work/sets/"
 sed 's|0x10000|0x8000|' "$work/sets/ffight.txt" > "$work/sets/ffight-wrong.txt"
