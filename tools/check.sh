@@ -426,18 +426,21 @@ printf 'long authored digest seconds=%s\n' "$long_seconds"
 long_cpu=$(times_delta "$work/cpu-before" "$work/cpu-after")
 printf 'long authored digest cpu-seconds=%s\n' "$long_cpu"
 # Sanitizer and analyzer builds measure correctness, not rate, so the bound is
-# not applied there. The default form is bounded by CPU time: 86400 is a
-# provisional non-restrictive sentinel per platform until plan 03 records the
-# measured value, and the job timeout remains the hang guard.
+# not applied there. The default form is bounded by CPU time per platform: each
+# value is ceil(1.5 * the maximum of three measured default-form repeats at one
+# SHA, recorded in docs/maintainer-workflow.md). The wall time stays printed for
+# information and the job timeout, not this bound, is the hang guard. MSYS2
+# `times` does not account for a native Windows child process, so the Windows
+# case keeps the non-restrictive sentinel.
 if [ "$correctness_form" = 1 ]; then
     printf '%s\n' 'long authored digest latency bound skipped'
     printf '%s\n' 'long authored digest run once in a correctness form'
 else
     case "$(uname -s)" in
-Darwin) long_cpu_bound=86400 ;;
-Linux) long_cpu_bound=86400 ;;
-MINGW*|MSYS*) long_cpu_bound=86400 ;;
-*) long_cpu_bound=86400 ;;
+Darwin) long_cpu_bound=58 ;; # measured 38.073 cpu-seconds, 1.5x headroom
+Linux) long_cpu_bound=71 ;; # measured 46.980 cpu-seconds, 1.5x headroom
+MINGW*|MSYS*) long_cpu_bound=86400 ;; # MSYS2 times omits the native child's CPU
+*) long_cpu_bound=86400 ;; # unknown platform: non-restrictive sentinel
     esac
     long_cpu_bound=${QM_LONG_DIGEST_CPU_BOUND:-$long_cpu_bound}
     check_cpu_bound "$long_cpu" "$long_cpu_bound" ||

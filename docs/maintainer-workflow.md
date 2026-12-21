@@ -63,6 +63,7 @@ On the maintainer's macOS arm64 host (Apple clang 21.0.0):
 - analyzer form (maintainer host): 71 s
 
 decision: long digest run once in the correctness forms
+long-digest bound decision: cpu-seconds, wall informational, job timeout is the hang guard
 fast job scope: static, compile and unit only; excludes the speed floor, mutation controls, long digest, witness and recipes, analyzer and bundle
 
 The `Release Please` job runs only on `main` and does not sit in front of the
@@ -70,6 +71,56 @@ Linux gate. `actionlint` and `Conventional PR Title` are separate pull-request
 jobs; neither extends the Linux job's critical path. The release publish job
 adds no platform work: it consumes the Linux bundle retained by the
 qualification and waits for the two platform gates.
+
+## Baseline (Phase 34)
+
+Measured 2026-12-20 from three `workflow_dispatch` runs of each workflow at one
+revision, dispatched from `main` with `-f ref=<sha>` and no cache, matrix or
+parallel-job change. The Linux rows are the default form of `Public history`
+(the third gate form, `Run canonical source gate and packaged smoke`); the
+macOS and Windows rows are the default form of `Platforms`. Each row carries
+the gate's `step <name> seconds=` marks, the gate wall time, the long-digest
+CPU delta from `long authored digest cpu-seconds=` (`times` user plus system)
+and the job duration. The compiler versions are the ones the runs report or
+their runner image manifests name.
+
+baseline SHA=eaaa0da0135cfcbda407ebf5a2961fd072909dd0
+baseline date=2026-12-20
+baseline dispatch=main
+baseline compiler ubuntu-24.04=cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0
+baseline compiler macos-15=Apple clang 16.0.0 (Xcode 16.4 default)
+baseline compiler windows-2025=gcc 16.2.0 (MSYS2 UCRT64)
+
+long authored digest cpu-seconds=46.980 (ubuntu-24.04)
+long authored digest cpu-seconds=38.073 (macos-15)
+long authored digest cpu-seconds=0.030 (windows-2025)
+
+| Runner | SHA | Static | Compile | Unit | Speed | Mutation | Long digest | Wall | CPU | Job | Run |
+|--------|-----|--------|---------|------|-------|----------|-------------|------|-----|-----|-----|
+| ubuntu-24.04 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 0 | 1 | 22 | 20 | 24 | 47 | 144 | 46.950 | 505 | https://github.com/szTheory/quartermuncher/actions/runs/50695867069 |
+| ubuntu-24.04 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 0 | 1 | 21 | 19 | 23 | 37 | 130 | 36.670 | 477 | https://github.com/szTheory/quartermuncher/actions/runs/50696764085 |
+| ubuntu-24.04 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 0 | 0 | 23 | 19 | 25 | 47 | 148 | 46.980 | 524 | https://github.com/szTheory/quartermuncher/actions/runs/50697563081 |
+| macos-15 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 3 | 0 | 22 | 18 | 18 | 35 | 112 | 34.278 | 503 | https://github.com/szTheory/quartermuncher/actions/runs/50702880404 |
+| macos-15 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 2 | 0 | 21 | 19 | 18 | 38 | 115 | 38.073 | 511 | https://github.com/szTheory/quartermuncher/actions/runs/50703820785 |
+| macos-15 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 1 | 1 | 20 | 18 | 18 | 36 | 110 | 35.082 | 519 | https://github.com/szTheory/quartermuncher/actions/runs/50704785968 |
+| windows-2025 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 6 | 1 | 23 | 21 | 23 | 34 | 129 | 0.015 | 159 | https://github.com/szTheory/quartermuncher/actions/runs/50702880404 |
+| windows-2025 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 9 | 2 | 36 | 26 | 37 | 61 | 204 | 0.030 | 242 | https://github.com/szTheory/quartermuncher/actions/runs/50703820785 |
+| windows-2025 | eaaa0da0135cfcbda407ebf5a2961fd072909dd0 | 11 | 2 | 43 | 27 | 39 | 60 | 218 | 0.015 | 261 | https://github.com/szTheory/quartermuncher/actions/runs/50704785968 |
+
+The long-digest CPU bound is each platform's maximum measured CPU with 1.5x
+headroom, rounded up to a whole CPU-second. The wall time stays printed for
+information; the job timeout is the hang guard.
+
+long-digest bound: Linux measured-cpu=46.980 bound=71 headroom=1.511
+long-digest bound: Darwin measured-cpu=38.073 bound=58 headroom=1.523
+long-digest bound: Windows measured-cpu=0.030 bound=86400 headroom=2880000
+
+The Windows measurement is the MSYS2 shell's own CPU, not the digest's: MSYS2
+`times` does not account for a native Windows child process, so the digest
+reports 0.015-0.030 CPU-seconds against 34-61 s wall. A one-second bound from
+that value would fail a correct change as soon as child accounting works, so
+the Windows case keeps the non-restrictive 86400-second sentinel and the job
+timeout remains the hang guard.
 
 ## Pull requests and branch protection
 

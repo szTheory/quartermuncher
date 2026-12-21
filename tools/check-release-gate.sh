@@ -329,6 +329,123 @@ if cpu_ok "$work/broken.sh"; then
 fi
 printf '%s\n' 'refused unenforced-cpu-bound'
 
+# baseline_ok DOCS SCRIPT: the Phase 34 baseline is recorded and honest.
+# The docs carry the exact heading, all three runner names, a CPU line per
+# platform, and one long-digest bound line per platform. Each declared
+# measured-cpu must equal the maximum of that platform's three table cells,
+# each bound must equal the executable case bound in the gate, and both must
+# reach ceil(1.5 * maximum). The script bound is read only from a column-0
+# case label, so a comment naming long_cpu_bound= cannot override it.
+baseline_ok()
+{
+    docs=$1
+    script=$2
+    grep -qx '## Baseline (Phase 34)' "$docs" &&
+        grep -q '^| ubuntu-24.04 |' "$docs" &&
+        grep -q '^| macos-15 |' "$docs" &&
+        grep -q '^| windows-2025 |' "$docs" &&
+        grep -qE '^long authored digest cpu-seconds=[0-9]+([.][0-9]+)? \(' "$docs" &&
+        awk '
+            /^long-digest bound: / {
+                h = ""
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^headroom=/) { split($i, a, "="); h = a[2] + 0 }
+                }
+                if (h == "" || h < 1.5) bad = 1
+                n++
+            }
+            END { exit !(!bad && n == 3) }
+        ' "$docs" &&
+        awk '
+            FNR == NR {
+                if ($0 ~ /^\| (ubuntu-24\.04|macos-15|windows-2025) \|/) {
+                    nf = split($0, f, "|")
+                    lbl = f[2]
+                    gsub(/^[[:space:]]+|[[:space:]]+$/, "", lbl)
+                    if (lbl == "ubuntu-24.04") k = "Linux"
+                    else if (lbl == "macos-15") k = "Darwin"
+                    else k = "Windows"
+                    cpu = f[11]
+                    gsub(/[[:space:]]/, "", cpu)
+                    if (cpu !~ /^[0-9]+([.][0-9]+)?$/) bad = 1
+                    else if (!(k in mx) || cpu + 0 > mx[k]) mx[k] = cpu + 0
+                    rows[k]++
+                    next
+                }
+                if ($0 ~ /^long-digest bound: /) {
+                    lbl = $3
+                    sub(/:$/, "", lbl)
+                    for (i = 4; i <= NF; i++) {
+                        if ($i ~ /^measured-cpu=/) { split($i, a, "="); decl[lbl] = a[2] + 0 }
+                        if ($i ~ /^bound=/) { split($i, a, "="); bd[lbl] = a[2] + 0 }
+                    }
+                    bn++
+                    next
+                }
+                next
+            }
+            /^Darwin\) long_cpu_bound=/ {
+                match($0, /long_cpu_bound=[0-9]+/)
+                b["Darwin"] = substr($0, RSTART + 15, RLENGTH - 15) + 0
+            }
+            /^Linux\) long_cpu_bound=/ {
+                match($0, /long_cpu_bound=[0-9]+/)
+                b["Linux"] = substr($0, RSTART + 15, RLENGTH - 15) + 0
+            }
+            /^MINGW\*\|MSYS\*\) long_cpu_bound=/ {
+                match($0, /long_cpu_bound=[0-9]+/)
+                b["Windows"] = substr($0, RSTART + 15, RLENGTH - 15) + 0
+            }
+            END {
+                if (bad || bn != 3) exit 1
+                split("Darwin Linux Windows", L, " ")
+                for (i = 1; i <= 3; i++) {
+                    k = L[i]
+                    if (rows[k] < 3 || !(k in mx) || !(k in b) || !(k in decl) || !(k in bd)) exit 1
+                    need = mx[k] * 1.5
+                    need = (need > int(need)) ? int(need) + 1 : int(need)
+                    if (b[k] < need) exit 1
+                    if (decl[k] != mx[k]) exit 1
+                    if (bd[k] != b[k]) exit 1
+                }
+                exit 0
+            }
+        ' "$docs" "$script"
+}
+
+baseline_docs=$root/docs/maintainer-workflow.md
+baseline_ok "$baseline_docs" "$check_sh" || {
+    printf '%s\n' 'the Phase 34 baseline is missing or its bounds are not 1.5x the measured maximum' >&2
+    exit 1
+}
+printf '%s\n' 'baseline recorded with 1.5x headroom'
+
+# Negative controls: each planted baseline defect must be refused.
+sed 's/headroom=[0-9.]*$/headroom=1.20/' "$baseline_docs" > "$work/baseline-broken.md"
+if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
+    printf '%s\n' 'the control accepted a headroom below 1.5' >&2
+    exit 1
+fi
+printf '%s\n' 'refused headroom-below-1.5'
+sed '/^## Baseline (Phase 34)$/d' "$baseline_docs" > "$work/baseline-broken.md"
+if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
+    printf '%s\n' 'the control accepted a baseline with no heading' >&2
+    exit 1
+fi
+printf '%s\n' 'refused missing-baseline-heading'
+sed 's/^Linux) long_cpu_bound=.*/Linux) long_cpu_bound=1 ;;/' "$check_sh" > "$work/check-lowered.sh"
+if baseline_ok "$baseline_docs" "$work/check-lowered.sh"; then
+    printf '%s\n' 'the control accepted a script bound below 1.5x' >&2
+    exit 1
+fi
+printf '%s\n' 'refused lowered-script-bound'
+sed 's/^\(long-digest bound: Windows measured-cpu=\)[0-9.]*/\1 1/' "$baseline_docs" > "$work/baseline-broken.md"
+if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
+    printf '%s\n' 'the control accepted an understated measured-cpu' >&2
+    exit 1
+fi
+printf '%s\n' 'refused understated-measured-cpu'
+
 # verify MACOS_SHA WINDOWS_SHA [REF]
 verify()
 {
