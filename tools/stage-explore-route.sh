@@ -133,6 +133,42 @@ extract_qualified()
     ' "$1"
 }
 
+# archive_lists_ok BUILD QUALIFY: neither archive member list nor the BUILD.txt
+# scope names the exploratory route.
+archive_lists_ok()
+{
+    build=$1
+    qualify=$2
+    ! grep -q 'quartermuncher-explore' "$build" &&
+        ! grep -q 'es_systems-explore\.xml' "$build" &&
+        ! grep -q 'quartermuncher-explore' "$qualify" &&
+        ! grep -q 'es_systems-explore\.xml' "$qualify" &&
+        ! grep '^Scope:' "$build" | grep -q 'quartermuncher-explore\|es_systems-explore\.xml'
+}
+
+# refuse_case NAME PREDICATE...: require the predicate to reject its input.
+refuse_case()
+{
+    name=$1
+    shift
+    if "$@"; then
+        printf 'the explore route check accepted %s\n' "$name" >&2
+        exit 1
+    fi
+    printf 'refused %s\n' "$name"
+}
+
+# expect_refusal NAME STATUS OUTPUT: a staged run exited 1 and named the case.
+expect_refusal()
+{
+    name=$1
+    code=$2
+    output=$3
+    test "$code" -eq 1 || fail "$name did not refuse"
+    grep -qx "refused $name" "$output" || { cat "$output" >&2; fail "$name case name"; }
+    printf 'refused %s\n' "$name"
+}
+
 # stage: run the preconditioned staging.
 stage()
 {
@@ -226,7 +262,71 @@ self_test()
     grep -q '^Observed: .*validation=pass blocker=none screen=yes route=staged\.$' "$work/out" ||
         fail 'the staged observation line is missing'
     printf '%s\n' 'cps1 explore route staged'
-    printf '%s\n' 'cps1 explore route self-test passed'
+
+    # The real matrix has only the control's reached-screen observation, so a
+    # second title has not reached a screen and the route must stay deferred.
+    code=0
+    MATRIX="$root/docs/cps1-compat-matrix.md" ES_DE_DIR="$work/esde-real" \
+        ROM_ROOT="$work/roms-real" PACKAGE_DIR="$work/package" \
+        "$0" > "$work/out" 2>/dev/null || code=$?
+    expect_refusal reached-screen "$code" "$work/out"
+
+    # A package path that cannot be carried into the XML is refused.
+    code=0
+    MATRIX="$synthetic" ES_DE_DIR="$work/esde-path" ROM_ROOT="$work/roms-path" \
+        PACKAGE_DIR="$work/a&b" "$0" > "$work/out" 2>/dev/null || code=$?
+    expect_refusal package-path "$code" "$work/out"
+
+    # An existing exploratory entry is refused rather than duplicated.
+    mkdir -p "$work/esde-dup/custom_systems" "$work/roms-dup"
+    cp "$root/packaging/es_systems-explore.xml" "$work/esde-dup/custom_systems/es_systems.xml"
+    code=0
+    MATRIX="$synthetic" ES_DE_DIR="$work/esde-dup" ROM_ROOT="$work/roms-dup" \
+        PACKAGE_DIR="$work/package" "$0" > "$work/out" 2>/dev/null || code=$?
+    expect_refusal duplicate-entry "$code" "$work/out"
+
+    # A malformed target is refused before any merge.
+    if command -v xmllint >/dev/null 2>&1; then
+        mkdir -p "$work/esde-bad/custom_systems" "$work/roms-bad"
+        sed 's|</systemList>||' "$root/packaging/es_systems.xml" \
+            > "$work/esde-bad/custom_systems/es_systems.xml"
+        code=0
+        MATRIX="$synthetic" ES_DE_DIR="$work/esde-bad" ROM_ROOT="$work/roms-bad" \
+            PACKAGE_DIR="$work/package" "$0" > "$work/out" 2>/dev/null || code=$?
+        expect_refusal malformed-target "$code" "$work/out"
+    else
+        printf '%s\n' 'cps1 explore malformed target control skipped: xmllint absent'
+    fi
+
+    # A changed qualified block is detected by the byte comparison.
+    extract_qualified "$root/packaging/es_systems.xml" > "$work/qualified-before"
+    sed 's|<theme>quartermuncher</theme>|<theme>other</theme>|' \
+        "$work/qualified-before" > "$work/qualified-changed"
+    refuse_case qualified-changed qualified_unchanged \
+        "$work/qualified-before" "$work/qualified-changed"
+
+    # Planted fragment defects: a missing tag and the qualified extension set.
+    sed '/<theme>quartermuncher<\/theme>/d' "$fragment" > "$work/fragment-theme.xml"
+    refuse_case fragment-theme fragment_ok "$work/fragment-theme.xml"
+    sed 's|<extension>.zip .ZIP</extension>|<extension>.qmd .qmff</extension>|' \
+        "$fragment" > "$work/fragment-extension.xml"
+    refuse_case fragment-extension fragment_ok "$work/fragment-extension.xml"
+
+    # Planted cfg drift: one changed byte is refused by the cmp.
+    sed 's|input_max_users = "1"|input_max_users = "2"|' \
+        "$explore_cfg" > "$work/cfg-byte.cfg"
+    refuse_case cfg-byte explore_cfg_ok "$work/cfg-byte.cfg"
+
+    # The archive member lists and the BUILD.txt scope exclude the route.
+    archive_lists_ok "$root/tools/preview-linux.sh" "$root/tools/qualify-preview.sh" ||
+        fail 'an archive list names the exploratory route'
+    printf '%s\n' 'cps1 explore archive lists exclude the route'
+    { printf '%s\n' '# quartermuncher-explore'; cat "$root/tools/preview-linux.sh"; } \
+        > "$work/preview-planted.sh"
+    refuse_case archive-list archive_lists_ok \
+        "$work/preview-planted.sh" "$root/tools/qualify-preview.sh"
+
+    printf '%s\n' 'cps1 explore route controls passed'
 }
 
 case "${1:-}" in
