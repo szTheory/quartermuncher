@@ -94,12 +94,17 @@ pr_trigger_ok()
         grep -qE '^[[:space:]]*(paths|paths-ignore|branches|branches-ignore):'
 }
 
-# required_guard_ok FILE: the aggregate job keeps exactly one if: always().
+# required_guard_ok FILE: the aggregate job keeps exactly one if: always(),
+# depends on the Linux job, and turns a failed Linux result into a failure.
 required_guard_ok()
 {
     job required "$1" > "$work/required"
     test "$(grep -c '^    if:' "$work/required")" -eq 1 &&
-        grep -qx '    if: always()' "$work/required"
+        grep -qx '    if: always()' "$work/required" &&
+        ! grep -qE '^    name:' "$work/required" &&
+        grep -qx '    needs: \[private-paths\]' "$work/required" &&
+        grep -qxF '          RESULT: ${{ needs.private-paths.result }}' "$work/required" &&
+        grep -qx '        run: test "$RESULT" = success' "$work/required"
 }
 
 # fast_job_ok FILE: the fast context cannot skip, rename itself or read a secret.
@@ -191,6 +196,19 @@ if required_guard_ok "$work/broken.yml"; then
     exit 1
 fi
 printf '%s\n' 'refused changed-always'
+awk '{ if ($0 == "        run: test \"$RESULT\" = success") $0 = "        run: true"; print }' \
+    "$public_history_workflow" > "$work/broken.yml"
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a required job that ignores the Linux result' >&2
+    exit 1
+fi
+printf '%s\n' 'refused required-ignores-result'
+sed '/^    needs: \[private-paths\]$/d' "$public_history_workflow" > "$work/broken.yml"
+if required_guard_ok "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a required job with no Linux dependency' >&2
+    exit 1
+fi
+printf '%s\n' 'refused required-without-needs'
 plant_after "$fast_workflow" '    name: fast' '    if: success()'
 if fast_job_ok "$work/broken.yml"; then
     printf '%s\n' 'the control accepted an if: on the fast job' >&2
