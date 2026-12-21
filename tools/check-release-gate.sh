@@ -649,16 +649,30 @@ if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
     exit 1
 fi
 printf '%s\n' 'refused understated-measured-cpu'
-awk '{ if ($0 == "baseline SHA=eaaa0da0135cfcbda407ebf5a2961fd072909dd0") $0 = "baseline SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"; print }' \
+awk '{ if ($0 ~ /^baseline SHA=/) $0 = "baseline SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"; print }' \
     "$baseline_docs" > "$work/baseline-broken.md"
 if baseline_ok "$work/baseline-broken.md" "$check_sh"; then
     printf '%s\n' 'the control accepted a stale baseline SHA' >&2
     exit 1
 fi
 printf '%s\n' 'refused stale-baseline-sha'
-awk '{ if ($0 == "long-digest bound: Linux measured-cpu=46.980 bound=71 headroom=1.511") $0 = "long-digest bound: Linux measured-cpu=46.980 bound=999999 headroom=21285.632"; print }' \
-    "$baseline_docs" > "$work/baseline-broken.md"
-awk '{ if ($0 ~ /^Linux\) long_cpu_bound=71 /) $0 = "Linux) long_cpu_bound=999999 ;; # inflated"; print }' \
+awk '
+    /^long-digest bound: Linux / {
+        decl = 0
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^measured-cpu=/) { split($i, a, "="); decl = a[2] + 0 }
+        }
+        if (decl > 0) {
+            ratio = 999999 / decl
+            if (ratio >= 1000) hr = int(ratio + 0.5)
+            else hr = int(ratio * 1000 + 0.5) / 1000
+            sub(/bound=[0-9]+/, "bound=999999")
+            sub(/headroom=[0-9.]+/, "headroom=" hr)
+        }
+    }
+    { print }
+' "$baseline_docs" > "$work/baseline-broken.md"
+awk '{ if ($0 ~ /^Linux\) long_cpu_bound=/) sub(/long_cpu_bound=[0-9]+/, "long_cpu_bound=999999"); print }' \
     "$check_sh" > "$work/check-inflated.sh"
 if baseline_ok "$work/baseline-broken.md" "$work/check-inflated.sh"; then
     printf '%s\n' 'the control accepted an inflated script bound' >&2
