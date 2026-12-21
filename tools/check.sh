@@ -55,6 +55,8 @@ tools/check-release-gate.sh
 tools/check-licenses.sh
 tools/check-claims.sh
 tools/check-es-de.sh
+tools/check-cps1-matrix.sh
+tools/stage-explore-route.sh --self-test
 
 # The licence audit must refuse a malformed manifest line rather than read an
 # empty identifier and stop checking the lines after it.
@@ -241,6 +243,15 @@ status=0
 test "$status" -eq 2
 test "$(cat corrupt-digest)" = 'Refused: unsupported media version.'
 printf '%s\n' 'sound digest version refusal passed'
+# The exploratory set tools share one validate-then-boot path: the validator
+# refuses a bad set before the runner reads it, and the runner reports the
+# core's own admission result. A host without python3 prints its explicit skip
+# line and the C-only controls still run.
+"$compiler" "$@" -I"$source_root/src" qm_ffight.o qm_cpu.o qm_machine.o qm_media.o qm_video.o qm_sound.o qm_sound_bus.o qm_ym2151.o qm_oki.o qm_resampler.o z80.o "$source_root/tools/qm-explore-set.c" -o qm-explore-set
+"$source_root/tools/validate-set.sh" --self-test
+printf '%s\n' 'validate-set self-test passed'
+"$source_root/tools/explore-set.sh" --self-test
+printf '%s\n' 'cps1 explore controls passed'
 step unit "$step_start"
 # The fast required signal stops here: the static checks, strict compile and
 # unit tests are the whole fast subset. The excluded blocks below never run in

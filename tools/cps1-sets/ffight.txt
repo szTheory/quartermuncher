@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+# Final Fight (World, set 1) — MAME set ffight.
+# Board: CPS_B_04 / S224B, 10 MHz main CPU.
+# Source: MAME 774a180df2b6ef9c53e48337792256817c50f768 src/mame/capcom/cps1.cpp ROM_START( ffight ).
+# Runtime members only: the aboardplds/bboardplds files are not listed and are refused as extra.
+# Rows: name size crc32 sha1. A size sums ROM_LOAD and every ROM_CONTINUE of the same file.
+ff_36.11f  0x20000 f9a5ce83 0756ae576a1f6d5b8b22f8630dca40ef38567ea6
+ff_42.11h  0x20000 65f11215 5045a467f3e228c02b4a355b52f58263ffa90113
+ff_37.12f  0x20000 e1033784 38f44434c8befd623953ae23d6e5ff4e201d6627
+ffe_43.12h 0x20000 995e968a de16873d1639ac1738be0937270b108a9914f263
+ff-32m.8h  0x80000 c747696e d3362dadded31ccb7eaf71ef282d698d18edd722
+ff-5m.7a   0x80000 9c284108 7868f5801347340867720255f8380548ad1a65a7
+ff-7m.9a   0x80000 a7584dfb f7b00a3ca8cb85264ab293089f9f540a8292b49c
+ff-1m.3a   0x80000 0b605e44 5ce16af72858a57aefbf6efed820c2c51935882a
+ff-3m.5a   0x80000 52291cd2 df5f3d3aa96a7a33ff22f2a31382942c4c4f1111
+ff_09.12b  0x10000 b8367eb5 ec3db29fdd6200e9a8f4f8073a7e34aef731354f
+ff_18.11c  0x20000 375c66e7 36189e23209ce4ae5d9cbabd1574540d0591e7b3
+ff_19.12c  0x20000 1ef137f9 974b5e72aa28b87ebfa7438efbdfeda769dedf5e
