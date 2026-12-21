@@ -3,6 +3,12 @@
 set -eu
 # Numeric parsing and formatting must not follow a comma-decimal locale.
 export LC_ALL=C
+# The fast mode cannot stand in for a form it does not run.
+if [ "${QM_CHECK_FAST:-0}" = 1 ] &&
+    { [ "${QM_CHECK_SANITIZE:-0}" = 1 ] || [ "${QM_CHECK_ANALYZE:-0}" = 1 ] || [ -n "${QM_CHECK_PREVIEW_DIR:-}" ]; }; then
+    printf '%s\n' 'QM_CHECK_FAST cannot combine with sanitizer, analyzer or preview mode' >&2
+    exit 1
+fi
 cd "$(git rev-parse --show-toplevel)"
 gate_start=$(date +%s)
 # step NAME START: print one group's wall time as a parseable mark.

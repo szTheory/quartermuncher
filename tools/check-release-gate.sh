@@ -346,6 +346,18 @@ cpu_ok()
 }
 
 check_sh=$root/tools/check.sh
+# The fast mode must fail closed when combined with a form it cannot run.
+for mode in QM_CHECK_SANITIZE=1 QM_CHECK_ANALYZE=1 QM_CHECK_PREVIEW_DIR=dist; do
+    if env QM_CHECK_FAST=1 "$mode" sh "$check_sh" > "$work/contradiction" 2>&1; then
+        printf 'the fast mode accepted %s\n' "$mode" >&2
+        exit 1
+    fi
+    grep -q 'QM_CHECK_FAST cannot combine' "$work/contradiction" || {
+        printf 'the fast mode did not refuse %s with its diagnostic\n' "$mode" >&2
+        exit 1
+    }
+done
+printf '%s\n' 'refused fast-with-other-modes'
 order_ok "$check_sh" || {
     printf '%s\n' 'the gate steps are not in cheapest-first order' >&2
     exit 1
