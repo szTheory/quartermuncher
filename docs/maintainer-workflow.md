@@ -68,7 +68,12 @@ fast job scope: static, compile and unit only; excludes the speed floor, mutatio
 
 The static step installs `libxml2-utils` for `xmllint` and runs
 `tools/check-es-de.sh`, which validates the shipped ES-DE fragment, the
-append-config, both archive member lists and the guide identity.
+append-config, both archive member lists and the guide identity. It also runs
+`tools/check-tempo-record.sh`, which keeps the music-tempo record honest: the
+dated declaration, the failing positive control before the comparison, the
+comparison and pitch/balance figures, the closed no-change verdict and the
+sensitivity runs, with a planted refusal for each rule, and a path-free,
+claim-free result.
 
 The `Release Please` job runs only on `main` and does not sit in front of the
 Linux gate. `actionlint` and `Conventional PR Title` are separate pull-request
