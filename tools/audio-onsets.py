@@ -54,7 +54,6 @@ import hashlib
 import io
 import math
 import os
-import struct
 import sys
 import tempfile
 import wave
@@ -665,12 +664,6 @@ def write_wav(path, samples, channels=1, rate=SAMPLE_RATE):
         recording.setsampwidth(2)
         recording.setframerate(rate)
         recording.writeframes(payload.tobytes())
-
-
-def write_core(path, samples):
-    payload = struct.pack(f"<{len(samples)}h", *samples)
-    with open(path, "wb") as stream:
-        stream.write(payload)
 
 
 def remove_tree(path):
