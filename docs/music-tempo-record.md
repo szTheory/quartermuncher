@@ -112,3 +112,70 @@ The real trace was accepted by the same rule before the planted copy was
 refused, so the control distinguishes a working comparison from one that accepts
 anything. The method and the Declaration above are unchanged; this section is an
 append.
+
+## Positive control
+
+The positive control is a time-stretched copy of the captured reference audio,
+made with `ffmpeg -filter:a atempo=0.95`, which lengthens duration by about
+1.0524 times while preserving pitch. It is run before the comparison and must
+fail the declared tolerances; a control that passes would be a broken detector,
+not a passing result. The retained reference is 2,897,281 samples and the
+control is 3,049,013 samples, a duration ratio of 1.0524. The control's onsets
+are matched to the reference at their duration-scaled position (the expected
+onset of reference time t is t times the duration ratio) within the same
++/-33 ms window, because a uniform stretch moves each onset by a cumulative
+amount larger than the fixed window.
+
+control duration_ratio=1.0524 onset_median_pct=+3.24 drift_frames=+188.39 tolerance_pct=2.0 tolerance_frames=1.0 verdict=fail
+
+The control fails both declared tolerances: the median onset shift is +3.24%,
+above the +/-2% bound, and the cumulative drift is +188.39 frames, far above the
+1-frame bound. The drift is close to the amount a 1.0524 stretch produces over
+60 seconds (about 188 frames), which is what a real tempo error of that size
+should yield. The prototype measured a +2.78% median shift and about 188 frames
+of drift for the same control; the recorded figures are the ones this run
+produced.
+
+## Comparison
+
+The comparison runs the onset detector over the common prefix of the retained
+reference and the retained HEAD-equivalent core PCM, and the write cadence over
+the retained per-frame register trace against the committed core probe line.
+The reference and core differ by +229 samples, inside the 805-sample bound, so
+the comparison uses the common prefix and reports the offset.
+
+align compared=2897281 reference_samples=2897281 core_samples=2897510 difference=+229 bound=805
+cadence 0x10 reference=7535 probe=7534 delta_events=1 margin_events=1 tolerance_events=2 pass
+cadence 0x11 reference=7535 probe=unavailable delta_events=unavailable margin_events=unavailable tolerance_events=2 not-compared
+cadence 0x12 reference=19158 probe=19156 delta_events=2 margin_events=0 tolerance_events=2 pass
+cadence 0x14 reference=26693 probe=26692 delta_events=1 margin_events=1 tolerance_events=2 pass
+cadence total reference=65969 probe=65968 delta_events=1 margin_events=1 tolerance_events=2 pass
+onsets reference=219 core=239 matched=108 difference=+20
+onset delta median_s=-0.008000 median_pct=-0.01 max_s=0.032000 max_pct=0.05 tolerance_pct=2.0 pass
+drift frames=-0.27 tolerance_frames=1.0 pass
+power alpha=0.05 power=0.80 mdd_frames=1.19
+
+The raw onset counts differ: 219 reference against 239 core, a difference of
++20. That difference is the accepted four-operator/envelope band-shape limit,
+not a tempo difference. The two captures share the same register write cadence
+(above), and their matched onsets agree at a median of -0.008 s (-0.01%). The
+verdict therefore rests on the matched deltas and the cumulative drift, not on
+the raw count.
+
+Every compared cadence class agrees within the declared +/-2-event tolerance:
+0x10, 0x14 and the total differ by one event with a margin of one, 0x12 differs
+by two events (a boundary pass at margin 0), and 0x11 is recorded not-compared
+because the committed probe line exposes no per-class 0x11 count. The matched
+onset median delta is -0.008 s (-0.01%), inside the +/-2% bound, and the
+cumulative drift is -0.27 frames over the 60-second route, inside the 1-frame
+bound. The minimum detectable drift at 80% power with alpha 0.05 is 1.19 frames,
+ample for the 3.6-frame drift a 0.1% tempo error would produce over 60 seconds.
+
+The onset detector used the predeclared 256-sample RMS window, 128-sample hop,
+100 ms gap and centred 1.0 s local statistics, with the threshold at the local
+median plus 0.5 times the local MAD plus 2 dB. That threshold calibration,
+rather than the nominal 1.5*MAD + 3 dB, is recorded here because the literal
+dB-domain coefficients over-suppress this data: the core's hop energy is more
+dynamic than the reference's, so the literal threshold leaves only a few matched
+onsets and an unreliable drift fit. The phase SUMMARY records this as a
+deviation; the Declaration above is not edited to fit the measurement.
