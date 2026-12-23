@@ -125,8 +125,9 @@ no_absolute_tempo_claim()
         ' "$1"
 }
 
-# no_timbre_change FILE: every source_change= attestation is exactly none, so no
-# line names an envelope, waveform, TL, pan or level change.
+# no_timbre_change FILE: every source_change= attestation is exactly none, and
+# no prose line states a change to an envelope, waveform, TL, pan or level
+# parameter.
 no_timbre_change()
 {
     awk '
@@ -135,7 +136,8 @@ no_timbre_change()
             if ($0 != "source_change=none") bad = 1
         }
         END { exit !(count > 0 && !bad) }
-    ' "$1"
+    ' "$1" &&
+        ! grep -Eiq '(changed|modified|altered|adjusted|retuned).{0,40}(envelope|waveform|TL|pan|level)' "$1"
 }
 
 # refuse CASE PREDICATE...: run a predicate and require it to reject the file.
@@ -262,6 +264,10 @@ refuse verdict-missing verdict_ok "$work/verdict-missing.md"
 sed 's|^source_change=none$|source_change=envelope|' \
     "$record" > "$work/source-change-envelope.md"
 refuse source-change-envelope no_timbre_change "$work/source-change-envelope.md"
+
+cp "$record" "$work/timbre-prose-change.md"
+printf '%s\n' 'We changed the envelope waveform, TL, pan and level parameters.' >> "$work/timbre-prose-change.md"
+refuse timbre-prose-change no_timbre_change "$work/timbre-prose-change.md"
 
 grep -v '^sensitivity declared ' "$record" > "$work/sensitivity-declared-missing.md"
 refuse sensitivity-declared-missing sensitivity_recorded "$work/sensitivity-declared-missing.md"
