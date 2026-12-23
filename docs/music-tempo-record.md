@@ -264,3 +264,39 @@ result. It shows no divergence (108 matched onsets, -0.27-frame drift, 1.19-fram
 minimum detectable drift), which corroborates the write cadence without
 replacing it. The primary evidence for the verdict remains the per-frame write
 cadence.
+
+## Verdict
+
+verdict=no-change
+residual=four-operator/envelope timbre limit (accepted)
+claim=agreement with pinned MAME on this route only
+absolute_tempo=not-established
+source_change=none
+onset_evidence=cadence-conclusive;declared-detector-underpowered;sensitivity-no-divergence
+evidence=cadence-deltas<=2-events;median-onset<=2pct;drift<=1-frame;control-atempo-fail;pitch-oracle-aligned;balance-unavailable
+
+The verdict is no change. Its primary evidence is the per-frame write cadence
+recorded above: every compared class agrees within the declared two-event
+tolerance, 0x10, 0x14 and the total differ by one event, 0x12 by two at margin
+zero, and 0x11 is not compared because the committed probe line exposes no
+per-class count. The matched-onset median is within two percent, the cumulative
+drift is under one frame, and the atempo=0.95 control fails both tolerances as
+required. Pitch peaks align with the ymfm oracle crossings, and per-channel
+balance is unavailable with its reason while the four aggregate band shares are
+reported.
+
+The onset measure is corroborative, not primary. The predeclared detector
+(default 1.5*MAD + 3 dB) detects only three matched onsets on this data, so it
+cannot test a one-frame drift and the declared run is recorded as underpowered,
+neither a pass nor a fail. The post-hoc calibrated setting (0.5*MAD + 2 dB)
+shows no divergence, but its coefficients were chosen after seeing the data, so
+it is a sensitivity analysis and is never treated as the predeclared result.
+Both runs are recorded under `## Detector sensitivity`.
+
+The residual is the accepted four-operator/envelope timbre limit: the core's
+band shape differs from the reference's, which explains the raw onset-count
+difference and the failing mid and high-mid band shares. That limit is not a
+tempo finding, and this phase does not reopen timbre or loudness. The verdict
+claims only agreement with pinned MAME on this 3,600-frame route. It does not
+establish the arcade's absolute tempo. No envelope, waveform, TL, pan or level
+parameter changed.
