@@ -6,3 +6,7 @@
 /out/
 /dist/
 .DS_Store
+
+# Python bytecode (tools/*.py imported by tests)
+__pycache__/
+*.pyc
