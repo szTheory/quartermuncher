@@ -43,13 +43,15 @@ control_failed()
     grep -qE '^control .*verdict=fail' "$1"
 }
 
-# comparison_complete FILE: the comparison carries the align, both cadence
-# classes, onsets, onset delta, drift and power keys.
+# comparison_complete FILE: the comparison carries the align, both
+# comparison-form cadence classes (anchored to reference= so the Probe
+# section's count= lines cannot satisfy them), onsets, onset delta, drift and
+# power keys.
 comparison_complete()
 {
     grep -q '^align ' "$1" &&
-        grep -q '^cadence 0x10 ' "$1" &&
-        grep -q '^cadence 0x12 ' "$1" &&
+        grep -q '^cadence 0x10 reference=' "$1" &&
+        grep -q '^cadence 0x12 reference=' "$1" &&
         grep -q '^onsets ' "$1" &&
         grep -q '^onset delta ' "$1" &&
         grep -q '^drift ' "$1" &&
@@ -210,6 +212,10 @@ refuse control-passed control_failed "$work/control-passed.md"
 
 grep -v '^power ' "$record" > "$work/power-missing.md"
 refuse power-missing comparison_complete "$work/power-missing.md"
+
+sed '/^cadence 0x10 reference=/d' \
+    "$record" > "$work/comparison-cadence-missing.md"
+refuse comparison-cadence-missing comparison_complete "$work/comparison-cadence-missing.md"
 
 sed 's|^balance unavailable reason=channel_sample-static mono-mix$|balance channel=1 level_db=0.0 claimed|' \
     "$record" > "$work/balance-claimed.md"
