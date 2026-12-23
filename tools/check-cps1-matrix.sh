@@ -89,7 +89,7 @@ vocabulary_ok()
             *) return 1 ;;
         esac
         case $frontend in
-            listed|"not probed"|es-de-extension|es-de-system|frontend-content) ;;
+            listed|"not probed"|es-de-extension|es-de-system|launcher-refused|frontend-content) ;;
             *) return 1 ;;
         esac
         case $route in
@@ -420,13 +420,13 @@ refuse observation-undated observation_ok "$work/observation-undated.md"
 grep -v '^Observed: ' "$matrix" > "$work/observation-missing.md"
 refuse observation-missing observation_ok "$work/observation-missing.md"
 observation_path=$(printf '/%s/probe' tmp)
-sed "s|owner session|owner session at $observation_path|" \
+sed "s|ffight control|ffight control at $observation_path|" \
     "$matrix" > "$work/observation-path.md"
 refuse observation-path observation_ok "$work/observation-path.md"
 sed 's|route=qualified|route=staged|; s|screen=yes|screen=no|' \
     "$matrix" > "$work/observation-staged-screen.md"
 refuse observation-staged-screen observation_ok "$work/observation-staged-screen.md"
-sed 's|owner session|owner session detail=count|' \
+sed 's|ffight control|ffight control detail=count|' \
     "$matrix" > "$work/observation-extra-token.md"
 refuse observation-extra-token observation_ok "$work/observation-extra-token.md"
 mkdir "$work/sets"
@@ -450,7 +450,7 @@ sed 's|QSound||g' "$matrix" > "$work/dino-capability.md"
 refuse dino-capability dino_capability_ok "$work/dino-capability.md"
 awk '
     /^\| Ghouls/ {
-        sub(/\| not run \| — \| not probed \| deferred \|$/, "| not run | core-set-admission | not probed | staged |")
+        sub(/\| pass \| core-set-admission \| launcher-refused \| deferred \|$/, "| pass | core-set-admission | launcher-refused | staged |")
     }
     { print }
 ' "$matrix" > "$work/route-staged.md"

@@ -11,11 +11,15 @@ carries names, sizes and hashes only. Each MAME set name resolves to
 | Title | MAME set | Board | Expected capability | Members | Validation | First blocker | Frontend | Route |
 |-------|----------|-------|---------------------|---------|------------|---------------|----------|-------|
 | Final Fight (World, set 1) | ffight | CPS_B_04, S224B, 10 MHz | 10 MHz main CPU, CPS-B-04 register map, YM2151 + OKI6295, S224B graphics | 12 / 0x350000 | pass | none | listed | qualified |
-| Ghouls 'n Ghosts (World, set 1) | ghouls | CPS_B_01, DM620, 10 MHz | 10 MHz main CPU, CPS-B-01 register map, YM2151 + OKI6295, no sample image, DM620 graphics | 26 / 0x410000 | not run | — | not probed | deferred |
-| Cadillacs and Dinosaurs (World 930201, set 1) | dino | CPS_B_21_QS2, CD63B, 12 MHz, QSound | QSound, 12 MHz main CPU, CPS_B_21_QS2, Kabuki-encrypted Z80, EEPROM, 1.5 MB program, 4 MB graphics | 16 / 0x7a0000 | not run | — | not probed | deferred |
+| Ghouls 'n Ghosts (World, set 1) | ghouls | CPS_B_01, DM620, 10 MHz | 10 MHz main CPU, CPS-B-01 register map, YM2151 + OKI6295, no sample image, DM620 graphics | 26 / 0x410000 | pass | core-set-admission | launcher-refused | deferred |
+| Cadillacs and Dinosaurs (World 930201, set 1) | dino | CPS_B_21_QS2, CD63B, 12 MHz, QSound | QSound, 12 MHz main CPU, CPS_B_21_QS2, Kabuki-encrypted Z80, EEPROM, 1.5 MB program, 4 MB graphics | 16 / 0x7a0000 | pass | core-set-admission | launcher-refused | deferred |
 | Owner-extend slot | — | — | — | — | not run | — | not probed | deferred |
 
-Observed: 2026-12-21 ffight control route, owner session, validation=pass blocker=none screen=yes route=qualified.
+Observed: 2026-12-23 ffight control, validation=pass blocker=none screen=yes route=qualified.
+Observed: 2026-12-23 ghouls run, validation=pass blocker=core-set-admission screen=no route=deferred.
+Observed: 2026-12-23 dino run, validation=pass blocker=core-set-admission screen=no route=deferred.
+
+Next target: Ghouls 'n Ghosts. Final Fight remains the positive control.
 
 ## Columns
 
@@ -27,8 +31,9 @@ Observed: 2026-12-21 ffight control route, owner session, validation=pass blocke
   `cpu-frame`, `cpu-state`, `es-de-system`, `es-de-extension` and
   `frontend-content`.
 - **Frontend** names the refusing frontend layer: `listed` for a title the
-  qualified system offers, `not probed` until the owner's authored-zip probe
-  records `es-de-extension` or `frontend-content`.
+  qualified system offers, `launcher-refused` when the dedicated launcher
+  refuses the set before RetroArch starts it, and `not probed` until the
+  owner's authored-zip probe records `es-de-extension` or `frontend-content`.
 - **Route** is `qualified`, `deferred` or `staged`. A route is staged only after
   a second title reaches a recognizable frame through an owner observation.
 
