@@ -23,8 +23,11 @@ tolerance cadence=+/-0.1% or +/-2 events; median onset=+/-2%; cumulative drift<=
 control=atempo=0.95 (1.0524x duration) must fail
 source_change=none
 
-The route runs 3,600 frames, which is 60 emulated seconds at 804.864 samples per
-frame derived from 167,680 cycles at 10 MHz. The music window is frames
+The route runs 3,600 frames — a nominal 60 emulated seconds, 60.365 s exactly at
+804.864 samples per frame derived from 167,680 cycles at 10 MHz. The tool
+extrapolates cumulative drift over the nominal 60 s, which understates it by
+about 0.6% against the exact route length; that is negligible beside the
+one-frame tolerance. The music window is frames
 1482-3600: the first section mark through the end of the route. The positive
 control is a time-stretched copy of the captured audio made with
 `ffmpeg -filter:a atempo=0.95`; it must fail the median-onset and
@@ -56,8 +59,9 @@ probe field ym_c14b=19157
 probe field ym_writes=131936
 
 Each `ymreg=` is paired with the next `ymdata=` in event order across line
-boundaries. The `0x14` bit-4 and bit-5 clears are counted from the low nibble of
-each `0x14` data byte: bit 4 is the even bit and bit 5 is the next bit.
+boundaries. The `0x14` bit-4 and bit-5 clears are counted from the high nibble
+of each `0x14` data byte (bits 4 and 5 of the byte): bit 4 is the even bit and
+bit 5 is the next bit.
 
 ### Probe limitation
 
