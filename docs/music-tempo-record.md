@@ -173,7 +173,8 @@ ample for the 3.6-frame drift a 0.1% tempo error would produce over 60 seconds.
 
 The onset detector used the predeclared 256-sample RMS window, 128-sample hop,
 100 ms gap and centred 1.0 s local statistics. Two threshold settings are
-recorded, and both are reproducible from the committed tool. The declared
+recorded; each run's underlying `onsets`, `drift` and `power` lines are printed
+by the committed tool. The declared
 setting is the local median plus 1.5 times the local MAD plus 3 dB, and it is
 the tool's default. On this data it detects only 59 reference and 24 core
 onsets with 3 matched pairs, so its drift fit cannot test a one-frame drift;
@@ -249,8 +250,9 @@ The detector is run twice on the same retained captures with the same window,
 hop, gap, matching and section. The declared run uses the predeclared
 coefficients and the tool's default; the calibrated run passes explicit
 `--mad-scale 0.5 --threshold-db 2.0` overrides, so the calibrated result is
-reproducible without editing source. Both lines are printed by the committed
-tool.
+reproducible without editing source. Each `sensitivity ...` line is assembled
+from that run's printed `onsets`, `drift` and `power` lines; the tool does not
+emit a `sensitivity` line or a verdict token itself.
 
 sensitivity declared mad_scale=1.5 threshold_db=3.0 onsets reference=59 core=24 matched=3 drift_frames=-32.85 mdd_frames=3.06 verdict=underpowered
 sensitivity calibrated mad_scale=0.5 threshold_db=2.0 onsets reference=219 core=239 matched=108 drift_frames=-0.27 mdd_frames=1.19 verdict=no-divergence
