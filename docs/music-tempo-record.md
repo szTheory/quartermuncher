@@ -169,7 +169,10 @@ because the committed probe line exposes no per-class 0x11 count. The matched
 onset median delta is -0.008 s (-0.01%), inside the +/-2% bound, and the
 cumulative drift is -0.27 frames over the 60-second route, inside the 1-frame
 bound. The minimum detectable drift at 80% power with alpha 0.05 is 1.19 frames,
-ample for the 3.6-frame drift a 0.1% tempo error would produce over 60 seconds.
+which exceeds the declared 1-frame drift tolerance, so the recorded drift pass is
+not a powered test at that bound: it corroborates the cadence (whose 0.1%
+tolerance is about 3.6 frames over the route) but cannot resolve a one-frame
+drift on its own.
 
 The onset detector used the predeclared 256-sample RMS window, 128-sample hop,
 100 ms gap and centred 1.0 s local statistics. Two threshold settings are
@@ -264,7 +267,10 @@ fail. The calibrated run's coefficients were chosen after seeing the data, so it
 is a post-hoc sensitivity analysis and is never treated as the predeclared
 result. It shows no divergence (108 matched onsets, -0.27-frame drift, 1.19-frame
 minimum detectable drift), which corroborates the write cadence without
-replacing it. The primary evidence for the verdict remains the per-frame write
+replacing it. Its 1.19-frame minimum detectable drift also exceeds the declared
+1-frame drift tolerance, so the calibrated drift pass is not a powered test at
+that bound either; it corroborates the cadence rather than resolving a one-frame
+drift. The primary evidence for the verdict remains the per-frame write
 cadence.
 
 ## Verdict
