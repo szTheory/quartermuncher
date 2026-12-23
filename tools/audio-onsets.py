@@ -461,6 +461,8 @@ def frame_sample_end(frame):
 
 
 def mono_section(samples, channels, start, end):
+    if start < 0 or end < start:
+        raise Refused("a section frame is out of range")
     if channels == 1:
         return [float(samples[index]) for index in range(start, end)]
     return [(samples[2 * index] + samples[2 * index + 1]) * 0.5
@@ -862,6 +864,28 @@ def control_oversized_refused(paths):
         raise AssertionError("an oversized input was not refused")
 
 
+def control_section_refused(paths):
+    # A zero or negative start must be refused, not wrapped through a negative
+    # index; a non-integer is a usage error and an empty or reversed section is
+    # out of range. Both map to exit 2 in main.
+    bad = (
+        {"--section-start": "0"},
+        {"--section-start": "-5"},
+        {"--section-start": "abc"},
+        {"--section-start": "200", "--section-end": "200"},
+        {"--section-start": "300", "--section-end": "200"},
+    )
+    for options in bad:
+        try:
+            section_frames(options)
+        except (Usage, Refused):
+            continue
+        raise AssertionError("a bad section frame was not refused")
+    start, end = section_frames({})
+    if (start, end) != (DEFAULT_SECTION_START, DEFAULT_SECTION_END):
+        raise AssertionError("the default section was not accepted")
+
+
 PITCH_TONE_FREQUENCIES = (300, 500, 700, 900, 1100, 1300, 1500, 1700, 1900, 2100)
 
 
@@ -897,6 +921,7 @@ def self_test():
             ("silent-refused", control_silent_refused),
             ("malformed-wav-refused", control_malformed_refused),
             ("oversized-refused", control_oversized_refused),
+            ("section-refused", control_section_refused),
             ("pitch-peaks-match", control_pitch_peaks_match),
             ("pitch-detune-lowered", control_pitch_detune_lowered),
         )
@@ -942,6 +967,23 @@ def parse_options(arguments):
     return options
 
 
+def section_frames(options):
+    """Return the validated (start, end) section frames.
+
+    A non-integer value is a usage error, and a section that starts before the
+    first frame or ends at or before its start is refused, so a zero or
+    negative start can never wrap through a negative sample index.
+    """
+    try:
+        start = int(options.get("--section-start", DEFAULT_SECTION_START))
+        end = int(options.get("--section-end", DEFAULT_SECTION_END))
+    except ValueError:
+        raise Usage() from None
+    if start < 1 or end <= start:
+        raise Refused("a section frame is out of range")
+    return start, end
+
+
 def main(arguments):
     if arguments == ["--self-test"]:
         try:
@@ -968,6 +1010,14 @@ def main(arguments):
         print("Refused: an onset parameter is out of range.", file=sys.stderr)
         return 2
     try:
+        start_frame, end_frame = section_frames(options)
+    except Usage:
+        print(USAGE, file=sys.stderr)
+        return 2
+    except Refused as error:
+        print(f"Refused: {error}.", file=sys.stderr)
+        return 2
+    try:
         _, reference = read_mono_wav(options["--reference"])
         _, core = read_core(options["--core"])
         lines = []
@@ -983,9 +1033,7 @@ def main(arguments):
                 return 1
         lines.extend(comparison_lines(
             reference, core, options["--sound"], options["--probe-line"],
-            int(options.get("--section-start", DEFAULT_SECTION_START)),
-            int(options.get("--section-end", DEFAULT_SECTION_END)),
-            mad_scale, threshold_db))
+            start_frame, end_frame, mad_scale, threshold_db))
         for line in lines:
             print(line)
     except Refused as error:
