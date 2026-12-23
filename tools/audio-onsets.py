@@ -36,6 +36,13 @@ amount larger than the fixed matching window. The control must fail the declared
 tolerances before the main comparison is accepted; a control that passes is a
 broken detector, not a passing result.
 
+Pitch is reported over frames 1482-3600 from spectral-peak matching (a 4096
+sample Hann window with 50% overlap) and, separately, a whole-mix zero-crossing
+rate that is printed only as a rejected method. Per-YM-channel balance is
+recorded unavailable: the device's channel sample function is static and the
+eight channels are summed before PCM, so the tool cannot expose a per-channel
+level without new instrumentation.
+
 Exit status is 0 for a completed comparison even when a tolerance fails, 2 for
 a refusal, usage error or malformed input, and 1 for an operational failure
 such as an unreadable file or a control that does not fail.
@@ -624,6 +631,7 @@ def comparison_lines(reference_samples, core_samples, sound_path, probe_path,
         lines.append(f"power alpha=0.05 power=0.80 mdd_frames={mdd:.2f}")
     lines.extend(pitch_lines(reference_samples, core_samples, compared,
                              start_frame, end_frame))
+    lines.append("balance unavailable reason=channel_sample-static mono-mix")
     return lines
 
 

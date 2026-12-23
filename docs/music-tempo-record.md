@@ -206,3 +206,35 @@ and is never reported as pitch. The chip-level pitch control is the oracle: 439
 of 439 upward zero crossings at 440 Hz within 2 crossings, with the retail timer
 expiries exact at 448 and 176 native samples. The oracle figures are cited from
 the committed oracle result and are not rerun here.
+
+## Balance
+
+Per-YM-channel balance is recorded unavailable, not measured. The evidence is in
+the device: the per-channel sample function is static, and the eight channels are
+summed and divided before any PCM is emitted. A per-YM-channel level therefore
+cannot be read from the core's PCM output without new host-only instrumentation,
+which this phase does not add. No per-channel balance is claimed.
+
+balance unavailable reason=channel_sample-static mono-mix
+
+The aggregate fallback is the four band shares already produced by the existing
+level comparison, run on the retained determinism pairs (the two reference
+captures are byte-identical and the two core dumps are byte-identical). Each
+band carries the reference share, the core share, the delta in dB and the
+declared +/-3 dB token.
+
+balance band 20-200 reference_share=0.405348 core_share=0.776997 delta_db=+2.83 tolerance_db=3.0 band=pass
+balance band 200-2000 reference_share=0.475246 core_share=0.199857 delta_db=-3.76 tolerance_db=3.0 band=fail
+balance band 2000-8000 reference_share=0.116795 core_share=0.021528 delta_db=-7.34 tolerance_db=3.0 band=fail
+balance band 8000-20000 reference_share=0.002611 core_share=0.001619 delta_db=-2.08 tolerance_db=3.0 band=pass
+
+The 20-200 Hz and 8000-20000 Hz bands pass the +/-3 dB band tolerance; the
+200-2000 Hz and 2000-8000 Hz bands fail it, by -3.76 dB and -7.34 dB. This is the
+accepted four-operator/envelope band-shape limit, reported as aggregate shares
+rather than a per-channel balance, and it is not a tempo finding.
+
+The owner's Deck pass with preview.4 heard music that seemed possibly quieter
+than the effects, with no clear defect. That is recorded here as context only: it
+is a loudness observation, not a tempo claim. This phase does not reopen loudness
+or timbre; the tempo verdict rests on the write cadence and the matched onset
+timing recorded above.
