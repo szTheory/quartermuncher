@@ -21,12 +21,14 @@ window, onsets at upward crossings with a 100 ms minimum gap, and the onset
 time at the hop centre. Reference onsets are matched to the nearest unmatched
 core onset within +/-33 ms, one-to-one, in reference order.
 
-The threshold lift (ONSET_MAD_SCALE, ONSET_THRESHOLD_DB) is calibrated so the
-detector reproduces the predeclared prototype behaviour on the retained route:
-the raw dB-domain coefficients (1.5*MAD + 3 dB) over-suppress this data because
-the core's hop energy is more dynamic than the reference's, yielding only a few
-matched onsets and an unreliable drift fit. The value recorded here is the one
-actually run.
+The threshold lift defaults to the predeclared coefficients: the local median
+plus 1.5 times the local MAD plus a 3 dB lift (ONSET_MAD_SCALE=1.5,
+ONSET_THRESHOLD_DB=3.0). `--mad-scale` and `--threshold-db` override them for a
+sensitivity run, so a calibrated setting is reproducible without editing source.
+The predeclared coefficients over-suppress this data because the core's hop
+energy is more dynamic than the reference's, leaving only a few matched onsets
+and an unreliable drift fit; a sensitivity run may be reported alongside the
+declared run, but the declared run is never relabelled as the calibrated one.
 
 The positive control is a time-stretched copy of the captured audio. The
 control is matched to the reference at its duration-scaled position (the
@@ -68,8 +70,8 @@ ROUTE_SECONDS = 60.0
 
 ONSET_WINDOW = 256
 ONSET_HOP = 128
-ONSET_MAD_SCALE = 0.5
-ONSET_THRESHOLD_DB = 2.0
+ONSET_MAD_SCALE = 1.5
+ONSET_THRESHOLD_DB = 3.0
 ONSET_WINDOW_SECONDS = 1.0
 ONSET_MIN_GAP_SECONDS = 0.1
 MATCH_TOLERANCE_SECONDS = 0.033
@@ -94,7 +96,15 @@ Z_POWER = 0.841621
 USAGE = ("usage: audio-onsets.py --reference R.wav --core C.pcm"
          " --sound sound.txt --probe-line probe.txt"
          " [--control C.wav] [--section-start N --section-end N]"
+         " [--mad-scale FLOAT --threshold-db FLOAT]"
          " | --self-test")
+
+# Bounds for the override options. The declared defaults sit inside them; a
+# value outside them is refused rather than run.
+MAD_SCALE_MIN = 0.1
+MAD_SCALE_MAX = 5.0
+THRESHOLD_DB_MIN = 0.0
+THRESHOLD_DB_MAX = 20.0
 
 
 class Refused(Exception):
@@ -184,7 +194,8 @@ def onset_energies(samples, channels, count):
     return energies
 
 
-def onset_thresholds(energies):
+def onset_thresholds(energies, mad_scale=ONSET_MAD_SCALE,
+                     threshold_db=ONSET_THRESHOLD_DB):
     count = len(energies)
     radius = int(round(ONSET_WINDOW_SECONDS * SAMPLE_RATE / ONSET_HOP / 2.0))
     thresholds = []
@@ -194,13 +205,14 @@ def onset_thresholds(energies):
         window = energies[low:high]
         middle = median(window)
         deviation = median([abs(value - middle) for value in window])
-        thresholds.append(middle + ONSET_MAD_SCALE * deviation + ONSET_THRESHOLD_DB)
+        thresholds.append(middle + mad_scale * deviation + threshold_db)
     return thresholds
 
 
-def detect_onsets(samples, channels, count):
+def detect_onsets(samples, channels, count, mad_scale=ONSET_MAD_SCALE,
+                  threshold_db=ONSET_THRESHOLD_DB):
     energies = onset_energies(samples, channels, count)
-    thresholds = onset_thresholds(energies)
+    thresholds = onset_thresholds(energies, mad_scale, threshold_db)
     minimum_gap = int(ONSET_MIN_GAP_SECONDS * SAMPLE_RATE)
     onsets = []
     last = None
@@ -549,12 +561,15 @@ def check_silent(samples, channels, count):
     raise Refused("a capture is silent")
 
 
-def control_lines(reference_samples, control_samples):
+def control_lines(reference_samples, control_samples,
+                  mad_scale=ONSET_MAD_SCALE, threshold_db=ONSET_THRESHOLD_DB):
     duration_seconds = len(reference_samples) / SAMPLE_RATE
     check_silent(reference_samples, 1, len(reference_samples))
     check_silent(control_samples, 1, len(control_samples))
-    ref_onsets = detect_onsets(reference_samples, 1, len(reference_samples))
-    ctrl_onsets = detect_onsets(control_samples, 1, len(control_samples))
+    ref_onsets = detect_onsets(reference_samples, 1, len(reference_samples),
+                               mad_scale, threshold_db)
+    ctrl_onsets = detect_onsets(control_samples, 1, len(control_samples),
+                                mad_scale, threshold_db)
     duration_ratio = len(control_samples) / len(reference_samples)
     pairs = match_scaled(ref_onsets, ctrl_onsets, duration_ratio)
     stats = onset_delta(pairs, duration_seconds)
@@ -578,7 +593,9 @@ def control_lines(reference_samples, control_samples):
 
 def comparison_lines(reference_samples, core_samples, sound_path, probe_path,
                      start_frame=DEFAULT_SECTION_START,
-                     end_frame=DEFAULT_SECTION_END):
+                     end_frame=DEFAULT_SECTION_END,
+                     mad_scale=ONSET_MAD_SCALE,
+                     threshold_db=ONSET_THRESHOLD_DB):
     reference_total = len(reference_samples)
     core_total = len(core_samples) // 2
     difference = core_total - reference_total
@@ -589,8 +606,10 @@ def comparison_lines(reference_samples, core_samples, sound_path, probe_path,
     check_silent(core_samples, 2, compared)
     duration_seconds = compared / SAMPLE_RATE
 
-    ref_onsets = detect_onsets(reference_samples, 1, compared)
-    core_onsets = detect_onsets(core_samples, 2, compared)
+    ref_onsets = detect_onsets(reference_samples, 1, compared,
+                               mad_scale, threshold_db)
+    core_onsets = detect_onsets(core_samples, 2, compared,
+                                mad_scale, threshold_db)
     pairs = match_nearest(ref_onsets, core_onsets)
     stats = onset_delta(pairs, duration_seconds)
     drift, mdd = fit_drift(pairs)
@@ -908,7 +927,8 @@ def self_test():
 def parse_options(arguments):
     options = {}
     valued = ("--reference", "--core", "--sound", "--probe-line", "--control",
-              "--section-start", "--section-end")
+              "--section-start", "--section-end", "--mad-scale",
+              "--threshold-db")
     index = 0
     while index < len(arguments):
         argument = arguments[index]
@@ -938,12 +958,23 @@ def main(arguments):
         print(USAGE, file=sys.stderr)
         return 2
     try:
+        mad_scale = float(options.get("--mad-scale", ONSET_MAD_SCALE))
+        threshold_db = float(options.get("--threshold-db", ONSET_THRESHOLD_DB))
+    except ValueError:
+        print(USAGE, file=sys.stderr)
+        return 2
+    if not (MAD_SCALE_MIN <= mad_scale <= MAD_SCALE_MAX) \
+            or not (THRESHOLD_DB_MIN <= threshold_db <= THRESHOLD_DB_MAX):
+        print("Refused: an onset parameter is out of range.", file=sys.stderr)
+        return 2
+    try:
         _, reference = read_mono_wav(options["--reference"])
         _, core = read_core(options["--core"])
         lines = []
         if "--control" in options:
             _, control = read_mono_wav(options["--control"])
-            control_output, failed = control_lines(reference, control)
+            control_output, failed = control_lines(reference, control,
+                                                   mad_scale, threshold_db)
             for line in control_output:
                 print(line)
             if not failed:
@@ -953,7 +984,8 @@ def main(arguments):
         lines.extend(comparison_lines(
             reference, core, options["--sound"], options["--probe-line"],
             int(options.get("--section-start", DEFAULT_SECTION_START)),
-            int(options.get("--section-end", DEFAULT_SECTION_END))))
+            int(options.get("--section-end", DEFAULT_SECTION_END)),
+            mad_scale, threshold_db))
         for line in lines:
             print(line)
     except Refused as error:

@@ -172,13 +172,17 @@ bound. The minimum detectable drift at 80% power with alpha 0.05 is 1.19 frames,
 ample for the 3.6-frame drift a 0.1% tempo error would produce over 60 seconds.
 
 The onset detector used the predeclared 256-sample RMS window, 128-sample hop,
-100 ms gap and centred 1.0 s local statistics, with the threshold at the local
-median plus 0.5 times the local MAD plus 2 dB. That threshold calibration,
-rather than the nominal 1.5*MAD + 3 dB, is recorded here because the literal
-dB-domain coefficients over-suppress this data: the core's hop energy is more
-dynamic than the reference's, so the literal threshold leaves only a few matched
-onsets and an unreliable drift fit. The phase SUMMARY records this as a
-deviation; the Declaration above is not edited to fit the measurement.
+100 ms gap and centred 1.0 s local statistics. Two threshold settings are
+recorded, and both are reproducible from the committed tool. The declared
+setting is the local median plus 1.5 times the local MAD plus 3 dB, and it is
+the tool's default. On this data it detects only 59 reference and 24 core
+onsets with 3 matched pairs, so its drift fit cannot test a one-frame drift;
+that run is recorded as underpowered under `## Detector sensitivity`, neither a
+pass nor a fail. The comparison figures above come from the post-hoc calibrated
+setting, the local median plus 0.5 times the local MAD plus 2 dB, chosen after
+seeing the data. It is a sensitivity analysis, not the predeclared result, and
+the Declaration above is not edited to fit it. `## Detector sensitivity`
+records both runs.
 
 ## Pitch
 
@@ -238,3 +242,25 @@ than the effects, with no clear defect. That is recorded here as context only: i
 is a loudness observation, not a tempo claim. This phase does not reopen loudness
 or timbre; the tempo verdict rests on the write cadence and the matched onset
 timing recorded above.
+
+## Detector sensitivity
+
+The detector is run twice on the same retained captures with the same window,
+hop, gap, matching and section. The declared run uses the predeclared
+coefficients and the tool's default; the calibrated run passes explicit
+`--mad-scale 0.5 --threshold-db 2.0` overrides, so the calibrated result is
+reproducible without editing source. Both lines are printed by the committed
+tool.
+
+sensitivity declared mad_scale=1.5 threshold_db=3.0 onsets reference=59 core=24 matched=3 drift_frames=-32.85 mdd_frames=3.06 verdict=underpowered
+sensitivity calibrated mad_scale=0.5 threshold_db=2.0 onsets reference=219 core=239 matched=108 drift_frames=-0.27 mdd_frames=1.19 verdict=no-divergence
+
+Three matched onsets cannot test a one-frame drift. At 80% power and alpha 0.05
+the minimum detectable drift is 3.06 frames, and the fit rests on three points,
+so the declared run is recorded as underpowered: it is neither a pass nor a
+fail. The calibrated run's coefficients were chosen after seeing the data, so it
+is a post-hoc sensitivity analysis and is never treated as the predeclared
+result. It shows no divergence (108 matched onsets, -0.27-frame drift, 1.19-frame
+minimum detectable drift), which corroborates the write cadence without
+replacing it. The primary evidence for the verdict remains the per-frame write
+cadence.
