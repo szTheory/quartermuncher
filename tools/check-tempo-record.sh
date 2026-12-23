@@ -101,10 +101,28 @@ path_free()
 }
 
 # no_absolute_tempo_claim FILE: no claim that the arcade's tempo is established
-# or that the project matches the arcade in absolute terms.
+# or that the project matches the arcade in absolute terms. Any sentence naming
+# "absolute tempo" must negate it, so an affirmative "establishes/proves the
+# absolute tempo" cannot slip past the verb-form patterns.
 no_absolute_tempo_claim()
 {
-    ! grep -Eiq 'absolute tempo (is|matches|equals)|arcade tempo (is|matches|equals)|tempo is correct|matches the arcade' "$1"
+    ! grep -Eiq 'arcade tempo (is|matches|equals)|tempo is correct|matches the arcade' "$1" &&
+        awk '
+            { text = text " " $0 }
+            END {
+                gsub(/[.!?][ \t]+/, "&\n", text)
+                count = split(text, sentences, "\n")
+                for (i = 1; i <= count; i++) {
+                    if (sentences[i] ~ /[Aa]bsolute tempo/) {
+                        low = tolower(sentences[i])
+                        if (low !~ /(^|[^a-z])(not|never|cannot|no)([^a-z]|$)/) {
+                            bad = 1
+                        }
+                    }
+                }
+                exit bad
+            }
+        ' "$1"
 }
 
 # no_timbre_change FILE: every source_change= attestation is exactly none, so no
@@ -228,6 +246,10 @@ refuse band-missing pitch_balance_complete "$work/band-missing.md"
 cp "$record" "$work/absolute-tempo-claim.md"
 printf '%s\n' 'absolute tempo matches the arcade.' >> "$work/absolute-tempo-claim.md"
 refuse absolute-tempo-claim no_absolute_tempo_claim "$work/absolute-tempo-claim.md"
+
+cp "$record" "$work/absolute-tempo-established.md"
+printf '%s\n' 'This establishes the arcade absolute tempo.' >> "$work/absolute-tempo-established.md"
+refuse absolute-tempo-established no_absolute_tempo_claim "$work/absolute-tempo-established.md"
 
 cp "$record" "$work/home-path.md"
 home_path=$(printf '/%s/example/capture' Users)
