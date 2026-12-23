@@ -72,6 +72,13 @@ CADENCE_TOLERANCE_RATIO = 0.001
 ONSET_PCT_TOLERANCE = 2.0
 DRIFT_TOLERANCE_FRAMES = 1.0
 
+PITCH_FFT_SIZE = 4096
+PITCH_HOP = 2048
+PITCH_TOP_PEAKS = 20
+PITCH_TOLERANCE_RATIO = 0.02
+DEFAULT_SECTION_START = 1482
+DEFAULT_SECTION_END = 3600
+
 # Two-sided normal quantiles for alpha=0.05 and power=0.80, hardcoded so the
 # tool stays stdlib-only.
 Z_ALPHA = 1.959964
@@ -381,6 +388,152 @@ def cadence_lines(sound_path, probe_path):
     ]
 
 
+HANN_WINDOW = tuple(
+    0.5 - 0.5 * math.cos(2.0 * math.pi * index / PITCH_FFT_SIZE)
+    for index in range(PITCH_FFT_SIZE))
+FFT_STAGES = {}
+
+
+def fft_stages(count):
+    stages = []
+    size = 2
+    while size <= count:
+        half = size // 2
+        angle = -2.0 * math.pi / size
+        stages.append((size, half,
+                       [complex(math.cos(angle * index), math.sin(angle * index))
+                        for index in range(half)]))
+        size <<= 1
+    return stages
+
+
+def fft(values):
+    count = len(values)
+    data = [complex(value, 0.0) for value in values]
+    target = 0
+    for index in range(1, count):
+        bit = count >> 1
+        while target & bit:
+            target ^= bit
+            bit >>= 1
+        target |= bit
+        if index < target:
+            data[index], data[target] = data[target], data[index]
+    stages = FFT_STAGES.get(count)
+    if stages is None:
+        stages = fft_stages(count)
+        FFT_STAGES[count] = stages
+    for size, half, twiddle in stages:
+        for start in range(0, count, size):
+            for index in range(half):
+                even = data[start + index]
+                odd = data[start + index + half] * twiddle[index]
+                data[start + index] = even + odd
+                data[start + index + half] = even - odd
+    return data
+
+
+def frame_sample_start(frame):
+    return (frame - 1) * FRAME_CYCLES * SAMPLE_RATE // CLOCK_HZ
+
+
+def frame_sample_end(frame):
+    return frame * FRAME_CYCLES * SAMPLE_RATE // CLOCK_HZ
+
+
+def mono_section(samples, channels, start, end):
+    if channels == 1:
+        return [float(samples[index]) for index in range(start, end)]
+    return [(samples[2 * index] + samples[2 * index + 1]) * 0.5
+            for index in range(start, end)]
+
+
+def zero_crossing_rate(mono):
+    if len(mono) < 2:
+        return 0.0
+    crossings = 0
+    for index in range(1, len(mono)):
+        if mono[index - 1] <= 0.0 < mono[index]:
+            crossings += 1
+    return crossings / (len(mono) / SAMPLE_RATE)
+
+
+def averaged_spectrum(mono):
+    bins = [0.0] * (PITCH_FFT_SIZE // 2 + 1)
+    segments = 0
+    start = 0
+    while start + PITCH_FFT_SIZE <= len(mono):
+        transformed = fft([mono[start + index] * HANN_WINDOW[index]
+                           for index in range(PITCH_FFT_SIZE)])
+        for index in range(PITCH_FFT_SIZE // 2 + 1):
+            value = transformed[index]
+            bins[index] += value.real * value.real + value.imag * value.imag
+        segments += 1
+        start += PITCH_HOP
+    if segments == 0:
+        return None
+    return [value / segments for value in bins]
+
+
+def local_peaks(spectrum):
+    peaks = []
+    for index in range(1, len(spectrum) - 1):
+        if spectrum[index] > spectrum[index - 1] \
+                and spectrum[index] >= spectrum[index + 1]:
+            peaks.append((index, spectrum[index]))
+    return peaks
+
+
+def peak_match_fraction(reference_mono, core_mono):
+    reference_spectrum = averaged_spectrum(reference_mono)
+    core_spectrum = averaged_spectrum(core_mono)
+    if reference_spectrum is None or core_spectrum is None:
+        return 0, 0
+    reference_peaks = sorted(local_peaks(reference_spectrum),
+                             key=lambda peak: peak[1], reverse=True)
+    core_peaks = local_peaks(core_spectrum)
+    top = reference_peaks[:PITCH_TOP_PEAKS]
+    matched = 0
+    for bin_index, _ in top:
+        frequency = bin_index * SAMPLE_RATE / PITCH_FFT_SIZE
+        best = None
+        for core_bin, _ in core_peaks:
+            core_frequency = core_bin * SAMPLE_RATE / PITCH_FFT_SIZE
+            if abs(core_frequency - frequency) <= PITCH_TOLERANCE_RATIO * frequency:
+                distance = abs(core_frequency - frequency)
+                if best is None or distance < best:
+                    best = distance
+        if best is not None:
+            matched += 1
+    return matched, len(top)
+
+
+def pitch_lines(reference_samples, core_samples, compared, start_frame,
+                end_frame):
+    start = min(compared, frame_sample_start(start_frame))
+    end = min(compared, frame_sample_end(end_frame))
+    if end - start < PITCH_FFT_SIZE:
+        return [
+            "pitch zero_crossing reference_hz=unavailable core_hz=unavailable"
+            " method=rejected reason=band-shape-artifact",
+            f"pitch peak_match matched=0 top={PITCH_TOP_PEAKS} pct=0.00"
+            f" tolerance_pct={int(PITCH_TOLERANCE_RATIO * 100)}",
+        ]
+    reference_mono = mono_section(reference_samples, 1, start, end)
+    core_mono = mono_section(core_samples, 2, start, end)
+    reference_rate = zero_crossing_rate(reference_mono)
+    core_rate = zero_crossing_rate(core_mono)
+    matched, top = peak_match_fraction(reference_mono, core_mono)
+    pct = 100.0 * matched / top if top else 0.0
+    return [
+        f"pitch zero_crossing reference_hz={reference_rate:.0f}"
+        f" core_hz={core_rate:.0f}"
+        f" method=rejected reason=band-shape-artifact",
+        f"pitch peak_match matched={matched} top={top} pct={pct:.1f}"
+        f" tolerance_pct={int(PITCH_TOLERANCE_RATIO * 100)}",
+    ]
+
+
 def check_silent(samples, channels, count):
     limit = count if channels == 1 else count * 2
     for index in range(limit):
@@ -416,7 +569,9 @@ def control_lines(reference_samples, control_samples):
     ], failed
 
 
-def comparison_lines(reference_samples, core_samples, sound_path, probe_path):
+def comparison_lines(reference_samples, core_samples, sound_path, probe_path,
+                     start_frame=DEFAULT_SECTION_START,
+                     end_frame=DEFAULT_SECTION_END):
     reference_total = len(reference_samples)
     core_total = len(core_samples) // 2
     difference = core_total - reference_total
@@ -467,6 +622,8 @@ def comparison_lines(reference_samples, core_samples, sound_path, probe_path):
         lines.append("power alpha=0.05 power=0.80 mdd_frames=unavailable")
     else:
         lines.append(f"power alpha=0.05 power=0.80 mdd_frames={mdd:.2f}")
+    lines.extend(pitch_lines(reference_samples, core_samples, compared,
+                             start_frame, end_frame))
     return lines
 
 
@@ -509,6 +666,15 @@ def make_train(onset_samples, total_samples, burst=600, frequency=4000.0,
                 amplitude * decay
                 * math.sin(2.0 * math.pi * frequency * offset / SAMPLE_RATE)))
     return samples
+
+
+def make_tones(frequencies, total_samples, amplitude=8000):
+    samples = [0.0] * total_samples
+    for frequency in frequencies:
+        for index in range(total_samples):
+            samples[index] += amplitude * math.sin(
+                2.0 * math.pi * frequency * index / SAMPLE_RATE)
+    return [int(round(value)) for value in samples]
 
 
 def stretch_train(samples, ratio):
@@ -669,6 +835,29 @@ def control_oversized_refused(paths):
         raise AssertionError("an oversized input was not refused")
 
 
+PITCH_TONE_FREQUENCIES = (300, 500, 700, 900, 1100, 1300, 1500, 1700, 1900, 2100)
+
+
+def control_pitch_peaks_match(paths):
+    reference = make_tones(PITCH_TONE_FREQUENCIES, SAMPLE_RATE)
+    core = make_tones(PITCH_TONE_FREQUENCIES, SAMPLE_RATE)
+    matched, top = peak_match_fraction(reference, core)
+    if matched < len(PITCH_TONE_FREQUENCIES):
+        raise AssertionError("a matched tone pair did not match every peak")
+
+
+def control_pitch_detune_lowered(paths):
+    reference = make_tones(PITCH_TONE_FREQUENCIES, SAMPLE_RATE)
+    matched_pair, _ = peak_match_fraction(reference, reference)
+    detuned = make_tones([frequency * 1.05 for frequency in PITCH_TONE_FREQUENCIES],
+                         SAMPLE_RATE)
+    matched_detuned, _ = peak_match_fraction(reference, detuned)
+    if matched_detuned >= matched_pair:
+        raise AssertionError("a detuned pair did not lower the match fraction")
+    if matched_detuned * 2 > matched_pair:
+        raise AssertionError("a detuned pair did not at least halve the match")
+
+
 def self_test():
     directory = tempfile.mkdtemp(prefix="audio-onsets-")
     try:
@@ -681,6 +870,8 @@ def self_test():
             ("silent-refused", control_silent_refused),
             ("malformed-wav-refused", control_malformed_refused),
             ("oversized-refused", control_oversized_refused),
+            ("pitch-peaks-match", control_pitch_peaks_match),
+            ("pitch-detune-lowered", control_pitch_detune_lowered),
         )
         for name, control in controls:
             try:
@@ -751,8 +942,10 @@ def main(arguments):
                 print("Failed: the positive control did not fail.",
                       file=sys.stderr)
                 return 1
-        lines.extend(comparison_lines(reference, core, options["--sound"],
-                                      options["--probe-line"]))
+        lines.extend(comparison_lines(
+            reference, core, options["--sound"], options["--probe-line"],
+            int(options.get("--section-start", DEFAULT_SECTION_START)),
+            int(options.get("--section-end", DEFAULT_SECTION_END))))
         for line in lines:
             print(line)
     except Refused as error:

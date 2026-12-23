@@ -179,3 +179,30 @@ dB-domain coefficients over-suppress this data: the core's hop energy is more
 dynamic than the reference's, so the literal threshold leaves only a few matched
 onsets and an unreliable drift fit. The phase SUMMARY records this as a
 deviation; the Declaration above is not edited to fit the measurement.
+
+## Pitch
+
+Pitch is reported over frames 1482-3600 from two independent sources: the PCM
+spectral peaks of the two captures, and the existing ymfm-oracle crossings. The
+whole-mix upward zero-crossing rate is reported only as a rejected method: on a
+polyphonic mix it is dominated by band shape, not pitch, so it must never be
+read as a pitch measurement.
+
+pitch peak_match matched=16 top=20 pct=80.0 tolerance_pct=2
+pitch zero_crossing reference_hz=1185 core_hz=416 method=rejected reason=band-shape-artifact
+pitch oracle=439/439 tolerance=2 pass; timer-a=448/448 exact; timer-b=176/176 exact
+
+The accepted measure is spectral-peak matching: a 4096-sample Hann window with
+50% overlap over the section, an averaged power spectrum per capture, the top 20
+reference peaks by power, and for each the nearest core peak within +/-2% of its
+frequency. Sixteen of the 20 top reference peaks have a core peak within +/-2%,
+and the shared fundamentals align. The unmatched high-mid peaks are the accepted
+four-operator/envelope timbre limit, not a pitch defect.
+
+The whole-mix zero-crossing rate reads 1185 Hz for the reference against 416 Hz
+for the core. That gap is a band-shape artifact (the core's low-frequency excess
+and thinner high-mid energy), not a pitch difference, so the method is rejected
+and is never reported as pitch. The chip-level pitch control is the oracle: 439
+of 439 upward zero crossings at 440 Hz within 2 crossings, with the retail timer
+expiries exact at 448 and 176 native samples. The oracle figures are cited from
+the committed oracle result and are not rerun here.
