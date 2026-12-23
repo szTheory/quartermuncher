@@ -92,10 +92,15 @@ sensitivity_recorded()
         grep -qE '^sensitivity calibrated .*verdict=no-divergence$' "$1"
 }
 
-# path_free FILE: no home directory, private capture directory or bundle name.
+# path_free FILE: no home directory (POSIX or Windows), no drive path, no
+# temp/private prefix or tilde path, no private capture directory and no
+# capture or bundle filename.
 path_free()
 {
     ! grep -Eq '(^|[^A-Za-z0-9._-])/(Users|home)/[A-Za-z0-9_]' "$1" &&
+        ! grep -Eq '\\Users\\|\\home\\|[A-Za-z]:[\\/]' "$1" &&
+        ! grep -Eq '(^|[^A-Za-z0-9._-])/(tmp|private)/|~/' "$1" &&
+        ! grep -Eq '\.(wav|pcm|qmff|bundle)([^A-Za-z0-9]|$)' "$1" &&
         ! grep -q '\.local/' "$1" &&
         ! grep -q '\.qmff' "$1"
 }
@@ -257,6 +262,27 @@ cp "$record" "$work/home-path.md"
 home_path=$(printf '/%s/example/capture' Users)
 printf 'probe captured at %s\n' "$home_path" >> "$work/home-path.md"
 refuse home-path path_free "$work/home-path.md"
+
+cp "$record" "$work/windows-home-path.md"
+win_home=$(printf 'C:%sUsers%sjon' '\' '\')
+printf 'probe captured at %s\n' "$win_home" >> "$work/windows-home-path.md"
+refuse windows-home-path path_free "$work/windows-home-path.md"
+
+cp "$record" "$work/tmp-path.md"
+printf 'probe captured at %s\n' '/tmp/example' >> "$work/tmp-path.md"
+refuse tmp-path path_free "$work/tmp-path.md"
+
+cp "$record" "$work/private-path.md"
+printf 'probe captured at %s\n' '/private/tmp/example' >> "$work/private-path.md"
+refuse private-path path_free "$work/private-path.md"
+
+cp "$record" "$work/tilde-path.md"
+printf 'media at %s\n' '~/media' >> "$work/tilde-path.md"
+refuse tilde-path path_free "$work/tilde-path.md"
+
+cp "$record" "$work/capture-filename.md"
+printf 'capture %s\n' 'ref-a.wav' >> "$work/capture-filename.md"
+refuse capture-filename path_free "$work/capture-filename.md"
 
 grep -v '^verdict=no-change$' "$record" > "$work/verdict-missing.md"
 refuse verdict-missing verdict_ok "$work/verdict-missing.md"
