@@ -72,6 +72,7 @@ tools/check-licenses.sh
 tools/check-claims.sh
 tools/check-es-de.sh
 tools/check-release-asset.sh --self-test
+tools/release-draft.sh --self-test
 tools/check-cps1-matrix.sh
 tools/check-tempo-record.sh
 tools/stage-explore-route.sh --self-test

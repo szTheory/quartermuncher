@@ -35,7 +35,8 @@ usage()
 {
     printf '%s\n' 'Usage: tools/check-release-asset.sh candidate ARCHIVE REVISION' \
         '       tools/check-release-asset.sh published ARCHIVE REVISION SHA256' \
-        '       tools/check-release-asset.sh --self-test' >&2
+        '       tools/check-release-asset.sh --self-test' \
+        '       tools/check-release-asset.sh fixture DIRECTORY REVISION' >&2
     exit 2
 }
 
@@ -240,14 +241,10 @@ expect()
     printf 'refused %s: %s\n' "$rules" "$defect"
 }
 
-self_test()
+# make_good REVISION: an authored archive of this checkout that passes every
+# rule, packed as good.tar.gz.
+make_good()
 {
-    [ -n "$version" ] || {
-        printf '%s\n' 'release asset self-test: no display_version' >&2
-        exit 1
-    }
-    rev=0123456789abcdef0123456789abcdef01234567
-    zero=$(printf '%064d' 0)
     good=$work/good
     mkdir "$good"
     cp "$root/LICENSE" "$root/THIRD-PARTY-NOTICES.md" "$root/vendor/libretro/libretro.h" \
@@ -257,10 +254,33 @@ self_test()
     cp "$root/docs/preview-install.md" "$good/INSTALL.md"
     printf 'placeholder module\n' > "$good/quartermuncher_libretro.so"
     printf 'QMD0 placeholder\n' > "$good/quartermuncher-diagnostic.qmd"
-    printf '%s\n' "Source revision $rev" 'Source tree clean' "Version $version" \
+    printf '%s\n' "Source revision $1" 'Source tree clean' "Version $version" \
         'Scope: this preview is published' > "$good/BUILD.txt"
     seal good
     pack good
+}
+
+# fixture DIRECTORY REVISION: the authored archive under its release name, so
+# tools/release-draft.sh can test publication against the real rules.
+fixture()
+{
+    make_good "$2"
+    mkdir -p -- "$1"
+    cp "$work/good.tar.gz" "$1/quartermuncher-linux-x86_64-preview.tar.gz"
+    printf '%s  %s\n' "$(sha256 < "$work/good.tar.gz")" \
+        quartermuncher-linux-x86_64-preview.tar.gz \
+        > "$1/quartermuncher-linux-x86_64-preview.tar.gz.sha256"
+}
+
+self_test()
+{
+    [ -n "$version" ] || {
+        printf '%s\n' 'release asset self-test: no display_version' >&2
+        exit 1
+    }
+    rev=0123456789abcdef0123456789abcdef01234567
+    zero=$(printf '%064d' 0)
+    make_good "$rev"
 
     for mode in candidate published; do
         digest=
@@ -407,6 +427,10 @@ case ${1:-} in
     --self-test)
         [ "$#" -eq 1 ] || usage
         self_test
+        ;;
+    fixture)
+        [ "$#" -eq 3 ] || usage
+        fixture "$2" "$3"
         ;;
     *) usage ;;
 esac

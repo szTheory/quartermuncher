@@ -293,6 +293,7 @@ and `strict: true`; `fast` is the only addition.
 
 A repository administrator may keep a bypass for an emergency. Record the
 reason on the release when it is used. The `Release` workflow remains the only
+path that attaches release bytes, and `tools/release-draft.sh publish` the only
 publishing path.
 
 ## Release checks by hand
@@ -476,23 +477,40 @@ are ignored by RetroArch and by the version extraction in `tools/check.sh` and
    paths stay out of CI.
 4. Merge the Release Please pull request. Release Please creates a **draft**
    GitHub release at the release commit. The `Release Please` workflow then
-   dispatches `Release` with that tag and commit.
+   dispatches `Release` with that tag and commit. Merge nothing else to `main`
+   while a release is a draft without its tag: Release Please does not see that
+   release and would propose it again.
 5. The `Release` workflow runs the Linux qualification and the macOS and
    Windows gates at the release commit, refuses unless all three passed at that
-   exact revision, and attaches the Linux x86-64 archive and detached checksum
-   to the draft release. It never builds or tests owner media.
-6. Publication is a separate explicit owner yes. Publish the draft in the
-   GitHub UI, or dispatch `Release` from `main` with the same tag and commit
-   and `publish=true`; the latter re-runs the three gates before publishing.
-   The tag is created at the release commit when the draft is published.
+   exact revision, checks the bundle as a candidate and attaches the Linux
+   x86-64 archive and detached checksum to the draft release. It never builds
+   or tests owner media, and it never publishes.
+6. Hand-play the archive on that draft, downloaded by ID with
+   `tools/release-draft.sh download`, not a rebuild of it.
+   `tools/deck-session.sh` runs the Deck session and writes its record.
+7. Publication is a separate explicit owner yes. From a checkout at the release
+   commit, run `tools/release-draft.sh publish` with the draft's ID, tag,
+   commit, the hand-played SHA-256, the session record and a file holding the
+   owner's own `publish: yes` line. It never builds or uploads: it checks the
+   attached bytes, flips that draft, downloads the public asset, checks it
+   again and confirms that the tag is at the release commit.
+8. A candidate that fails has its draft deleted with
+   `tools/release-draft.sh delete`, on the owner's `delete candidate: yes`. The
+   next candidate takes the next preview number.
+
+Releases are always found by listing them and matching the tag name, then used
+by ID, because a lookup by tag omits drafts; two releases with one name are
+refused. Do not publish from the GitHub interface, which skips the digest and
+asset checks.
 
 The `Release` workflow is manual (`workflow_dispatch`) and must run from
 `main`. It requires the tag to be `v<display_version>` at the release commit,
 refuses a tag that points at another revision, and keeps
 `tools/release-verify.sh`: the Linux, macOS and Windows jobs must all have
 succeeded at the release commit. A missing or skipped gate fails the publish
-job, and no gate workflow may use `continue-on-error`. To recover, dispatch
-`Release` from `main` with the tag and the full release commit.
+job, which attaches, and no gate workflow may use `continue-on-error`. To
+recover, dispatch `Release` from `main` with the tag and the full release
+commit. It refuses a draft that already has assets.
 
 `RELEASE_PLEASE_TOKEN` is optional while `fast` is not required. Set it to a
 fine-grained PAT with `contents: write`, `pull-requests: write` and
