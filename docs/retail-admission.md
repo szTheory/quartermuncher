@@ -6,7 +6,7 @@ The game's own music and effects play. The level was measured against pinned
 MAME at matched frontend gain. The published prereleases are listed on the
 [releases page](https://github.com/szTheory/quartermuncher/releases).
 
-Source version: 0.1.0-preview.4 <!-- x-release-please-version -->
+Source version: 0.1.0-preview.5 <!-- x-release-please-version -->
 
 The QuarterMuncher ES-DE entry is verified only by an owner session on the exact
 release archive. The release notes record that session with the archive
