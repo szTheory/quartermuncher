@@ -76,7 +76,8 @@ You should hear a short sound on Start.
 
 Only this exact set is accepted, from media you own, prepared by you. The
 computer that prepares it does not have to be the one you play on: copy the one
-prepared file across.
+prepared file across, and set `private_dir` there to the directory that holds
+it.
 
 1. Set the two paths you edit: the directory with your twelve files, and a
    private directory outside the package.
@@ -278,7 +279,7 @@ SHA-256. If they record none for your archive, treat the entry as unverified.
 ### Controls on the Deck
 
 Launch, play and quit from the pad, with no keyboard and no remapping. These
-bindings also apply when the Deck drives a TV.
+bindings are also the documented route for TV play.
 
 | Control | Action |
 |---------|--------|
