@@ -9,9 +9,10 @@ The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. Require the Actions job when
 configuring branch protection (its aggregate check is `required`). The index
 check also rejects `/Users/<name>` and `/home/<name>` paths in tracked text
-files. Review staged content and package contents as
-well, since a path check cannot recognize private material copied to an
-ordinary source file or log. Use explicit package inputs.
+files. The index and history checks also reject prepared sets and ROM archives
+by suffix (`.qmff`, `.zip`, `.7z`, `.rar` and `.chd`). Review staged content
+and package contents as well, since a path check cannot recognize private
+material copied to an ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.

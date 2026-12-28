@@ -33,6 +33,20 @@ if [ -n "$blocked" ]; then
     exit 1
 fi
 
+# Prepared sets and ROM archives are owner media. An ignore rule can be forced
+# past, so both the index and history are checked for the suffixes.
+set -- ':(top,icase)*.qmff' ':(top,icase)*.zip' ':(top,icase)*.7z' \
+    ':(top,icase)*.rar' ':(top,icase)*.chd'
+if [ "$mode" = --index ]; then
+    media=$(git ls-files -- "$@")
+else
+    media=$(git log --full-history -1 --format=%H "$revision" -- "$@")
+fi
+if [ -n "$media" ]; then
+    printf '%s\n' 'Public Git contains a prepared set or ROM archive (.qmff, .zip, .7z, .rar or .chd).' >&2
+    exit 1
+fi
+
 # A home directory in a tracked text file names a machine account. A URL path
 # such as example.org/home/ follows a name character, so it does not match.
 if [ "$mode" = --index ]; then

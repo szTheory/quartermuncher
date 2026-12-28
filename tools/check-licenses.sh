@@ -3,7 +3,8 @@
 # The manifest lists every tracked file under vendor/ except vendor/SPDX.txt
 # itself, exactly once; an entry naming the manifest is refused. This audit
 # checks that set equality, the allowed identifiers and every source SPDX
-# header. tools/check.sh calls it after tools/check-release-gate.sh.
+# header. tools/check.sh calls it after tools/check-release-gate.sh. It also
+# requires the shipped notices to attribute what qm_oki.c reproduces from MAME.
 # The --module mode checks a built Linux module's dynamic dependencies and
 # exports. no GPL or LGPL is a property of the input set and the link line;
 # a search of the built binary for licence strings is not the proof.
@@ -185,5 +186,22 @@ while IFS= read -r notice; do
         exit 1
     fi
 done < "$work/notices"
+
+# notices_ok FILE: both MAME files and the BSD redistribution clause are there.
+notices_ok()
+{
+    grep -qF 'okim6295.cpp' "$1" && grep -qF 'okiadpcm.cpp' "$1" &&
+        grep -qF 'Redistribution and use in source and binary forms' "$1"
+}
+notices_ok "$root/THIRD-PARTY-NOTICES.md" || {
+    printf '%s\n' 'The notices do not attribute what qm_oki.c reproduces from MAME.' >&2
+    exit 1
+}
+grep -vF 'Redistribution and use in source and binary forms' "$root/THIRD-PARTY-NOTICES.md" \
+    > "$work/notices-without-licence"
+if notices_ok "$work/notices-without-licence"; then
+    printf '%s\n' 'The notices rule accepted notices with no licence text.' >&2
+    exit 1
+fi
 
 printf '%s\n' 'license audit passed'
