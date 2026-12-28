@@ -295,6 +295,160 @@ A repository administrator may keep a bypass for an emergency. Record the
 reason on the release when it is used. The `Release` workflow remains the only
 publishing path.
 
+## Release checks by hand
+
+These are maintainer records and procedures. The shipped
+[install guide](preview-install.md) holds only what a player needs.
+
+### Owner hand-play
+
+The owner hand-play is the final acceptance step for a release archive, and the
+release notes hold its record.
+
+1. Launch Final Fight from the QuarterMuncher entry in ES-DE and confirm
+   RetroArch volume is 0 dB.
+2. Press View for a credit and Menu to start. Move with the D-pad, use A to
+   attack and B to jump.
+3. Judge music and effects loudness, and judge how the music sounds.
+4. Press L1 + R1 to quit, relaunch the same route and confirm no audio is
+   stuck.
+
+This combined pass records AUD-06. A defect stops the milestone rather than
+being recorded as a pass.
+
+The first Deck pass had one Xbox pad driving both fighters. The core reads
+player 1 and player 2 on separate ports, so the duplicate came from the launch
+setup. The shipped `quartermuncher.cfg` sets `input_max_users = "1"`, and the
+core skips a port whose device is not JOYPAD. Setting
+`input_libretro_device_p2 = "0"` alone did not stop the duplicate input, and an
+explicit player 2 assignment was not tried. The L1 + R1 quit combo cannot be
+reached during coin and Start, so it needs no release-order check. Deck play
+before the ES-DE entry used the separate CPS-1 route.
+
+### Matched-gain re-listen
+
+This procedure judges music and effects loudness at matched frontend gain.
+
+1. Set RetroArch's audio volume to 0 dB and confirm no per-game volume boost or
+   gain is applied.
+2. Launch this build on the documented route and listen for music and effects
+   loudness, comparing it with the previous build.
+3. Record the measured level as peak -0.16 dB and RMS -1.48 dB against pinned
+   MAME at matched frontend gain.
+4. Record that the 2000-8000 Hz band measured 2.16 dB below the reference after
+   peak normalization, and that the 8000-20000 Hz share is 0.1 percent against
+   the reference's 0.26 percent, as the declared model's limits.
+
+### Clean Deck launch check
+
+Use the same temporary home and configuration directory for the entry setup,
+ES-DE and the replay. Start with fresh user state and a controller visible to
+both applications. Check the archive and set `package_dir` as the install guide
+describes. If starting over, repeat the guide's Deck steps through entry
+creation. Keep the existing CPS-1 route separate.
+
+Before installing anything, run this from the extracted directory. Stop if it
+fails, or if the revision differs from the "Built from" line in the release
+notes.
+
+```sh
+grep -Fx 'Source tree clean' BUILD.txt &&
+test -s es_systems.xml && test -s quartermuncher.cfg &&
+grep -F '  es_systems.xml' PAYLOAD.SHA256 &&
+grep -F '  quartermuncher.cfg' PAYLOAD.SHA256 &&
+grep '^Source revision ' BUILD.txt
+```
+
+In the shell used for setup, check the installed Flatpak core and set. For a
+system install, use the configured core directory instead.
+
+```sh
+core_dir=$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores
+test -s "$HOME/ROMs/quartermuncher/ffight.qmff" &&
+cmp "$package_dir/quartermuncher_libretro.so" "$core_dir/quartermuncher_libretro.so" &&
+sha256sum "$package_dir/quartermuncher_libretro.so" "$core_dir/quartermuncher_libretro.so"
+```
+
+Stop on failure. Start `es-de --debug` from that shell, using the installed
+AppImage executable in place of `es-de` if needed. Check that QuarterMuncher
+lists Final Fight. Launch it, confirm the game appears, then press L1 + R1 and
+confirm ES-DE returns. Exit ES-DE and preserve the log before restarting.
+
+```sh
+umask 077
+log_copy=$(mktemp "$private_dir/es-de.XXXXXXXX") &&
+cp "$HOME/ES-DE/logs/es_log.txt" "$log_copy" &&
+grep -F -A 4 'from system "QuarterMuncher (quartermuncher)"' "$log_copy"
+```
+
+If the command is outside the excerpt, search the private copy for
+`Expanded emulator launch command:`. Keep this output private. Inspect the
+expanded command for the expected RetroArch executable, the package's
+`--appendconfig` file, the `-L` core and the prepared set. Compare the SHA-256
+of the **actual core path after `-L`** with the package digest. Stop on a
+mismatch. Manually repeat the verified command with `--verbose --max-frames=1`
+before the ROM argument. For Flatpak, put these flags after the application ID.
+Confirm RetroArch loads the core and identifies QuarterMuncher. Avoid
+evaluating log text as shell code.
+
+Report the archive digest, revision, versions, both XML results, discovery,
+launch, quit, both core digests and the replay result. Replace private paths
+with the placeholders in the shipped XML. Include any extra steps or the first
+failure. Keep the raw log outside the repository and remove the temporary user
+state after the check.
+
+### What the automated checks cover
+
+A scripted harness that drives the core through the libretro interface checks
+coin, Start, fighter selection, then movement and attack in the first section
+against reference pixels at eight declared checkpoints, and requires that the
+guest does not stop within 30 emulated seconds. A separate long-play probe runs
+10,800 frames, three emulated minutes, and requires no fault. Releasing the
+attack press loses the attack checkpoint, and releasing the walk loses the
+walked one. One fighter and one highlight move are tried.
+
+The same harness ran the route with every press 1 second late and again 2
+seconds late. The guest did not stop, but the later checkpoints did not match,
+so those runs do not show that a late route works.
+
+The automated RetroArch checks run in an emulated Linux container and send
+synthetic key events. They use no physical keyboard or gamepad. They check that
+coin and Start reach character selection, that two Escape presses quit and that
+a relaunch reaches character selection again. They also send the rest of the
+route and require no guest stop. Key timing there is not frame exact, so that
+part does not show that a direction or button 1 took effect. With an earlier
+build, a direction and button 1 were observed to move the highlight and confirm
+the fighter.
+
+Sprite priority has tests with authored data only, and no case on the checked
+route shows it. Block sprites, vertical flip and scroll3 also have authored
+tests.
+
+### Known differences from the reference
+
+The acceptance check compares one declared story page, not every frame. The
+counts below were measured before sprite drawing was added and have not been
+measured again. In a native build compared with pinned MAME over 1789 frames,
+pixels differed on 350 frames, graphics RAM on 53 and work RAM on 1077. 68
+frames showed a picture that no reference frame showed, and 65 reference frames
+showed a picture the core never showed.
+
+The frame difference is since explained: pinned MAME's picture at frame N is
+drawn from the state at the previous vblank through the palette at frame N. A
+private probe imitating this matched reference pictures on frames 2 to 1789 of
+the play route. Work RAM differences remain untraced, as do early graphics RAM
+differences. Neither changes a pixel on this route.
+
+### How the package is tested
+
+The Linux package gate runs RetroArch and a separate callback harness on the
+extracted core to check input, pixels, audio, reset, reload and refusal with the
+authored content. From the matching checkout,
+`tools/qualify-preview.sh --authored ARCHIVE` repeats the frame comparison and
+refusal controls on an existing archive without rebuilding the core.
+[Retail admission](retail-admission.md) describes the maintainer checks for the
+exact set.
+
 ## Release
 
 Releases are cut at milestone boundaries through a Release Please pull request.
@@ -317,9 +471,9 @@ are ignored by RetroArch and by the version extraction in `tools/check.sh` and
    `version.txt`, the core info, `.release-please-manifest.json` and
    `CHANGELOG.md`, and carries the release notes.
 3. At the milestone boundary, review that pull request and run the owner-media
-   qualification: the QA-07 Deck hand-play and the matched-gain re-listen in
-   the [install guide](preview-install.md). Owner media and private paths stay
-   out of CI.
+   qualification: the QA-07 [owner hand-play](#owner-hand-play) and the
+   [matched-gain re-listen](#matched-gain-re-listen). Owner media and private
+   paths stay out of CI.
 4. Merge the Release Please pull request. Release Please creates a **draft**
    GitHub release at the release commit. The `Release Please` workflow then
    dispatches `Release` with that tag and commit.

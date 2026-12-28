@@ -37,6 +37,9 @@ QuarterMuncher ES-DE entry'
 marked='README.md docs/retail-admission.md docs/preview-install.md'
 config=release-please-config.json
 builder=tools/preview-linux.sh
+# The two DOC-03 procedures are maintainer work, so they are recorded in the
+# maintainer workflow and not in the guide that ships as INSTALL.md.
+procedures=docs/maintainer-workflow.md
 preview_token='[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+'
 version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' packaging/quartermuncher_libretro.info)
 if [ -z "$version" ]; then
@@ -117,6 +120,12 @@ build_version_ok()
     grep -qxF "    printf 'Version %s\\n' \"\$version\"" "$1"
 }
 
+# procedures_ok FILE: both DOC-03 procedures are documented.
+procedures_ok()
+{
+    grep -qx '### Matched-gain re-listen' "$1" && grep -qx '### Owner hand-play' "$1"
+}
+
 # report RULE SUBJECT: one failed rule.
 report()
 {
@@ -172,12 +181,7 @@ if [ -f README.md ]; then
     require README.md "$(normalized README.md)" 'published prereleases'
 fi
 
-# The install guide names both DOC-03 procedures.
-if [ -f docs/preview-install.md ]; then
-    text=$(normalized docs/preview-install.md)
-    require docs/preview-install.md "$text" 'Matched-gain re-listen'
-    require docs/preview-install.md "$text" 'Owner hand-play'
-fi
+procedures_ok "$procedures" || report procedures "$procedures"
 
 if [ "$failed" -ne 0 ]; then
     exit 1
@@ -203,6 +207,9 @@ printf '%s\n' 'refused extra-files'
 grep -vF "printf 'Version" "$builder" > "$work/builder.sh"
 control build-version build_version_ok "$work/builder.sh"
 printf '%s\n' 'refused build-version'
+grep -vx '### Owner hand-play' "$procedures" > "$work/procedures.md"
+control procedures procedures_ok "$work/procedures.md"
+printf '%s\n' 'refused procedures'
 text=$(normalized README.md | sed 's/QuarterMuncher ES-DE entry/QuarterMuncher entry/g')
 if has_fact "$text" 'QuarterMuncher ES-DE entry'; then
     printf '%s\n' 'claim check: the shipped-route rule accepted a planted defect' >&2
