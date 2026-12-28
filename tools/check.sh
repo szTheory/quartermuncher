@@ -73,6 +73,12 @@ tools/check-claims.sh
 tools/check-es-de.sh
 tools/check-release-asset.sh --self-test
 tools/release-draft.sh --self-test
+# The Deck session script runs on Linux, so its dry run does too.
+if [ "$(uname -s)" = Linux ]; then
+    bash tools/deck-session.sh self-test
+else
+    printf '%s\n' 'deck session self-test skipped: not Linux'
+fi
 tools/check-cps1-matrix.sh
 tools/check-tempo-record.sh
 tools/stage-explore-route.sh --self-test
