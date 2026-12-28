@@ -43,10 +43,11 @@ times_delta()
         'BEGIN { printf "%.3f", a - b }'
 }
 
+# 86400 marks a platform whose `times` cannot see the digest, so zero is real there.
 check_cpu_bound()
 {
     awk -v cpu="$1" -v bound="$2" \
-        'BEGIN { exit !(cpu ~ /^[0-9]+([.][0-9]+)?$/ && cpu > 0 && cpu <= bound) }'
+        'BEGIN { exit !(cpu ~ /^[0-9]+([.][0-9]+)?$/ && (cpu > 0 || bound == 86400) && cpu <= bound) }'
 }
 step_start=$(date +%s)
 # Every shell script is linted where shellcheck is installed, so a new script is
