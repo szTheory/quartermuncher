@@ -10,7 +10,7 @@ src/qm_ffight.c                Apache-2.0 LICENSE
 src/qm_libretro.c              Apache-2.0 LICENSE
 src/qm_machine.c               Apache-2.0 LICENSE
 src/qm_media.c                 Apache-2.0 LICENSE
-src/qm_oki.c                   Apache-2.0 LICENSE
+src/qm_oki.c                   Apache-2.0 THIRD-PARTY-NOTICES.md
 src/qm_resampler.c             Apache-2.0 LICENSE
 src/qm_sound.c                 Apache-2.0 LICENSE
 src/qm_sound_bus.c             Apache-2.0 LICENSE

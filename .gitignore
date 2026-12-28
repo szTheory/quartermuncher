@@ -7,6 +7,13 @@
 /dist/
 .DS_Store
 
+# Prepared sets and ROM archives are owner media
+*.qmff
+*.zip
+*.7z
+*.rar
+*.chd
+
 # Python bytecode (tools/*.py imported by tests)
 __pycache__/
 *.pyc

@@ -9,9 +9,10 @@ The hooks and CI reject reserved private paths in the source index and
 reachable history. Hooks can be bypassed. Require the Actions job when
 configuring branch protection (its aggregate check is `required`). The index
 check also rejects `/Users/<name>` and `/home/<name>` paths in tracked text
-files. Review staged content and package contents as
-well, since a path check cannot recognize private material copied to an
-ordinary source file or log. Use explicit package inputs.
+files. The index and history checks also reject prepared sets and ROM archives
+by suffix (`.qmff`, `.zip`, `.7z`, `.rar` and `.chd`). Review staged content
+and package contents as well, since a path check cannot recognize private
+material copied to an ordinary source file or log. Use explicit package inputs.
 
 Keep machine-specific assets in ignored local directories or external storage.
 The source-only clone contains everything needed to run the source gate.
@@ -49,7 +50,11 @@ native x86-64 runner.
 - analyzer form: 151 s
 - packaged smoke form: 159 s
 - Linux job sequence total: 714 s
-- job limit 900 s
+- job limit 900 s at the time of measurement
+
+2026-12-28: a slow package mirror took 894 s to install the frontend and the job
+was cancelled at 900 s. The limit is now 25 minutes, and Linux and macOS run the
+plain gate first so a real failure reports before the sanitizers.
 
 The first measurement of the same steps totalled 818 s (sanitizer 478 s,
 analyzer 198 s, packaged smoke 142 s), so the sanitizer and analyzer forms now
@@ -293,17 +298,175 @@ and `strict: true`; `fast` is the only addition.
 
 A repository administrator may keep a bypass for an emergency. Record the
 reason on the release when it is used. The `Release` workflow remains the only
+path that attaches release bytes, and `tools/release-draft.sh publish` the only
 publishing path.
+
+## Release checks by hand
+
+These are maintainer records and procedures. The shipped
+[install guide](preview-install.md) holds only what a player needs.
+
+### Owner hand-play
+
+The owner hand-play is the final acceptance step for a release archive, and the
+release notes hold its record.
+
+1. Launch Final Fight from the QuarterMuncher entry in ES-DE and confirm
+   RetroArch volume is 0 dB.
+2. Press View for a credit and Menu to start. Move with the D-pad, use A to
+   attack and B to jump.
+3. Judge music and effects loudness, and judge how the music sounds.
+4. Press L1 + R1 to quit, relaunch the same route and confirm no audio is
+   stuck.
+
+This combined pass records AUD-06. A defect stops the milestone rather than
+being recorded as a pass.
+
+The first Deck pass had one Xbox pad driving both fighters. The core reads
+player 1 and player 2 on separate ports, so the duplicate came from the launch
+setup. The shipped `quartermuncher.cfg` sets `input_max_users = "1"`, and the
+core skips a port whose device is not JOYPAD. Setting
+`input_libretro_device_p2 = "0"` alone did not stop the duplicate input, and an
+explicit player 2 assignment was not tried. The L1 + R1 quit combo cannot be
+reached during coin and Start, so it needs no release-order check. Deck play
+before the ES-DE entry used the separate CPS-1 route.
+
+### Matched-gain re-listen
+
+This procedure judges music and effects loudness at matched frontend gain.
+
+1. Set RetroArch's audio volume to 0 dB and confirm no per-game volume boost or
+   gain is applied.
+2. Launch this build on the documented route and listen for music and effects
+   loudness, comparing it with the previous build.
+3. Record the measured level as peak -0.16 dB and RMS -1.48 dB against pinned
+   MAME at matched frontend gain.
+4. Record that the 2000-8000 Hz band measured 2.16 dB below the reference after
+   peak normalization, and that the 8000-20000 Hz share is 0.1 percent against
+   the reference's 0.26 percent, as the declared model's limits.
+
+### Clean Deck launch check
+
+Use the same temporary home and configuration directory for the entry setup,
+ES-DE and the replay. Start with fresh user state and a controller visible to
+both applications. Check the archive and set `package_dir` as the install guide
+describes. If starting over, repeat the guide's Deck steps through entry
+creation. Keep the existing CPS-1 route separate.
+
+Before installing anything, run this from the extracted directory. Stop if it
+fails, or if the revision differs from the "Built from" line in the release
+notes.
+
+```sh
+grep -Fx 'Source tree clean' BUILD.txt &&
+test -s es_systems.xml && test -s quartermuncher.cfg &&
+grep -F '  es_systems.xml' PAYLOAD.SHA256 &&
+grep -F '  quartermuncher.cfg' PAYLOAD.SHA256 &&
+grep '^Source revision ' BUILD.txt
+```
+
+In the shell used for setup, check the installed Flatpak core and set. For a
+system install, use the configured core directory instead.
+
+```sh
+core_dir=$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores
+test -s "$HOME/ROMs/quartermuncher/ffight.qmff" &&
+cmp "$package_dir/quartermuncher_libretro.so" "$core_dir/quartermuncher_libretro.so" &&
+sha256sum "$package_dir/quartermuncher_libretro.so" "$core_dir/quartermuncher_libretro.so"
+```
+
+Stop on failure. Start `es-de --debug` from that shell, using the installed
+AppImage executable in place of `es-de` if needed. Check that QuarterMuncher
+lists Final Fight. Launch it, confirm the game appears, then press L1 + R1 and
+confirm ES-DE returns. Exit ES-DE and preserve the log before restarting.
+
+```sh
+umask 077
+log_copy=$(mktemp "$private_dir/es-de.XXXXXXXX") &&
+cp "$HOME/ES-DE/logs/es_log.txt" "$log_copy" &&
+grep -F -A 4 'from system "QuarterMuncher (quartermuncher)"' "$log_copy"
+```
+
+If the command is outside the excerpt, search the private copy for
+`Expanded emulator launch command:`. Keep this output private. Inspect the
+expanded command for the expected RetroArch executable, the package's
+`--appendconfig` file, the `-L` core and the prepared set. Compare the SHA-256
+of the **actual core path after `-L`** with the package digest. Stop on a
+mismatch. Manually repeat the verified command with `--verbose --max-frames=1`
+before the ROM argument. For Flatpak, put these flags after the application ID.
+Confirm RetroArch loads the core and identifies QuarterMuncher. Avoid
+evaluating log text as shell code.
+
+Report the archive digest, revision, versions, both XML results, discovery,
+launch, quit, both core digests and the replay result. Replace private paths
+with the placeholders in the shipped XML. Include any extra steps or the first
+failure. Keep the raw log outside the repository and remove the temporary user
+state after the check.
+
+### What the automated checks cover
+
+A scripted harness that drives the core through the libretro interface checks
+coin, Start, fighter selection, then movement and attack in the first section
+against reference pixels at eight declared checkpoints, and requires that the
+guest does not stop within 30 emulated seconds. A separate long-play probe runs
+10,800 frames, three emulated minutes, and requires no fault. Releasing the
+attack press loses the attack checkpoint, and releasing the walk loses the
+walked one. One fighter and one highlight move are tried.
+
+The same harness ran the route with every press 1 second late and again 2
+seconds late. The guest did not stop, but the later checkpoints did not match,
+so those runs do not show that a late route works.
+
+The automated RetroArch checks run in an emulated Linux container and send
+synthetic key events. They use no physical keyboard or gamepad. They check that
+coin and Start reach character selection, that two Escape presses quit and that
+a relaunch reaches character selection again. They also send the rest of the
+route and require no guest stop. Key timing there is not frame exact, so that
+part does not show that a direction or button 1 took effect. With an earlier
+build, a direction and button 1 were observed to move the highlight and confirm
+the fighter.
+
+Sprite priority has tests with authored data only, and no case on the checked
+route shows it. Block sprites, vertical flip and scroll3 also have authored
+tests.
+
+### Known differences from the reference
+
+The acceptance check compares one declared story page, not every frame. The
+counts below were measured before sprite drawing was added and have not been
+measured again. In a native build compared with pinned MAME over 1789 frames,
+pixels differed on 350 frames, graphics RAM on 53 and work RAM on 1077. 68
+frames showed a picture that no reference frame showed, and 65 reference frames
+showed a picture the core never showed.
+
+The frame difference is since explained: pinned MAME's picture at frame N is
+drawn from the state at the previous vblank through the palette at frame N. A
+private probe imitating this matched reference pictures on frames 2 to 1789 of
+the play route. Work RAM differences remain untraced, as do early graphics RAM
+differences. Neither changes a pixel on this route.
+
+### How the package is tested
+
+The Linux package gate runs RetroArch and a separate callback harness on the
+extracted core to check input, pixels, audio, reset, reload and refusal with the
+authored content. From the matching checkout,
+`tools/qualify-preview.sh --authored ARCHIVE` repeats the frame comparison and
+refusal controls on an existing archive without rebuilding the core.
+[Retail admission](retail-admission.md) describes the maintainer checks for the
+exact set.
 
 ## Release
 
 Releases are cut at milestone boundaries through a Release Please pull request.
-Release Please updates the version in three tracked places: `version.txt`,
-`CHANGELOG.md`, and the `display_version` line in
-`packaging/quartermuncher_libretro.info`. The core info line sits between the
-`x-release-please-start-version` and `x-release-please-end` comments, which the
-generic updater reads; the comments are ignored by RetroArch and by the version
-extraction in `tools/check.sh` and `tools/preview-linux.sh`.
+Release Please updates the version in `version.txt`, `CHANGELOG.md`, its
+manifest and the `extra-files` in `release-please-config.json`: the core info,
+the `library_version` line in `src/qm_libretro.c`, and one annotated line each in
+README, retail admission and the install guide. `tools/check-claims.sh` derives
+the version from the core info and fails a surface left behind. The core info
+line sits between the `x-release-please-start-version` and
+`x-release-please-end` comments, which the generic updater reads; the comments
+are ignored by RetroArch and by the version extraction in `tools/check.sh` and
+`tools/preview-linux.sh`.
 
 1. Merge the milestone's pull requests to `main`. Each one has a Conventional
    Commit title and the `required` Linux gate.
@@ -314,28 +477,45 @@ extraction in `tools/check.sh` and `tools/preview-linux.sh`.
    `version.txt`, the core info, `.release-please-manifest.json` and
    `CHANGELOG.md`, and carries the release notes.
 3. At the milestone boundary, review that pull request and run the owner-media
-   qualification: the QA-07 Deck hand-play and the matched-gain re-listen in
-   the [install guide](preview-install.md). Owner media and private paths stay
-   out of CI.
+   qualification: the QA-07 [owner hand-play](#owner-hand-play) and the
+   [matched-gain re-listen](#matched-gain-re-listen). Owner media and private
+   paths stay out of CI.
 4. Merge the Release Please pull request. Release Please creates a **draft**
    GitHub release at the release commit. The `Release Please` workflow then
-   dispatches `Release` with that tag and commit.
+   dispatches `Release` with that tag and commit. Merge nothing else to `main`
+   while a release is a draft without its tag: Release Please does not see that
+   release and would propose it again.
 5. The `Release` workflow runs the Linux qualification and the macOS and
    Windows gates at the release commit, refuses unless all three passed at that
-   exact revision, and attaches the Linux x86-64 archive and detached checksum
-   to the draft release. It never builds or tests owner media.
-6. Publication is a separate explicit owner yes. Publish the draft in the
-   GitHub UI, or dispatch `Release` from `main` with the same tag and commit
-   and `publish=true`; the latter re-runs the three gates before publishing.
-   The tag is created at the release commit when the draft is published.
+   exact revision, checks the bundle as a candidate and attaches the Linux
+   x86-64 archive and detached checksum to the draft release. It never builds
+   or tests owner media, and it never publishes.
+6. Hand-play the archive on that draft, downloaded by ID with
+   `tools/release-draft.sh download`, not a rebuild of it.
+   `tools/deck-session.sh` runs the Deck session and writes its record.
+7. Publication is a separate explicit owner yes. From a checkout at the release
+   commit, run `tools/release-draft.sh publish` with the draft's ID, tag,
+   commit, the hand-played SHA-256, the session record and a file holding the
+   owner's own `publish: yes` line. It never builds or uploads: it checks the
+   attached bytes, flips that draft, downloads the public asset, checks it
+   again and confirms that the tag is at the release commit.
+8. A candidate that fails has its draft deleted with
+   `tools/release-draft.sh delete`, on the owner's `delete candidate: yes`. The
+   next candidate takes the next preview number.
+
+Releases are always found by listing them and matching the tag name, then used
+by ID, because a lookup by tag omits drafts; two releases with one name are
+refused. Do not publish from the GitHub interface, which skips the digest and
+asset checks.
 
 The `Release` workflow is manual (`workflow_dispatch`) and must run from
 `main`. It requires the tag to be `v<display_version>` at the release commit,
 refuses a tag that points at another revision, and keeps
 `tools/release-verify.sh`: the Linux, macOS and Windows jobs must all have
 succeeded at the release commit. A missing or skipped gate fails the publish
-job, and no gate workflow may use `continue-on-error`. To recover, dispatch
-`Release` from `main` with the tag and the full release commit.
+job, which attaches, and no gate workflow may use `continue-on-error`. To
+recover, dispatch `Release` from `main` with the tag and the full release
+commit. It refuses a draft that already has assets.
 
 `RELEASE_PLEASE_TOKEN` is optional while `fast` is not required. Set it to a
 fine-grained PAT with `contents: write`, `pull-requests: write` and

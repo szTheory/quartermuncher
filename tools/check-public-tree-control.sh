@@ -70,4 +70,22 @@ for parent in Users home; do
     git add settings
     refuses 'home directory path' --index
 done
-printf '%s\n' 'public tree check refuses private and home directory paths'
+
+cd ..
+git init -q media
+cd media
+printf 'authored\n' > notes
+git add notes
+commit
+accepts --index
+accepts --history HEAD
+: > set.QMFF
+git add -f set.QMFF
+refuses 'prepared set or ROM archive' --index
+commit
+refuses 'prepared set or ROM archive' --history HEAD
+git rm -q set.QMFF
+commit
+accepts --index
+refuses 'prepared set or ROM archive' --history HEAD
+printf '%s\n' 'public tree check refuses private paths, home directory paths and prepared sets'

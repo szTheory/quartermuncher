@@ -2,7 +2,9 @@
 # Commit titles on main. Merging that pull request is the milestone-boundary
 # decision: it creates a draft GitHub release at the release commit and
 # dispatches the Release workflow to run the three platform gates and attach the
-# archive. Publication stays a separate owner action.
+# archive. Publication stays a separate owner action, tools/release-draft.sh
+# publish. Releases are found by listing them, because a lookup by tag omits
+# drafts.
 name: Release Please
 
 on:
@@ -52,10 +54,19 @@ jobs:
           case "${COMMIT_MESSAGE:-}" in
             'chore(main): release '*)
               version=$(jq -r '.["."]' .release-please-manifest.json)
-              if gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" >/dev/null 2>&1; then
-                echo "Release v$version already exists; nothing to do."
-                run=false
-              fi
+              status=0
+              tools/release-draft.sh find "v$version" >/dev/null || status=$?
+              case $status in
+                0)
+                  echo "Release v$version already exists; nothing to do."
+                  run=false
+                  ;;
+                3) ;;
+                *)
+                  echo "::error::The releases could not be listed, or two are named v$version."
+                  exit 1
+                  ;;
+              esac
               ;;
           esac
           echo "run=$run" >> "$GITHUB_OUTPUT"
@@ -83,7 +94,7 @@ jobs:
             exit 1
           fi
           gh workflow run release.yml --ref main \
-            -f tag="$TAG" -f sha="$SHA" -f publish=false
+            -f tag="$TAG" -f sha="$SHA"
           echo "Dispatched Release for $TAG at $SHA."
 
   # A GITHUB_TOKEN push to the release branch does not trigger pull-request

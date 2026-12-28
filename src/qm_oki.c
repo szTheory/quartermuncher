@@ -4,8 +4,9 @@
  * and generates one integer native sample at a time from a borrowed sample
  * image with an explicit length. MAME 0.289 is the declared offline oracle for
  * the observed retail program: the command state machine, phrase entry layout,
- * ADPCM step table and volume table are reproduced from that cited source and
- * are never vendored, linked or shipped.
+ * ADPCM step table and volume table are reproduced from that cited source,
+ * whose files are not vendored, linked or shipped. THIRD-PARTY-NOTICES.md
+ * carries the attribution and licence for what is reproduced here.
  *
  * Declared model, scoped to the observed program: the "ignore a start on a
  * voice that is already playing" guard is MAME's fix for Got-cha and Steel

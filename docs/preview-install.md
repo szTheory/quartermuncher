@@ -1,12 +1,12 @@
-# QuarterMuncher 0.1.0-preview.4 for Linux
+# QuarterMuncher 0.1.0-preview.4 for Linux <!-- x-release-please-version -->
 
 - Final Fight (World, set 1) is the only commercial set.
 - The supported route is coin, Start, fighter selection, then movement and
   attack in the first section.
-- The game's own music and effects play on the documented Steam Deck route.
+- The game's own music and effects play.
 
-The package holds the core, its info file and an authored diagnostic. It
-holds no game media.
+The package holds the core, its info file, a small test program that needs no
+game files, and the two ES-DE entry files. It holds no game media.
 
 ## What you need
 
@@ -16,10 +16,9 @@ holds no game media.
 - On the Deck, ES-DE 3.x (its AppImage or your distribution's package) and a
   controller. ES-DE keeps its data in `$HOME/ES-DE`, and the route below writes
   `$HOME/ES-DE/custom_systems/es_systems.xml`.
-- `xmllint`, from the `libxml2-utils` package on Debian and Ubuntu, for the
-  entry step: `sudo apt-get install -y libxml2-utils`. If the ES-DE AppImage
-  will not start on your host, install ES-DE from your distribution and record
-  which route you used.
+- `xmllint` for the ES-DE entry step. Check with `command -v xmllint`. On
+  Debian and Ubuntu it is in the `libxml2-utils` package:
+  `sudo apt-get install -y libxml2-utils`.
 - A C compiler and git on the machine that prepares the set.
 - Your own twelve loose runtime files for Final Fight (World, set 1).
 
@@ -42,8 +41,16 @@ sha256sum -c PAYLOAD.SHA256
 package_dir=$(pwd)
 ```
 
-`BUILD.txt` records the source revision, whether the source tree was clean,
-and the compiler and RetroArch versions used to build and test the package.
+`BUILD.txt` records the version and the source revision. To check that the
+package is the one the release notes describe, run:
+
+```sh
+grep '^Source revision ' BUILD.txt
+grep -Fx 'Source tree clean' BUILD.txt
+```
+
+The revision must match the "Built from" line in the release notes. Stop if it
+differs, or if the second command prints nothing.
 
 ## Install
 
@@ -53,7 +60,7 @@ RetroArch under Settings, Directory. See
 [RetroArch's core installation guide](https://docs.libretro.com/guides/download-cores/)
 for manual directory setup.
 
-## Authored diagnostic
+## Check the core without game files
 
 Load `quartermuncher-diagnostic.qmd` with the core, or launch it directly:
 
@@ -63,11 +70,14 @@ retroarch -L ./quartermuncher_libretro.so ./quartermuncher-diagnostic.qmd
 ```
 
 Use RetroPad Select for coin, Start to begin, and Right to move the sprite.
-The authored program makes a short cue on Start.
+You should hear a short sound on Start.
 
 ## Final Fight (World, set 1)
 
-Only this exact set is accepted, as media you own, prepared on your machine.
+Only this exact set is accepted, from media you own, prepared by you. The
+computer that prepares it does not have to be the one you play on: copy the one
+prepared file across, and set `private_dir` there to the directory that holds
+it.
 
 1. Set the two paths you edit: the directory with your twelve files, and a
    private directory outside the package.
@@ -123,13 +133,13 @@ Only this exact set is accepted, as media you own, prepared on your machine.
        "$private_dir/ffight.qmff"
    ```
 
-RetroArch logs can contain host paths, so keep verbose logs private.
+RetroArch logs can contain paths from your computer. Read them before you
+share them.
 
-### Play the route
+### Your first game
 
-The keys are RetroArch's default keyboard bindings. Times are approximate and
-counted from launch. Play is qualified to at least three emulated minutes with
-no fault; play beyond that bound may stop the guest.
+The keys are RetroArch's default keyboard bindings; the Deck's pad controls are
+listed further down. Times are approximate and counted from launch.
 
 1. Wait through the self-test screens. The warning notice appears at about 2
    seconds and the story introduction from about 12 seconds.
@@ -140,11 +150,12 @@ no fault; play beyond that bound may stop the guest.
    fighter.
 6. The first section appears at about 24 seconds.
 7. From about 25 to 26.7 seconds hold Right to walk.
-8. At about 27.5 seconds press Z to attack. The route ends here.
+8. At about 27.5 seconds press Z to attack. The checks of this preview stop
+   about here; you can keep playing.
 
-The core runs until you quit. Play beyond the three-minute bound may stop the
-guest. A guest fault stops the guest, the screen goes blank and the fault is
-reported in the RetroArch log.
+Play is qualified to at least three emulated minutes with no fault. The core
+runs until you quit, and play beyond that bound may stop the game. When that
+happens the screen goes blank and the RetroArch log names the fault.
 
 ## Quit and relaunch
 
@@ -155,14 +166,18 @@ save states are unsupported.
 
 ## Steam Deck (Gaming Mode)
 
-The tested environment is Steam Deck Gaming Mode with RetroArch from the
-Flatpak or Discover route, version 1.22.2, and ES-DE 3.x. Every path below is
-under `$HOME`, so no step needs a root-owned directory.
+This route is for Steam Deck Gaming Mode with RetroArch from the Flatpak or
+Discover route, version 1.22.2, and ES-DE 3.x. Every path below is under
+`$HOME`, so no step needs a root-owned directory. Do the setup in Desktop Mode,
+after checking the download and preparing the set as above.
 
-1. Install ES-DE 3.x from its AppImage or your distribution's package, start it
-   once, and record the version it reports. ES-DE keeps its data in
-   `$HOME/ES-DE`. If the AppImage will not start on your host, use the package
-   route and record that instead.
+The QuarterMuncher ES-DE entry is verified only by an owner session on the
+exact release archive. The release notes record that session with the archive
+SHA-256. If they record none for your archive, treat the entry as unverified.
+
+1. Install ES-DE 3.x from its AppImage or your distribution's package and start
+   it once. ES-DE keeps its data in `$HOME/ES-DE`. If the AppImage will not
+   start on your computer, use your distribution's package.
 
 2. Put the core and its info file where ES-DE's `%CORE_RETROARCH%` and RetroArch
    look. On the Flatpak route, copy them into the Flatpak data directory and
@@ -242,24 +257,29 @@ under `$HOME`, so no step needs a root-owned directory.
    system, which stays unchanged. A file with no literal `</systemList>` end
    tag is refused, and the existing file is left untouched on any refusal.
 
-5. Start ES-DE, open the QuarterMuncher entry, and launch the set. The shipped
-   `quartermuncher.cfg` is applied through `--appendconfig` for this launch:
+5. Add ES-DE to Steam as a non-Steam game with a gamepad controller layout,
+   and start it from Gaming Mode. Open the QuarterMuncher system and launch
+   Final Fight. Keep the extracted package directory where it is: the entry
+   reads `quartermuncher.cfg` from it.
+
+   That file is applied through `--appendconfig` for this launch only:
 
    ```ini
    input_max_users = "1"
    config_save_on_exit = "false"
    input_quit_gamepad_combo = "6"
+   confirm_quit = "false"
+   quit_press_twice = "false"
    ```
 
-   The append-config caps the frontend at one user and does not save settings
-   on exit.
+   It limits the launch to one player, so one pad cannot drive both fighters,
+   does not save your settings on exit, sets L1 + R1 to quit and turns off the
+   quit confirmation.
 
-### Xbox controls on the Deck
+### Controls on the Deck
 
-The Deck route is controller-first: launch, play and quit from the pad, with no
-keyboard and no manual remapping. The shipped `quartermuncher.cfg` sets the
-L1+R1 quit combo and the one-user cap for this launch, so these bindings are
-the documented route for TV play.
+Launch, play and quit from the pad, with no keyboard and no remapping. These
+bindings are also the documented route for TV play.
 
 | Control | Action |
 |---------|--------|
@@ -270,130 +290,28 @@ the documented route for TV play.
 | B | Jump |
 | L1 + R1 | Quit to ES-DE |
 
-The quit combo is the RetroPad L1 + R1 quit. It cannot be reached during coin
-and Start, so it needs no release-order check. A keyboard still works as a
-fallback: press Escape once, because the append-config turns off RetroArch's
-confirm prompt. The desktop route above still asks for a second press.
+L1 and R1 are the two shoulder buttons. A keyboard still works: press Escape
+once. The desktop launch above asks for a second press.
 
-### One pad, one user
+## What has been checked, and what does not work yet
 
-One Xbox pad drove both fighters in the first pass. The core reads player 1 and
-player 2 on separate ports, so the duplicate came from the launch setup.
-
-The shipped `quartermuncher.cfg` sets `input_max_users = "1"` for this launch,
-and the core skips a port whose device is not JOYPAD, so the same pad cannot
-fill both ports.
-
-```ini
-input_max_users = "1"
-```
-
-Setting `input_libretro_device_p2 = "0"` alone did not stop the duplicate input.
-An explicit player 2 assignment was not tried.
-
-### Matched-gain re-listen
-
-This procedure judges music and effects loudness at matched frontend gain.
-
-1. Set RetroArch's audio volume to 0 dB and confirm no per-game volume boost or
-   gain is applied.
-2. Launch the candidate on the documented route and listen for music and
-   effects loudness, comparing it with the previous build.
-3. Record the measured level as peak -0.16 dB and RMS -1.48 dB against pinned
-   MAME at matched frontend gain.
-4. Record that the 2000-8000 Hz band measured 2.16 dB below the reference after
-   peak normalization, and that the 8000-20000 Hz share is 0.1 percent against
-   the reference's 0.26 percent, as the declared model's limits.
-
-### Owner hand-play
-
-The owner hand-play is the final acceptance step for this candidate, and its
-record is the release evidence.
-
-1. Launch Final Fight from the QuarterMuncher entry in ES-DE and confirm
-   RetroArch volume is 0 dB.
-2. Press View for a credit and Menu to start. Move with the D-pad, use A to
-   attack and B to jump.
-3. Judge music and effects loudness, and judge how the music sounds.
-4. Press L1 + R1 to quit, relaunch the same route and confirm no audio is
-   stuck.
-
-This combined pass records AUD-06. A defect stops the milestone rather than
-being recorded as a pass.
-
-Desktop Linux install compatibility remains unverified.
-
-## What the automated checks cover
-
-A scripted harness that drives the core through the libretro interface checks
-coin, Start, fighter selection, then movement and attack in the first section
-against reference pixels at eight declared checkpoints, and requires that the
-guest does not stop within 30 emulated seconds. A separate long-play probe runs
-10,800 frames, three emulated minutes, and requires no fault. Releasing the
-attack press loses the attack checkpoint, and releasing the walk loses the
-walked one. One fighter and one highlight move are tried.
-
-The same harness ran the route with every press 1 second late and again 2
-seconds late. The guest did not stop, but the later checkpoints did not match,
-so those runs do not show that a late route works.
-
-The automated RetroArch checks run in an emulated Linux container and send
-synthetic key events. They use no physical keyboard or gamepad. They check
-that coin and Start reach character selection, that two Escape presses quit
-and that a relaunch reaches character selection again. They also send the rest
-of the route and require no guest stop. Key timing there is not frame exact,
-so that part does not show that a direction or button 1 took effect. With an
-earlier build, a direction and button 1 were observed to move the highlight
-and confirm the fighter.
-
-## What is not qualified
-
-- The game's own music and effects play.
-- The level was measured against pinned MAME at matched frontend gain.
-- The 2000-8000 Hz band measured 2.16 dB below the reference after peak
-  normalization, and the 8000-20000 Hz share is 0.1 percent against the
-  reference's 0.26 percent; both are recorded limits of the declared model.
-- The owner hand-play below is the final acceptance step.
+- Sprites are drawn. They and the rest of the picture have been compared with
+  reference pixels from the game only at eight declared checkpoints: four up to
+  the fighter confirm, one in the introduction and three in the first section.
+  One fighter and one highlight move were tried.
+- The automated checks use simulated input, not a physical keyboard or pad.
 - Play is qualified to at least three emulated minutes with no fault.
-- This preview is published as 0.1.0-preview.4.
-- Save states are unsupported.
-- ES-DE integration is qualified on the documented route. Other frontends and
-  desktop Linux install remain unqualified. Physical Steam Deck play is
-  owner-observed on the documented route.
-- Sprites are drawn. They have been compared with reference pixels from the
-  game only at the eight declared checkpoints: four up to the fighter
-  confirm, one in the introduction and three in the first section.
-- Sprite priority has tests with authored data only, and no case on the
-  checked route shows it. Block sprites and vertical flip also have authored
-  tests.
+- The game's own music and effects play. The level was measured against pinned
+  MAME at matched frontend gain. High frequencies are quieter than in the
+  reference: the 2000-8000 Hz band measured 2.16 dB below it, and the
+  8000-20000 Hz share is 0.1 percent against 0.26 percent.
 - Rowscroll, flip screen and stars are not drawn.
-- Scroll3 is drawn and has authored tests. It has not been compared
-  separately with reference pixels from the game.
-- MULU, MULS, DIVU, DIVS, NBCD and LINK are unimplemented and stop the
-  guest. STOP works only in its supervisor form. Other forms not seen in the
-  tested window also stop it.
-
-## Known differences from the reference
-
-The acceptance check compares one declared story page, not every frame. The
-counts below were measured before sprite drawing was added and have not been
-measured again. In a native build compared with pinned MAME over 1789 frames,
-pixels differed on 350 frames, graphics RAM on 53 and work RAM on 1077. 68
-frames showed a picture that no reference frame showed, and 65 reference
-frames showed a picture the core never showed.
-
-The frame difference is since explained: pinned MAME's picture at frame N is
-drawn from the state at the previous vblank through the palette at frame N. A
-private probe imitating this matched reference pictures on frames 2 to 1789 of
-the play route. Work RAM differences remain untraced, as do early graphics RAM
-differences. Neither changes a pixel on this route.
-
-## How the package is tested
-
-The Linux package gate runs RetroArch and a separate callback harness on the
-extracted core to check input, pixels, audio, reset, reload and refusal with
-the authored content. From the matching checkout,
-`tools/qualify-preview.sh --authored ARCHIVE` repeats the frame comparison
-and refusal controls on an existing archive without rebuilding the core.
-[Retail admission](https://github.com/szTheory/quartermuncher/blob/main/docs/retail-admission.md)
-describes the maintainer checks for the exact set.
+- Sprite priority, tile priority, block sprites, vertical flip and the third
+  scroll layer have not been compared separately with the game.
+- MULU, MULS, DIVU, DIVS, NBCD and LINK are unimplemented and stop the game.
+  STOP works only in its supervisor form. Other instruction forms not seen in
+  the tested window also stop it.
+- Save states are unsupported.
+- The Deck route is for one player.
+- Desktop Linux install compatibility remains unverified.
+- This preview is published. The release notes name its version and revision.

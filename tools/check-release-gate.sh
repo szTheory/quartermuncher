@@ -347,6 +347,51 @@ if context_names_ok "$work/broken.yml" "$pr_title_workflow"; then
 fi
 printf '%s\n' 'refused renamed-actionlint-context'
 
+# draft_safe_ok RELEASE RELEASE_PLEASE: neither workflow looks a release up by
+# its tag, which omits drafts; both go through release-draft.sh; neither can
+# overwrite an attached asset; and neither can publish. Comments are dropped, so
+# a commented-out call does not count as one.
+draft_safe_ok()
+{
+    grep -v '^[[:space:]]*#' "$1" > "$work/draft-release"
+    grep -v '^[[:space:]]*#' "$2" > "$work/draft-please"
+    ! grep -qE 'releases/tags/|gh release (create|view|edit|upload|download|delete)' \
+        "$work/draft-release" "$work/draft-please" &&
+        job publish "$work/draft-release" | grep -qF 'tools/release-draft.sh attach ' &&
+        grep -qF 'tools/release-draft.sh find ' "$work/draft-please" &&
+        ! grep -qE -e '--clobber' "$work/draft-release" "$work/draft-please" &&
+        ! grep -qE 'draft=false|release-draft\.sh publish' "$work/draft-release" "$work/draft-please"
+}
+
+release_please=$root/.github/workflows/release-please.yml
+draft_safe_ok "$release" "$release_please" || {
+    printf '%s\n' 'a release workflow can miss a draft, replace its asset or publish it' >&2
+    exit 1
+}
+printf '%s\n' 'release workflows are draft-safe'
+# One planted line or removal per rule; each must be refused.
+# shellcheck disable=SC2016 # The planted lines are literal source text.
+for line in 'gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG"' 'gh release view "$TAG"' \
+    'upload-asset --clobber "$archive"' 'gh api --method PATCH "$url" -F draft=false'; do
+    plant_after "$release" '          set -eu' "          $line"
+    if draft_safe_ok "$work/broken.yml" "$release_please"; then
+        printf 'release gate check accepted: %s\n' "$line" >&2
+        exit 1
+    fi
+done
+sed 's|^          tools/release-draft\.sh attach |          # tools/release-draft.sh attach |' \
+    "$release" > "$work/broken.yml"
+if draft_safe_ok "$work/broken.yml" "$release_please"; then
+    printf '%s\n' 'the control accepted a release workflow that does not attach by ID' >&2
+    exit 1
+fi
+sed '/release-draft\.sh find/d' "$release_please" > "$work/broken.yml"
+if draft_safe_ok "$release" "$work/broken.yml"; then
+    printf '%s\n' 'the control accepted a preflight that does not list releases' >&2
+    exit 1
+fi
+printf '%s\n' 'refused draft-blind release edits'
+
 # order_ok FILE: the gate step marks run cheapest-first in the literal order.
 order_ok()
 {
