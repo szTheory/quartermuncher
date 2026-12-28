@@ -18,6 +18,19 @@ payload='BUILD.txt INSTALL.md LICENSE THIRD-PARTY-NOTICES.md libretro.h z80-LICE
 es_systems.xml quartermuncher-diagnostic.qmd quartermuncher.cfg quartermuncher_libretro.info quartermuncher_libretro.so'
 version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$root/packaging/quartermuncher_libretro.info")
 
+# bsdtar on macOS folds "._" members into file attributes and lists neither
+# them nor their bytes, so it is told to treat them as the members they are.
+literal=
+if tar --version 2> /dev/null | grep -q bsdtar; then
+    literal='--options=!mac-ext'
+fi
+
+# read_tar ARGS...: tar, reading every member as stored.
+read_tar()
+{
+    tar ${literal:+"$literal"} "$@"
+}
+
 usage()
 {
     printf '%s\n' 'Usage: tools/check-release-asset.sh candidate ARCHIVE REVISION' \
@@ -148,8 +161,8 @@ check()
     fi
 
     unpack=1
-    if tar -tzf - < "$copy" > "$work/names" 2> /dev/null &&
-        tar -tvzf - < "$copy" > "$work/types" 2> /dev/null; then
+    if read_tar -tzf - < "$copy" > "$work/names" 2> /dev/null &&
+        read_tar -tvzf - < "$copy" > "$work/types" 2> /dev/null; then
         member_path_ok "$work/names" || { refuse member-path; unpack=0; }
         member_type_ok "$work/types" || { refuse member-type; unpack=0; }
         # shellcheck disable=SC2086 # One word per member name.
@@ -163,7 +176,7 @@ check()
     if [ "$unpack" -eq 1 ]; then
         stage=$work/stage
         mkdir "$stage"
-        if tar -xzf - -C "$stage" < "$copy" 2> /dev/null; then
+        if read_tar -xzf - -C "$stage" < "$copy" 2> /dev/null; then
             payload_ok "$stage" || refuse payload
             info_published_ok "$stage" || refuse info-published
             version_ok "$stage" || refuse version
@@ -194,15 +207,17 @@ seal()
     hash_members "$work/$1" > "$work/$1/PAYLOAD.SHA256"
 }
 
-# pack NAME [EXTRA...]: the sealed stage as NAME.tar.gz with its checksum.
+# pack NAME [EXTRA...]: the sealed stage as NAME.tar.gz with its checksum. Extra
+# members go first, where an attribute member precedes the file it describes.
 pack()
 {
     packed=$1
     shift
     (
         cd "$work/$packed"
+        # No attribute members of the host's own, and no path for tar to parse.
         # shellcheck disable=SC2086 # One word per member name.
-        tar -czf "$work/$packed.tar.gz" $payload PAYLOAD.SHA256 "$@"
+        COPYFILE_DISABLE=1 tar -czf - "$@" $payload PAYLOAD.SHA256 > "$work/$packed.tar.gz"
     )
     printf '%s  %s\n' "$(sha256 < "$work/$packed.tar.gz")" "$packed.tar.gz" \
         > "$work/$packed.tar.gz.sha256"
@@ -302,6 +317,12 @@ self_test()
     seal members
     pack members extra.txt
     expect members 'an extra member' candidate "$work/members.tar.gz" "$rev"
+    plant hidden
+    printf 'extra\n' > "$planted/._LICENSE"
+    seal hidden
+    pack hidden ._LICENSE
+    expect members 'an attribute member that macOS tar would hide' \
+        candidate "$work/hidden.tar.gz" "$rev"
 
     plant payload
     seal payload
