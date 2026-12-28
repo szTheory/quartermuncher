@@ -1,7 +1,7 @@
 display_name = "QuarterMuncher"
 corename = "QuarterMuncher"
 # x-release-please-start-version
-display_version = "0.1.0-preview.4"
+display_version = "0.1.0-preview.5"
 # x-release-please-end
 authors = "QuarterMuncher contributors"
 license = "Apache-2.0"

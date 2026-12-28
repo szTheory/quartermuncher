@@ -17,7 +17,7 @@ the Steam Deck route. The
 [authored interactive diagnostic](docs/interactive-diagnostic.md) needs no game
 files.
 
-Source version: 0.1.0-preview.4 <!-- x-release-please-version -->
+Source version: 0.1.0-preview.5 <!-- x-release-please-version -->
 
 With locally prepared owner media, the source also runs Final Fight (World,
 set 1), the only commercial set. The supported route is coin, Start, fighter
