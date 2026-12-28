@@ -272,7 +272,8 @@ publish()
     case $tag in *-*) prerelease=true ;; esac
     gh api "repos/$repo/releases/$id" --jq '.body // ""' > "$work/body" ||
         die "release $id could not be read"
-    { printf '\n'; cat "$record"; } >> "$work/body"
+    # Fenced, or the release page would run the record's lines together.
+    { printf '\nOwner session record:\n\n```text\n'; cat "$record"; printf '```\n'; } >> "$work/body"
     edit "$id" -F "body=@$work/body" -F draft=false -F "prerelease=$prerelease"
 
     # From here the release is public. A failure is reported, never undone.
@@ -662,6 +663,7 @@ self_test()
     grep -qx 'release notes' "$QM_STUB/releases/12/body" || fail 'publish lost the notes'
     grep -qxF "archive sha256=$digest" "$QM_STUB/releases/12/body" ||
         fail 'publish did not append the record'
+    grep -qx '```text' "$QM_STUB/releases/12/body" || fail 'publish did not fence the record'
     printf '%s\n' 'published the tested draft without an upload'
 
     draft_ready
