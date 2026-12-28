@@ -298,12 +298,15 @@ publishing path.
 ## Release
 
 Releases are cut at milestone boundaries through a Release Please pull request.
-Release Please updates the version in three tracked places: `version.txt`,
-`CHANGELOG.md`, and the `display_version` line in
-`packaging/quartermuncher_libretro.info`. The core info line sits between the
-`x-release-please-start-version` and `x-release-please-end` comments, which the
-generic updater reads; the comments are ignored by RetroArch and by the version
-extraction in `tools/check.sh` and `tools/preview-linux.sh`.
+Release Please updates the version in `version.txt`, `CHANGELOG.md`, its
+manifest and the `extra-files` in `release-please-config.json`: the core info,
+the `library_version` line in `src/qm_libretro.c`, and one annotated line each in
+README, retail admission and the install guide. `tools/check-claims.sh` derives
+the version from the core info and fails a surface left behind. The core info
+line sits between the `x-release-please-start-version` and
+`x-release-please-end` comments, which the generic updater reads; the comments
+are ignored by RetroArch and by the version extraction in `tools/check.sh` and
+`tools/preview-linux.sh`.
 
 1. Merge the milestone's pull requests to `main`. Each one has a Conventional
    Commit title and the `required` Linux gate.
