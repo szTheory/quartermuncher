@@ -42,4 +42,5 @@ jobs:
           fi
           grep -q '^fast subset complete' fast.log
           grep -qx 'es-de fragment well-formed' fast.log
+          grep -qx 'shellcheck passed' fast.log
           grep -q '^step unit seconds=' fast.log

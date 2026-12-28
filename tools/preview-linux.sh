@@ -40,6 +40,8 @@ tools/check-licenses.sh --module "$stage/quartermuncher_libretro.so"
 "$work/write-fixture" "$stage/quartermuncher-diagnostic.qmd"
 "$compiler" "$@" -O2 -Ivendor/libretro tests/test_installed_core.c -ldl -o "$work/test-installed"
 cp packaging/quartermuncher_libretro.info "$stage/"
+version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$stage/quartermuncher_libretro.info")
+test -n "$version"
 cp packaging/es_systems.xml packaging/quartermuncher.cfg "$stage/"
 cp docs/preview-install.md "$stage/INSTALL.md"
 cp LICENSE THIRD-PARTY-NOTICES.md vendor/libretro/libretro.h "$stage/"
@@ -56,6 +58,7 @@ fi
 {
     printf 'Source revision %s\n' "$(git rev-parse HEAD)"
     printf 'Source tree %s\n' "$source_state"
+    printf 'Version %s\n' "$version"
     printf 'Environment %s\n' "$(uname -sm)"
     printf 'Compiler '
     "$compiler" --version | sed -n '1p'
@@ -101,8 +104,6 @@ grep -Fx 'supported_extensions = "qmd|qmff"' "$installed/quartermuncher_libretro
 grep -Fx 'display_name = "QuarterMuncher"' "$installed/quartermuncher_libretro.info"
 grep -Fx '    <name>quartermuncher</name>' "$installed/es_systems.xml"
 grep -Fx 'input_max_users = "1"' "$installed/quartermuncher.cfg"
-version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$installed/quartermuncher_libretro.info")
-test -n "$version"
 "$work/test-installed" "$core" "$fixture" "$version"
 if "$work/test-installed" "$core" "$fixture" 0.0.0 > "$work/mismatch.log" 2>&1 ||
     ! grep -q 'library_version' "$work/mismatch.log"; then
@@ -145,6 +146,12 @@ done
 
 # The same checks a tester can run later on this exact archive.
 "$root/tools/qualify-preview.sh" --authored "$work/$archive"
+# A modified tree cannot be a release candidate, so it is not judged as one.
+if [ "$source_state" = clean ]; then
+    "$root/tools/check-release-asset.sh" candidate "$work/$archive" "$(git rev-parse HEAD)"
+else
+    printf '%s\n' 'release asset check skipped: source tree modified'
+fi
 
 cat "$installed/BUILD.txt"
 cat "$work/$archive.sha256"

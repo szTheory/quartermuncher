@@ -49,12 +49,28 @@ check_cpu_bound()
         'BEGIN { exit !(cpu ~ /^[0-9]+([.][0-9]+)?$/ && cpu > 0 && cpu <= bound) }'
 }
 step_start=$(date +%s)
+# Every shell script is linted where shellcheck is installed, so a new script is
+# covered by default. The two named files carry findings that predate this rule.
+if command -v shellcheck > /dev/null 2>&1; then
+    set --
+    for script in tools/*.sh; do
+        case $script in
+            tools/check-release-gate.sh | tools/check-tempo-record.sh) ;;
+            *) set -- "$@" "$script" ;;
+        esac
+    done
+    shellcheck "$@"
+    printf '%s\n' 'shellcheck passed'
+else
+    printf '%s\n' 'shellcheck skipped: shellcheck absent'
+fi
 tools/check-public-tree.sh --index
 tools/check-public-tree.sh --history HEAD
 tools/check-release-gate.sh
 tools/check-licenses.sh
 tools/check-claims.sh
 tools/check-es-de.sh
+tools/check-release-asset.sh --self-test
 tools/check-cps1-matrix.sh
 tools/check-tempo-record.sh
 tools/stage-explore-route.sh --self-test
@@ -172,7 +188,10 @@ version=$(sed -n 's/^display_version = "\(.*\)"$/\1/p' "$source_root/packaging/q
 "$compiler" "$@" -I"$source_root/src" -I"$source_root/tests" "$source_root/src/qm_oki.c" "$source_root/src/qm_resampler.c" "$source_root/tests/test_oki.c" -o test-oki
 ./test-oki
 # The resampler path is integer-only: no floating type in its implementation.
-! grep -Eq '\b(float|double)\b' "$source_root/src/qm_resampler.c"
+if grep -Eq '\b(float|double)\b' "$source_root/src/qm_resampler.c"; then
+    printf '%s\n' 'the resampler uses a floating type' >&2
+    exit 1
+fi
 printf '%s\n' 'resampler is integer-only'
 # The loader refusals and the Final Fight unit test are unit checks, so they run
 # with the rest of the unit block rather than after the mutation controls.
@@ -284,6 +303,7 @@ else
         { cat mutant.log; printf 'mutant speed-floor did not compile\n' >&2; exit 1; }
     status=0
     (./test-mutant) > mutant.log 2>&1 || status=$?
+    # shellcheck disable=SC2015 # Either failed test must reach the report.
     test "$status" -eq 1 && grep -q '^speed floor missed' mutant.log ||
         { cat mutant.log; printf 'mutant speed-floor survived\n' >&2; exit 1; }
     printf 'mutant speed-floor caught\n'
@@ -523,6 +543,7 @@ status=0
 QM_REF_FILTER_ONLY=1 "$source_root/tools/mame-reference.sh" "$work/authored-mame" \
     "$work" "$work/filter-out" 1 "$source_root/tools/ffight-play.route" \
     > recipe-filter 2>&1 || status=$?
+# shellcheck disable=SC2015 # Either failed test must reach the report.
 test "$status" -eq 0 &&
     grep -qx 'presses=coin:750-759,start:820-829,right:900-905,b1:1000-1005,right:1500-1599,b1:1650-1655,' recipe-filter &&
     grep -qx 'expected_inputs=6' recipe-filter ||
