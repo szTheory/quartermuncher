@@ -1,4 +1,4 @@
-# QuarterMuncher 0.1.0-preview.5 for Linux <!-- x-release-please-version -->
+# QuarterMuncher 0.1.0-preview.6 for Linux <!-- x-release-please-version -->
 
 - Final Fight (World, set 1) is the only commercial set.
 - The supported route is coin, Start, fighter selection, then movement and
