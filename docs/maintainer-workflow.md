@@ -50,7 +50,11 @@ native x86-64 runner.
 - analyzer form: 151 s
 - packaged smoke form: 159 s
 - Linux job sequence total: 714 s
-- job limit 900 s
+- job limit 900 s at the time of measurement
+
+2026-12-28: a slow package mirror took 894 s to install the frontend and the job
+was cancelled at 900 s. The limit is now 25 minutes, and Linux and macOS run the
+plain gate first so a real failure reports before the sanitizers.
 
 The first measurement of the same steps totalled 818 s (sanitizer 478 s,
 analyzer 198 s, packaged smoke 142 s), so the sanitizer and analyzer forms now
