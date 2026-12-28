@@ -72,7 +72,7 @@ fi
         'Scope: Final Fight retail sprites compared with the reference only at the declared checkpoints' \
         'Scope: Final Fight selection, then movement and attack in the first section, checked by a libretro harness at the declared checkpoints; real PCM recorded' \
         'Unqualified: play beyond three emulated minutes, tile priority, rowscroll, flip screen, stars' \
-        'Scope: ES-DE dispatch is qualified on the documented route; physical Deck play is owner-observed' \
+        'Scope: The QuarterMuncher ES-DE entry is verified only by an owner session on the exact release archive. The release notes record that session with the archive SHA-256. If they record none for your archive, treat the entry as unverified. Earlier Deck play used the separate CPS-1 route.' \
         'Scope: es_systems.xml is the shipped ES-DE custom system and quartermuncher.cfg is its launch settings' \
         'No scroll layer is deferred; scroll3 is not compared separately with retail reference pixels'
 } > "$stage/BUILD.txt"

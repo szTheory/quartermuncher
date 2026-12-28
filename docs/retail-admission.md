@@ -3,7 +3,15 @@
 Final Fight (World, set 1) is the only commercial set. The supported route is
 coin, Start, fighter selection, then movement and attack in the first section.
 The game's own music and effects play. The level was measured against pinned
-MAME at matched frontend gain. This preview is published as 0.1.0-preview.4.
+MAME at matched frontend gain. The published prereleases are listed on the
+[releases page](https://github.com/szTheory/quartermuncher/releases).
+
+Source version: 0.1.0-preview.4 <!-- x-release-please-version -->
+
+The QuarterMuncher ES-DE entry is verified only by an owner session on the exact
+release archive. The release notes record that session with the archive
+SHA-256. If they record none for your archive, treat the entry as unverified.
+Earlier Deck play used the separate CPS-1 route.
 
 Use the maintainer check with authorized local loose ROM files for Final
 Fight (World, set 1). The tool verifies the exact runtime files, loads them

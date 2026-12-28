@@ -1,12 +1,12 @@
-# QuarterMuncher 0.1.0-preview.4 for Linux
+# QuarterMuncher 0.1.0-preview.4 for Linux <!-- x-release-please-version -->
 
 - Final Fight (World, set 1) is the only commercial set.
 - The supported route is coin, Start, fighter selection, then movement and
   attack in the first section.
-- The game's own music and effects play on the documented Steam Deck route.
+- The game's own music and effects play.
 
-The package holds the core, its info file and an authored diagnostic. It
-holds no game media.
+The package holds the core, its info file, an authored diagnostic and the two
+ES-DE entry files. It holds no game media.
 
 ## What you need
 
@@ -42,8 +42,23 @@ sha256sum -c PAYLOAD.SHA256
 package_dir=$(pwd)
 ```
 
-`BUILD.txt` records the source revision, whether the source tree was clean,
-and the compiler and RetroArch versions used to build and test the package.
+`BUILD.txt` records the version, the source revision, whether the source tree
+was clean, and the compiler and RetroArch versions used to build and test the
+package.
+
+For the Deck launch check, run this from the extracted directory before
+installing anything. Stop if it fails.
+
+```sh
+grep -Fx 'Source tree clean' BUILD.txt &&
+test -s es_systems.xml && test -s quartermuncher.cfg &&
+grep -F '  es_systems.xml' PAYLOAD.SHA256 &&
+grep -F '  quartermuncher.cfg' PAYLOAD.SHA256 &&
+grep '^Source revision ' BUILD.txt
+```
+
+Compare the `Source revision` line it prints with the "Built from" line in the
+release notes. Stop if they differ.
 
 ## Install
 
@@ -155,9 +170,13 @@ save states are unsupported.
 
 ## Steam Deck (Gaming Mode)
 
-The tested environment is Steam Deck Gaming Mode with RetroArch from the
-Flatpak or Discover route, version 1.22.2, and ES-DE 3.x. Every path below is
-under `$HOME`, so no step needs a root-owned directory.
+This route is for Steam Deck Gaming Mode with RetroArch from the Flatpak or
+Discover route, version 1.22.2, and ES-DE 3.x. Every path below is under
+`$HOME`, so no step needs a root-owned directory.
+
+The QuarterMuncher ES-DE entry is verified only by an owner session on the
+exact release archive. The release notes record that session with the archive
+SHA-256. If they record none for your archive, treat the entry as unverified.
 
 1. Install ES-DE 3.x from its AppImage or your distribution's package, start it
    once, and record the version it reports. ES-DE keeps its data in
@@ -297,7 +316,7 @@ This procedure judges music and effects loudness at matched frontend gain.
 
 1. Set RetroArch's audio volume to 0 dB and confirm no per-game volume boost or
    gain is applied.
-2. Launch the candidate on the documented route and listen for music and
+2. Launch this build on the documented route and listen for music and
    effects loudness, comparing it with the previous build.
 3. Record the measured level as peak -0.16 dB and RMS -1.48 dB against pinned
    MAME at matched frontend gain.
@@ -307,8 +326,8 @@ This procedure judges music and effects loudness at matched frontend gain.
 
 ### Owner hand-play
 
-The owner hand-play is the final acceptance step for this candidate, and its
-record is the release evidence.
+The owner hand-play is the final acceptance step for a release archive, and the
+release notes hold its record.
 
 1. Launch Final Fight from the QuarterMuncher entry in ES-DE and confirm
    RetroArch volume is 0 dB.
@@ -322,6 +341,52 @@ This combined pass records AUD-06. A defect stops the milestone rather than
 being recorded as a pass.
 
 Desktop Linux install compatibility remains unverified.
+
+## Clean Deck launch check
+
+Use the same temporary home and configuration directory for the entry
+setup, ES-DE and the replay. Start with fresh user state and a controller
+visible to both applications. Use the archive checked above. If starting over,
+repeat the Deck steps through entry creation. Keep the existing CPS-1 route
+separate.
+
+In the shell used for setup, check the installed Flatpak core and set.
+For a system install, use the configured core directory instead.
+
+```sh
+core_dir=$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores
+test -s "$HOME/ROMs/quartermuncher/ffight.qmff" &&
+cmp "$package_dir/quartermuncher_libretro.so" "$core_dir/quartermuncher_libretro.so" &&
+sha256sum "$package_dir/quartermuncher_libretro.so" "$core_dir/quartermuncher_libretro.so"
+```
+
+Stop on failure. Start `es-de --debug` from that shell, using the installed
+AppImage executable in place of `es-de` if needed. Check that QuarterMuncher
+lists Final Fight. Launch it, confirm the game appears, then press L1 + R1
+and confirm ES-DE returns. Exit ES-DE and preserve the log before restarting.
+
+```sh
+umask 077
+log_copy=$(mktemp "$private_dir/es-de.XXXXXXXX") &&
+cp "$HOME/ES-DE/logs/es_log.txt" "$log_copy" &&
+grep -F -A 4 'from system "QuarterMuncher (quartermuncher)"' "$log_copy"
+```
+
+If the command is outside the excerpt, search the private copy for
+`Expanded emulator launch command:`. Keep this output private. Inspect the expanded command for the expected
+RetroArch executable, the package's `--appendconfig` file, the `-L` core and
+the prepared set. Compare the SHA-256 of the **actual core path after
+`-L`** with the package digest. Stop on a mismatch. Manually repeat the
+verified command with `--verbose --max-frames=1` before the ROM argument.
+For Flatpak, put these flags after the application ID. Confirm RetroArch
+loads the core and identifies QuarterMuncher. Avoid evaluating log text
+as shell code.
+
+Report the archive digest, revision, versions, both XML results, discovery,
+launch, quit, both core digests and the replay result. Replace private paths
+with the placeholders in the shipped XML. Include any extra steps or the
+first failure. Keep the raw log outside the repository and remove the
+temporary user state after the check.
 
 ## What the automated checks cover
 
@@ -346,20 +411,22 @@ so that part does not show that a direction or button 1 took effect. With an
 earlier build, a direction and button 1 were observed to move the highlight
 and confirm the fighter.
 
-## What is not qualified
+## What is and is not qualified
 
 - The game's own music and effects play.
 - The level was measured against pinned MAME at matched frontend gain.
 - The 2000-8000 Hz band measured 2.16 dB below the reference after peak
   normalization, and the 8000-20000 Hz share is 0.1 percent against the
   reference's 0.26 percent; both are recorded limits of the declared model.
-- The owner hand-play below is the final acceptance step.
+- The owner hand-play above is the final acceptance step.
 - Play is qualified to at least three emulated minutes with no fault.
-- This preview is published as 0.1.0-preview.4.
+- This preview is published. The release notes name its version and revision.
 - Save states are unsupported.
-- ES-DE integration is qualified on the documented route. Other frontends and
-  desktop Linux install remain unqualified. Physical Steam Deck play is
-  owner-observed on the documented route.
+- The QuarterMuncher ES-DE entry is verified only by an owner session on the
+  exact release archive. The release notes record that session with the archive
+  SHA-256. If they record none for your archive, treat the entry as unverified.
+- Earlier Deck play used the separate CPS-1 route. Desktop Linux install
+  remains unqualified.
 - Sprites are drawn. They have been compared with reference pixels from the
   game only at the eight declared checkpoints: four up to the fighter
   confirm, one in the introduction and three in the first section.
