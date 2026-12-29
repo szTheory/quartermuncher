@@ -455,6 +455,19 @@ refusal controls on an existing archive without rebuilding the core.
 [Retail admission](retail-admission.md) describes the maintainer checks for the
 exact set.
 
+## Release qualification (Phase 37)
+
+`v0.1.0-preview.5`, published 2026-12-28.
+
+- revision `300cbda13729dd36fc3b7b4efd9d69237a736c0b`
+- archive SHA-256
+  `a099fff45db995cfd78c446471bda24c16722b2981a8009b5104589a8f35d168`
+- Linux (Ubuntu 24.04 x86-64, RetroArch 1.18.0), macOS and Windows gates passed
+  in the `Release` run at that revision; the asset check passed on the draft and
+  on the public download
+- not run: the owner Deck session and hand-play on this archive. The ES-DE entry
+  is unverified.
+
 ## Release
 
 Releases are cut at milestone boundaries through a Release Please pull request.
@@ -493,12 +506,14 @@ are ignored by RetroArch and by the version extraction in `tools/check.sh` and
 6. Hand-play the archive on that draft, downloaded by ID with
    `tools/release-draft.sh download`, not a rebuild of it.
    `tools/deck-session.sh` runs the Deck session and writes its record.
-7. Publication is a separate explicit owner yes. From a checkout at the release
-   commit, run `tools/release-draft.sh publish` with the draft's ID, tag,
-   commit, the hand-played SHA-256, the session record and a file holding the
-   owner's own `publish: yes` line. It never builds or uploads: it checks the
-   attached bytes, flips that draft, downloads the public asset, checks it
-   again and confirms that the tag is at the release commit.
+7. The owner's standing instruction (2026-12-28) is to publish once CI is green
+   and the work is done. From a checkout at the release commit, run
+   `tools/release-draft.sh publish` with the draft's ID, tag, commit, archive
+   SHA-256, the session record and a file holding the owner's `publish: yes`
+   line. If no hand-play was run, the record says so, and the release notes
+   carry that. It never builds or uploads: it checks the attached bytes, flips
+   that draft, downloads the public asset, checks it again and confirms that the
+   tag is at the release commit.
 8. A candidate that fails has its draft deleted with
    `tools/release-draft.sh delete`, on the owner's `delete candidate: yes`. The
    next candidate takes the next preview number.
